@@ -286,6 +286,8 @@ static void wlan_pmo_init_cfg(struct wlan_objmgr_psoc *psoc,
 			cfg_get(psoc, CFG_ACTIVE_MC_BC_APF_MODE);
 	psoc_cfg->apfv6_disable_offload_bitmap =
 			cfg_get(psoc, CFG_OFFLOAD_APFV6_MODE);
+	psoc_cfg->is_ap_mode_enable =
+			cfg_get(psoc, CFG_ENABLE_APF_MODE);
 	psoc_cfg->ito_repeat_count = cfg_get(psoc, CFG_ITO_REPEAT_COUNT);
 	wlan_pmo_ra_filtering_init_cfg(psoc, psoc_cfg);
 	wlan_pmo_gpio_wakeup_init_cfg(psoc, psoc_cfg);
@@ -541,3 +543,24 @@ uint32_t pmo_get_ssr_frequency_on_pagefault(struct wlan_objmgr_psoc *psoc)
 
 	return pmo_psoc_ctx->psoc_cfg.ssr_frequency_on_pagefault;
 }
+
+#ifdef FEATURE_WLAN_APF
+bool pmo_is_apf_mode_enabled(struct wlan_objmgr_psoc *psoc)
+{
+	struct pmo_psoc_priv_obj *pmo_psoc_ctx;
+
+	if (!psoc) {
+		pmo_err("null psoc");
+		return false;
+	}
+
+	pmo_psoc_ctx = pmo_psoc_get_priv(psoc);
+
+	if (!pmo_psoc_ctx) {
+		pmo_err("null psoc ctx");
+		return false;
+	}
+
+	return pmo_psoc_ctx->psoc_cfg.is_ap_mode_enable;
+}
+#endif

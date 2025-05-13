@@ -371,6 +371,7 @@ struct pmo_icmp_offload {
  *	mode for uc packets
  * @active_mc_bc_apf_mode: Setting that determines how APF is applied in
  *	active mode for MC/BC packets
+ * @apf_mode: Indicates the apf mode
  * @ito_repeat_count: Indicates ito repeated count
  * @is_mod_dtim_on_sys_suspend_enabled: true when mod dtim is enabled for
  * system suspend wow else false
@@ -390,6 +391,7 @@ struct pmo_icmp_offload {
  * @ssr_frequency_on_pagefault: Time in ms in which SSR needs to be triggered
  * on max pagefault
  * @apfv6_disable_offload_bitmap: Offload bitmap in APFv6
+ * @is_ap_mode_enable: apf mode configuration enable/disable
  */
 struct pmo_psoc_cfg {
 	bool ptrn_match_enable_all_vdev;
@@ -453,6 +455,7 @@ struct pmo_psoc_cfg {
 	uint8_t wow_data_inactivity_timeout;
 	enum active_apf_mode active_uc_apf_mode;
 	enum active_apf_mode active_mc_bc_apf_mode;
+	uint32_t apf_mode;
 	uint8_t ito_repeat_count;
 	bool is_mod_dtim_on_sys_suspend_enabled;
 	bool is_bus_suspend_enabled_in_sap_mode;
@@ -475,6 +478,7 @@ struct pmo_psoc_cfg {
 	uint32_t interval_for_pagefault_wakeup_counts;
 	uint32_t ssr_frequency_on_pagefault;
 	uint32_t apfv6_disable_offload_bitmap;
+	bool is_ap_mode_enable;
 };
 
 /**

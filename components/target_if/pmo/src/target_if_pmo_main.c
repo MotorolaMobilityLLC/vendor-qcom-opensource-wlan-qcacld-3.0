@@ -151,5 +151,7 @@ void target_if_pmo_register_tx_ops(struct wlan_pmo_tx_ops *pmo_tx_ops)
 		target_if_pmo_psoc_send_idle_monitor_cmd;
 	tgt_if_pmo_reg_pkt_filter_ops(pmo_tx_ops);
 	tgt_if_pmo_icmp_tx_ops(pmo_tx_ops);
+	pmo_tx_ops->send_apf_mode_req =
+		target_if_pmo_send_apf_mode_req;
 }
 

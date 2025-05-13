@@ -120,10 +120,31 @@
 	CFG_VALUE_OR_DEFAULT, \
 	"Control Offload in APFv6 mode")
 
+/*
+ * <ini>
+ * gEnableAPFMode - Configure APF mode enable/disable
+ * @Min: 0
+ * @Max: 1
+ * @Default: 0
+ *
+ * When set to 1 host will be able to change APF mode
+ *
+ * Supported Feature: Android packet filter
+ *
+ * Usage: External
+ *
+ * </ini>
+ */
+#define CFG_ENABLE_APF_MODE CFG_INI_BOOL( \
+		"gEnableAPFMode", \
+		0, \
+		"Control APF Mode")
+
 #define CFG_PMO_APF_ALL \
 	CFG(CFG_PMO_APF_ENABLE) \
 	CFG(CFG_ACTIVE_UC_APF_MODE) \
 	CFG(CFG_ACTIVE_MC_BC_APF_MODE) \
-	CFG(CFG_OFFLOAD_APFV6_MODE)
+	CFG(CFG_OFFLOAD_APFV6_MODE) \
+	CFG(CFG_ENABLE_APF_MODE)
 
 #endif /* WLAN_PMO_APF_CFG_H__ */

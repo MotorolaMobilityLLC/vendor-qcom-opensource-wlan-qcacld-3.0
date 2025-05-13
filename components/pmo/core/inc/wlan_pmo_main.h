@@ -434,4 +434,13 @@ uint32_t pmo_get_ssr_frequency_on_pagefault(struct wlan_objmgr_psoc *psoc);
 
 #endif /* WLAN_POWER_MANAGEMENT_OFFLOAD */
 
+#ifdef FEATURE_WLAN_APF
+/**
+ * pmo_is_apf_mode_enabled() - API to get config of APF mode
+ * @psoc: PSOC object manager pointer.
+ *
+ * Return: True if apf mode can be configured
+ */
+bool pmo_is_apf_mode_enabled(struct wlan_objmgr_psoc *psoc);
+#endif
 #endif /* end  of _WLAN_PMO_MAIN_H_ */
