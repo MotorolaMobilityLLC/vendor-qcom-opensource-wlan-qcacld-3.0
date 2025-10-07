@@ -3298,6 +3298,17 @@ wma_get_keep_sta_alive_method(struct wlan_objmgr_psoc *psoc, uint32_t *method)
 	}
 }
 
+static bool wma_is_apf_mode_allowed(struct vdev_mlme_obj *vdev_mlme,
+				    struct wlan_objmgr_vdev *vdev,
+				    tp_wma_handle wma_handle)
+{
+	if (vdev_mlme->mgmt.generic.type == WMI_VDEV_TYPE_STA &&
+	    ucfg_pmo_is_apf_enabled(wma_handle->psoc) &&
+	    wlan_vdev_mlme_get_opmode(vdev) == QDF_STA_MODE)
+		return true;
+	return false;
+}
+
 QDF_STATUS wma_post_vdev_create_setup(struct wlan_objmgr_vdev *vdev)
 {
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
@@ -3312,7 +3323,7 @@ QDF_STATUS wma_post_vdev_create_setup(struct wlan_objmgr_vdev *vdev)
 	uint32_t sta_keep_alive;
 	enum wmi_host_active_apf_mode uc_mode, mcbc_mode;
 	uint32_t offload_bitmap;
-	uint32_t apf_mode;
+	bool is_apf_allowed;
 
 	if (!mac)
 		return QDF_STATUS_E_FAILURE;
@@ -3389,8 +3400,8 @@ QDF_STATUS wma_post_vdev_create_setup(struct wlan_objmgr_vdev *vdev)
 		wma_err("Failed to get value for WNI_CFG_ENABLE_MCC_ADAPTIVE_SCHED, leaving unchanged");
 	}
 
-	if (vdev_mlme->mgmt.generic.type == WMI_VDEV_TYPE_STA &&
-	    ucfg_pmo_is_apf_enabled(wma_handle->psoc) &&
+	is_apf_allowed = wma_is_apf_mode_allowed(vdev_mlme, vdev, wma_handle);
+	if (is_apf_allowed &&
 	    !ucfg_pmo_is_configure_apf_per_screen_state(wma_handle->psoc)) {
 		uc_mode = wma_get_fw_active_apf_mode(
 					wma_handle->active_uc_apf_mode);
@@ -3405,8 +3416,7 @@ QDF_STATUS wma_post_vdev_create_setup(struct wlan_objmgr_vdev *vdev)
 			wma_err("Failed to configure active APF mode");
 	}
 
-	if (vdev_mlme->mgmt.generic.type == WMI_VDEV_TYPE_STA &&
-	    ucfg_pmo_is_apf_enabled(wma_handle->psoc) &&
+	if (is_apf_allowed &&
 	    wmi_service_enabled(wma_handle->wmi_handle,
 				wmi_service_apf_data_offload_support_enabled)) {
 		offload_bitmap = ucfg_pmo_get_apfv6_offload_bitmap(
@@ -3417,18 +3427,6 @@ QDF_STATUS wma_post_vdev_create_setup(struct wlan_objmgr_vdev *vdev)
 							offload_bitmap);
 		if (QDF_IS_STATUS_ERROR(ret))
 			wma_err("Failed to configure APF supported offload bitmap");
-	}
-
-	if (vdev_mlme->mgmt.generic.type == WMI_VDEV_TYPE_STA &&
-	    ucfg_pmo_is_apf_enabled(wma_handle->psoc) &&
-	    ucfg_pmo_is_apf_mode_enabled(wma_handle->psoc)) {
-		apf_mode = ucfg_pmo_get_apf_mode(wma_handle->psoc);
-		ret = wmi_unified_set_apf_mode_bitmap_cmd(
-							wma_handle->wmi_handle,
-							vdev_id,
-							apf_mode);
-		if (QDF_IS_STATUS_ERROR(ret))
-			wma_err("Failed to configure APF mode bitmap");
 	}
 
 	if (vdev_mlme->mgmt.generic.type == WMI_VDEV_TYPE_STA &&
@@ -6245,7 +6243,8 @@ static void wma_sap_d3_wow_client_connect(tp_wma_handle wma)
 	if (num_clients == SAP_D3_WOW_MAX_CLIENT_HOLD_WAKE_LOCK) {
 		wmi_info("max clients connected acquire sap d3 wow wake lock");
 		qdf_wake_lock_acquire(&wma->sap_d3_wow_wake_lock,
-				      WIFI_POWER_EVENT_WAKELOCK_SAP_D3_WOW);
+				      WIFI_POWER_EVENT_WAKELOCK_SAP_D3_WOW,
+				      QDF_WAKE_TIME_UNDEFINED);
 	}
 }
 
@@ -6271,7 +6270,8 @@ static void wma_go_d3_wow_client_connect(tp_wma_handle wma)
 	if (num_clients == SAP_D3_WOW_MAX_CLIENT_HOLD_WAKE_LOCK) {
 		wmi_info("max clients connected acquire go d3 wow wake lock");
 		qdf_wake_lock_acquire(&wma->go_d3_wow_wake_lock,
-				      WIFI_POWER_EVENT_WAKELOCK_GO_D3_WOW);
+				      WIFI_POWER_EVENT_WAKELOCK_GO_D3_WOW,
+				      QDF_WAKE_TIME_UNDEFINED);
 	}
 }
 
@@ -6593,7 +6593,7 @@ static void wma_wait_tx_complete(tp_wma_handle wma,
 				    CDP_TX_PENDING, &val))
 		return;
 	while (val.cdp_pdev_param_tx_pending && max_wait_iterations) {
-		wma_warn("Waiting for outstanding packet to drain");
+		wma_debug("Waiting for outstanding packet to drain");
 		qdf_wait_for_event_completion(&wma->tx_queue_empty_event,
 				      WMA_TX_Q_RECHECK_TIMER_WAIT);
 		if (cdp_txrx_get_pdev_param(
@@ -7094,7 +7094,7 @@ static QDF_STATUS wma_vdev_mgmt_perband_tx_rate(struct dev_set_param *info)
  * 4.wmi_vdev_param_mcc_broadcast_probe_enable
  * 5.wmi_vdev_param_rts_threshold
  * 6.wmi_vdev_param_fragmentation_threshold
- * 7.wmi_vdev_param_tx_stbc
+ * 7.wmi_vdev_param_tx_stbc or wmi_vdev_param_autorate_misc_cfg
  * 8.wmi_vdev_param_mgmt_tx_rate
  * 9.wmi_vdev_param_per_band_mgmt_tx_rate
  * 10.wmi_vdev_param_set_eht_mu_mode
@@ -7207,15 +7207,39 @@ QDF_STATUS wma_vdev_create_set_param(struct wlan_objmgr_vdev *vdev)
 		wma_err("Fail to get val for frag threshold, leave unchanged");
 	}
 
+	/*
+	 * Use wmi_vdev_param_autorate_misc_cfg for 11be firmware as
+	 * wmi_vdev_param_tx_stbc is deprecated.
+	 */
 	ht_cap_info = &mac->mlme_cfg->ht_caps.ht_cap_info;
-	status = mlme_check_index_setparam(setparam,
-					   wmi_vdev_param_tx_stbc,
-					   ht_cap_info->tx_stbc, index++,
-					   MAX_VDEV_CREATE_PARAMS);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		wma_debug("failed to set wmi_vdev_param_tx_stbc");
-		goto error;
+	if (IS_FEATURE_11BE_SUPPORTED_BY_FW) {
+		uint32_t set_val;
+
+		set_val = mac->he_sgi_ltf_cfg_bit_mask;
+		/* Set STBC disable bit to the opposite of tx_stbc */
+		WMI_SET_BITS(set_val, AUTO_RATE_STBC_DIS_BIT,
+			     AUTO_RATE_STBC_DIS_NUM_BITS, !ht_cap_info->tx_stbc);
+		mac->he_sgi_ltf_cfg_bit_mask = set_val;
+		status = mlme_check_index_setparam(setparam,
+						   wmi_vdev_param_autorate_misc_cfg,
+						   set_val, index++,
+						   MAX_VDEV_CREATE_PARAMS);
+
+		if (QDF_IS_STATUS_ERROR(status)) {
+			wma_debug("failed to set wmi_vdev_param_autorate_misc_cfg");
+			goto error;
+		}
+	} else {
+		status = mlme_check_index_setparam(setparam,
+						   wmi_vdev_param_tx_stbc,
+						   ht_cap_info->tx_stbc, index++,
+						   MAX_VDEV_CREATE_PARAMS);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			wma_debug("failed to set wmi_vdev_param_tx_stbc");
+			goto error;
+		}
 	}
+
 	if (!wma_vdev_mgmt_tx_rate(&ext_val)) {
 		status = mlme_check_index_setparam(setparam, ext_val.param_id,
 						   ext_val.param_value, index++,
@@ -7441,6 +7465,16 @@ static inline bool wma_tx_is_chainmask_valid(int value,
 	return false;
 }
 
+uint8_t wma_get_txrx_default_chain_mask(struct wlan_objmgr_psoc *psoc)
+{
+	struct target_psoc_info *tgt_hdl;
+
+	tgt_hdl = wlan_psoc_get_tgt_if_handle(psoc);
+	if (!tgt_hdl)
+		return CFG_TGT_DEFAULT_TX_CHAIN_MASK;
+	return WMA_MAX_RF_CHAINS(target_if_get_num_rf_chains(tgt_hdl));
+}
+
 QDF_STATUS
 wma_validate_txrx_chain_mask(uint32_t id, uint32_t value)
 {
@@ -7456,7 +7490,9 @@ wma_validate_txrx_chain_mask(uint32_t id, uint32_t value)
 		return QDF_STATUS_E_FAILURE;
 
 	wma_debug("pdev pid %d pval %d", id, value);
-	if (id == wmi_pdev_param_tx_chain_mask) {
+	if (id == wmi_pdev_param_tx_chain_mask ||
+	    id == wmi_pdev_param_tx_chain_mask_5g ||
+	    id == wmi_pdev_param_tx_chain_mask_2g) {
 		if (wma_check_txrx_chainmask(target_if_get_num_rf_chains(
 		    tgt_hdl), value) || !wma_tx_is_chainmask_valid(value,
 								   tgt_hdl)) {
@@ -7464,7 +7500,9 @@ wma_validate_txrx_chain_mask(uint32_t id, uint32_t value)
 			return QDF_STATUS_E_FAILURE;
 		}
 	}
-	if (id == wmi_pdev_param_rx_chain_mask) {
+	if (id == wmi_pdev_param_rx_chain_mask ||
+	    id == wmi_pdev_param_rx_chain_mask_5g ||
+	    id == wmi_pdev_param_rx_chain_mask_2g) {
 		if (wma_check_txrx_chainmask(target_if_get_num_rf_chains(
 					     tgt_hdl), value)) {
 			wma_err("failed in validating rtx chainmask");

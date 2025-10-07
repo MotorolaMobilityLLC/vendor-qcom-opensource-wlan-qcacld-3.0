@@ -664,6 +664,156 @@ QDF_STATUS sme_roam_set_psk_pmk(mac_handle_t mac_handle,
  */
 QDF_STATUS sme_set_pmk_cache_ft(mac_handle_t mac_handle, uint8_t vdev_id,
 				struct wlan_crypto_pmksa *pmk_cache);
+
+/**
+ * sme_set_reconnect_disallow_period_value() - Send reconnect_disallow period
+ * value to SME.
+ * @mac_handle: Opaque handle to the MAC context
+ * @vdev_id: vdev id
+ * @reconnect_disallow_period: reconnect disallow period value
+ * in seconds.
+ *
+ * Updated reconnect disallow period in roam info and roam_offload_scan
+ * request.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+sme_set_reconnect_disallow_period_value(mac_handle_t mac_handle,
+					uint8_t vdev_id,
+					uint32_t reconnect_disallow_period);
+
+/**
+ * sme_set_min_roam_score_delta_value() - Send min roam score delta value to SME
+ * @mac_handle: Opaque handle to the MAC context
+ * @vdev_id: vdev id
+ * @min_roam_score_delta: min roam score delta value in percentage
+ *
+ * Updated min roam score delta in roam info and a roam_offload_scan request.
+ *
+ * Return: QDF_STATUS
+ *
+ */
+QDF_STATUS sme_set_min_roam_score_delta_value(mac_handle_t mac_handle,
+					      uint8_t vdev_id,
+					      uint32_t min_roam_score_delta);
+
+/**
+ * sme_update_2g_band_weight_value()-Send 2.4 GHz band weight value to SME
+ * @mac_handle: Opaque handle to the MAC context
+ * @vdev_id: vdev id
+ * @band_2g_weightage: 2.4 GHz band weightage in percentage
+ *
+ * Updated 2.4 GHz band weightage in roam info and a roam_offload_scan request.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS sme_update_2g_band_weight_value(mac_handle_t mac_handle,
+					   uint8_t vdev_id,
+					   uint32_t band_2g_weightage);
+/**
+ * sme_update_5g_band_weight_value()-Send 5 GHz band weight value to SME
+ * @mac_handle: Opaque handle to the MAC context
+ * @vdev_id: vdev id
+ * @band_5g_weightage: 5 GHz band weightage in percentage
+ *
+ * Updated 5 GHz band weightage in roam info and a roam_offload_scan request.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS sme_update_5g_band_weight_value(mac_handle_t mac_handle,
+					   uint8_t vdev_id,
+					   uint32_t band_5g_weightage);
+
+/**
+ * sme_update_6g_band_weight_value()-Send 6 GHz band weight value to SME
+ * @mac_handle: Opaque handle to the MAC context
+ * @vdev_id: vdev id
+ * @band_6g_weightage: 6 GHz band weightage in percentage
+ *
+ * Updated 6 GHz band weightage in roam info and a roam_offload_scan request.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS sme_update_6g_band_weight_value(mac_handle_t mac_handle,
+					   uint8_t vdev_id,
+					   uint32_t band_6g_weightage);
+
+/**
+ * sme_set_roam_periodic_scan_interval_value()- Send roam periodic scan interval
+ * to SME
+ * @mac_handle: Opaque handle to the MAC context
+ * @vdev_id: vdev id
+ * @roam_periodic_scan_interval
+ *
+ * Updated roam periodic scan interval in roam info and a roam_offload_scan
+ * request
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+sme_set_roam_periodic_scan_interval_value(mac_handle_t mac_handle,
+					  uint8_t vdev_id,
+					  uint32_t roam_periodic_scan_interval);
+
+/**
+ * sme_get_roam_periodic_scan_interval() - Get roam periodic scan interval
+ * @mac_handle: Opaque handle to the MAC context
+ * @vdev_id: vdev id
+ * @roam_periodic_scan_interval: Pointer of a buffer to fill the
+ * roam_periodic_scan_interval
+ *
+ * Get the roam_periodic_scan_interval and fill in the given
+ * buffer roam_periodic_scan_interval.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+sme_get_roam_periodic_scan_interval(mac_handle_t mac_handle,
+				    uint8_t vdev_id,
+				    uint32_t *roam_periodic_scan_interval);
+
+/**
+ * sme_set_roam_score_delta_value() - Send roam score delta value to SME
+ * @mac_handle: Opaque handle to the MAC context
+ * @vdev_id: vdev id
+ * @roam_score_delta: Roam score delta value in percentage
+ *
+ * Updated Roam score delta in roam info and a roam_offload_scan request.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS sme_set_roam_score_delta_value(mac_handle_t mac_handle,
+					  uint8_t vdev_id,
+					  uint32_t roam_score_delta);
+
+/**
+ * sme_get_roam_score_delta_value() - Get roam score delta value
+ * @mac_handle: Opaque handle to the MAC context
+ * @vdev_id: vdev id
+ * @roam_score_delta: Pointer of a buffer to fill the roam score delta value
+ *
+ * Get the roam_score_delta and fill in the given
+ * buffer roam_score_delta.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS sme_get_roam_score_delta_value(mac_handle_t mac_handle,
+					  uint8_t vdev_id,
+					  uint32_t *roam_score_delta);
+
+/**
+ * sme_set_roam_cfg_rt_params_enabled() -
+ * @mac_handle: Opaque handle to the MAC context
+ * @vdev_id: vdev id
+ * @roam_cfg_rt_params_enabled: bool value to set the status of
+ * roam_cfg_rt_params_enabled flag in vdev rso config.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS sme_set_roam_cfg_rt_params_enabled(mac_handle_t mac_handle,
+					      uint8_t vdev_id,
+					      bool roam_cfg_rt_params_enabled);
 #else
 static inline
 void sme_get_pmk_info(mac_handle_t mac_handle, uint8_t session_id,
@@ -699,6 +849,85 @@ QDF_STATUS sme_set_pmk_cache_ft(mac_handle_t mac_handle, uint8_t vdev_id,
 	return QDF_STATUS_SUCCESS;
 }
 
+static inline QDF_STATUS
+sme_set_reconnect_disallow_period_value(mac_handle_t mac_handle,
+					uint8_t vdev_id,
+					uint32_t reconnect_disallow_period)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+
+static inline
+QDF_STATUS sme_set_min_roam_score_delta_value(mac_handle_t mac_handle,
+					      uint8_t vdev_id,
+					      uint32_t min_roam_score_delta)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+
+static inline
+QDF_STATUS sme_update_2g_band_weight_value(mac_handle_t mac_handle,
+					   uint8_t vdev_id,
+					   uint32_t band_2g_weightage)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+
+static inline
+QDF_STATUS sme_update_5g_band_weight_value(mac_handle_t mac_handle,
+					   uint8_t vdev_id,
+					   uint32_t band_5g_weightage)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+
+static inline
+QDF_STATUS sme_update_6g_band_weight_value(mac_handle_t mac_handle,
+					   uint8_t vdev_id,
+					   uint32_t band_6g_weightage)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+
+static inline QDF_STATUS
+sme_set_roam_periodic_scan_interval_value(mac_handle_t mac_handle,
+					  uint8_t vdev_id,
+					  uint32_t roam_periodic_scan_interval)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+
+static inline QDF_STATUS
+sme_get_roam_periodic_scan_interval(mac_handle_t mac_handle,
+				    uint8_t vdev_id,
+				    uint32_t *roam_periodic_scan_interval)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+
+static inline
+QDF_STATUS sme_set_roam_score_delta_value(mac_handle_t mac_handle,
+					  uint8_t vdev_id,
+					  uint32_t roam_score_delta)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+
+static inline
+QDF_STATUS sme_get_roam_score_delta_value(mac_handle_t mac_handle,
+					  uint8_t vdev_id,
+					  uint32_t *roam_score_delta)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+
+static inline
+QDF_STATUS sme_set_roam_cfg_rt_params_enabled(mac_handle_t mac_handle,
+					      uint8_t vdev_id,
+					      bool roam_cfg_rt_params_enabled)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
 #endif
 
 QDF_STATUS sme_get_config_param(mac_handle_t mac_handle,
@@ -1065,6 +1294,15 @@ QDF_STATUS sme_hide_ssid(mac_handle_t mac_handle, uint8_t sessionId,
  */
 void sme_set_listen_interval(mac_handle_t mac_handle, uint8_t vdev_id);
 
+/**
+ * sme_set_eht_data_extra_ltf_tx() - Set the Extra EHT LTF param
+ * @vdev_id: vdev identifier
+ * @val: Extra EHT LTF value
+ *
+ * Return: None
+ */
+void sme_set_eht_data_extra_ltf_tx(mac_handle_t mac_handle, uint8_t vdev_id,
+				   uint8_t val);
 /**
  * sme_update_roam_scan_n_probes() - Update no.of roam scan probes
  * @mac_handle: The handle returned by mac_open
@@ -3920,7 +4158,7 @@ void sme_set_nss_capability(mac_handle_t mac_handle, uint8_t vdev_id,
 			    uint8_t nss, enum QDF_OPMODE op_mode);
 
 /**
- * enum sme_eht_tx_bfee_cap_type - EHT TX Beamformee capability type
+ * enum sme_eht_cap_type - EHT capability type
  * @EHT_TX_BFEE_ENABLE: TX beamformee enable
  * @EHT_TX_BFEE_SS_80MHZ: TX beamformee for 80 MHz
  * @EHT_TX_BFEE_SS_160MHZ: TX beamformee for 160 MHz
@@ -3929,8 +4167,9 @@ void sme_set_nss_capability(mac_handle_t mac_handle, uint8_t vdev_id,
  * ratelimit
  * @EHT_TX_TRIG_SU_BFORMING_FEEDBACK: Triggered SU Beamforming Feedback
  * @EHT_RX_EXTRA_ETH_LTF： RX support for extra EHT-LTFs
+ * @EHT_RTWT_SUPPORT: RTWT feature support
  */
-enum sme_eht_tx_bfee_cap_type {
+enum sme_eht_cap_type {
 	EHT_TX_BFEE_ENABLE = 1,
 	EHT_TX_BFEE_SS_80MHZ = 2,
 	EHT_TX_BFEE_SS_160MHZ = 3,
@@ -3938,6 +4177,7 @@ enum sme_eht_tx_bfee_cap_type {
 	EHT_TX_BFEE_SOUNDING_FEEDBACK_RATELIMIT = 5,
 	EHT_TX_TRIG_SU_BFORMING_FEEDBACK = 6,
 	EHT_RX_EXTRA_ETH_LTF = 7,
+	EHT_RTWT_SUPPORT = 8,
 };
 
 #ifdef WLAN_FEATURE_11BE
@@ -4021,7 +4261,7 @@ void sme_activate_mlo_links(mac_handle_t mac_handle, uint8_t session_id,
  * Return: 0 on success otherwise error code
  */
 int sme_update_eht_caps(mac_handle_t mac_handle, uint8_t session_id,
-			uint8_t cfg_val, enum sme_eht_tx_bfee_cap_type cap_type,
+			uint8_t cfg_val, enum sme_eht_cap_type cap_type,
 			enum QDF_OPMODE op_mode);
 /**
  * sme_send_vdev_pause_for_bcn_period() - Send vdev pause indication to FW
@@ -4034,6 +4274,19 @@ int sme_update_eht_caps(mac_handle_t mac_handle, uint8_t session_id,
 int sme_send_vdev_pause_for_bcn_period(mac_handle_t mac_handle,
 				       uint8_t session_id,
 				       uint8_t cfg_val);
+
+/**
+ * sme_send_ext_mld_cap_wfatest_cmd() - Send Extended MLD capability support
+ * config to FW via wfa test command
+ *
+ * @mac_handle: Opaque handle to the global MAC context
+ * @vdev_id: vdev id
+ * @value: Extended MLD capability support
+ *
+ * Return: None
+ */
+void sme_send_ext_mld_cap_wfatest_cmd(mac_handle_t mac_handle, uint8_t vdev_id,
+				      uint8_t value);
 
 #else
 static inline void sme_set_eht_testbed_def(mac_handle_t mac_handle,
@@ -4066,7 +4319,7 @@ void sme_set_mlo_max_simultaneous_links(mac_handle_t mac_handle,
 
 static inline
 int sme_update_eht_caps(mac_handle_t mac_handle, uint8_t session_id,
-			uint8_t cfg_val, enum sme_eht_tx_bfee_cap_type cap_type,
+			uint8_t cfg_val, enum sme_eht_cap_type cap_type,
 			enum QDF_OPMODE op_mode)
 {
 	return 0;
@@ -4087,6 +4340,11 @@ void sme_activate_mlo_links(mac_handle_t mac_handle, uint8_t session_id,
 			    enum mlo_link_force_reason force_reason)
 {
 }
+
+static inline
+void sme_send_ext_mld_cap_wfatest_cmd(mac_handle_t mac_handle, uint8_t vdev_id,
+				      uint8_t value)
+{}
 #endif
 
 /**
@@ -5084,154 +5342,4 @@ void sme_pmkid_get_mld_addr(mac_handle_t mac_handle,
 {
 }
 #endif
-
-/**
- * sme_update_2g_band_weight_value()-Send 2.4 GHz band weight value to SME
- * @mac_handle: Opaque handle to the MAC context
- * @vdev_id: vdev id
- * @band_2g_weightage: 2.4 GHz band weightage in percentage
- *
- * Updated 2.4 GHz band weightage in roam info and a roam_offload_scan request.
- *
- * Return: QDF_STATUS
- */
-QDF_STATUS sme_update_2g_band_weight_value(mac_handle_t mac_handle,
-					   uint8_t vdev_id,
-					   uint32_t band_2g_weightage);
-/**
- * sme_update_5g_band_weight_value()-Send 5 GHz band weight value to SME
- * @mac_handle: Opaque handle to the MAC context
- * @vdev_id: vdev id
- * @band_5g_weightage: 5 GHz band weightage in percentage
- *
- * Updated 5 GHz band weightage in roam info and a roam_offload_scan request.
- *
- * Return: QDF_STATUS
- */
-QDF_STATUS sme_update_5g_band_weight_value(mac_handle_t mac_handle,
-					   uint8_t vdev_id,
-					   uint32_t band_5g_weightage);
-
-/**
- * sme_update_6g_band_weight_value()-Send 6 GHz band weight value to SME
- * @mac_handle: Opaque handle to the MAC context
- * @vdev_id: vdev id
- * @band_6g_weightage: 6 GHz band weightage in percentage
- *
- * Updated 6 GHz band weightage in roam info and a roam_offload_scan request.
- *
- * Return: QDF_STATUS
- */
-QDF_STATUS sme_update_6g_band_weight_value(mac_handle_t mac_handle,
-					   uint8_t vdev_id,
-					   uint32_t band_6g_weightage);
-
-/**
- * sme_set_roam_periodic_scan_interval_value()- Send roam periodic scan interval
- * to SME
- * @mac_handle: Opaque handle to the MAC context
- * @vdev_id: vdev id
- * @roam_periodic_scan_interval
- *
- * Updated roam periodic scan interval in roam info and a roam_offload_scan
- * request
- *
- * Return: QDF_STATUS
- */
-QDF_STATUS
-sme_set_roam_periodic_scan_interval_value(mac_handle_t mac_handle,
-					  uint8_t vdev_id,
-					  uint32_t roam_periodic_scan_interval);
-
-/**
- * sme_get_roam_periodic_scan_interval() - Get roam periodic scan interval
- * @mac_handle: Opaque handle to the MAC context
- * @vdev_id: vdev id
- * @roam_periodic_scan_interval: Pointer of a buffer to fill the
- * roam_periodic_scan_interval
- *
- * Get the roam_periodic_scan_interval and fill in the given
- * buffer roam_periodic_scan_interval.
- *
- * Return: QDF_STATUS
- */
-QDF_STATUS
-sme_get_roam_periodic_scan_interval(mac_handle_t mac_handle,
-				    uint8_t vdev_id,
-				    uint32_t *roam_periodic_scan_interval);
-
-/**
- * sme_set_roam_score_delta_value() - Send roam score delta value to SME
- * @mac_handle: Opaque handle to the MAC context
- * @vdev_id: vdev id
- * @roam_score_delta: Roam score delta value in percentage
- *
- * Updated Roam score delta in roam info and a roam_offload_scan request.
- *
- * Return: QDF_STATUS
- */
-QDF_STATUS sme_set_roam_score_delta_value(mac_handle_t mac_handle,
-					  uint8_t vdev_id,
-					  uint32_t roam_score_delta);
-
-/**
- * sme_get_roam_score_delta_value() - Get roam score delta value
- * @mac_handle: Opaque handle to the MAC context
- * @vdev_id: vdev id
- * @roam_score_delta: Pointer of a buffer to fill the roam score delta value
- *
- * Get the roam_score_delta and fill in the given
- * buffer roam_score_delta.
- *
- * Return: QDF_STATUS
- */
-QDF_STATUS sme_get_roam_score_delta_value(mac_handle_t mac_handle,
-					  uint8_t vdev_id,
-					  uint32_t *roam_score_delta);
-
-/**
- * sme_set_roam_cfg_rt_params_enabled() -
- * @mac_handle: Opaque handle to the MAC context
- * @vdev_id: vdev id
- * @roam_cfg_rt_params_enabled: bool value to set the status of
- * roam_cfg_rt_params_enabled flag in vdev rso config.
- *
- * Return: QDF_STATUS
- */
-QDF_STATUS sme_set_roam_cfg_rt_params_enabled(mac_handle_t mac_handle,
-					      uint8_t vdev_id,
-					      bool roam_cfg_rt_params_enabled);
-
-/**
- * sme_set_min_roam_score_delta_value() - Send min roam score delta value to SME
- * @mac_handle: Opaque handle to the MAC context
- * @vdev_id: vdev id
- * @min_roam_score_delta: min roam score delta value in percentage
- *
- * Updated min roam score delta in roam info and a roam_offload_scan request.
- *
- * Return: QDF_STATUS
- *
- */
-QDF_STATUS sme_set_min_roam_score_delta_value(mac_handle_t mac_handle,
-					      uint8_t vdev_id,
-					      uint32_t min_roam_score_delta);
-
-/**
- * sme_set_reconnect_disallow_period_value() - Send reconnect_disallow period
- * value to SME.
- * @mac_handle: Opaque handle to the MAC context
- * @vdev_id: vdev id
- * @reconnect_disallow_period: reconnect disallow period value
- * in seconds.
- *
- * Updated reconnect disallow period in roam info and roam_offload_scan
- * request.
- *
- * Return: QDF_STATUS
- */
-QDF_STATUS
-sme_set_reconnect_disallow_period_value(mac_handle_t mac_handle,
-					uint8_t vdev_id,
-					uint32_t reconnect_disallow_period);
 #endif /* #if !defined( __SME_API_H ) */

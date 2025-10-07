@@ -9,11 +9,13 @@
 #include <qdf_util.h>
 #include <qdf_status.h>
 #include <qdf_hrtimer.h>
+#include <wlan_dp_main.h>
 #include "dp_tx.h"
 #include "wlan_dp_haps.h"
 
 static void dp_haps_stats_update(struct dp_haps *haps_ctx,
-				 haps_state curr_state, haps_state new_state)
+				 enum cdp_haps_state curr_state,
+				 enum cdp_haps_state new_state)
 {
 	struct dp_haps_stats *stats = &haps_ctx->stats;
 	qdf_time_t delta = 0;
@@ -56,13 +58,13 @@ static void dp_haps_stats_update(struct dp_haps *haps_ctx,
  * Returns: none
  */
 static inline
-void dp_haps_update_state(struct dp_haps *haps_ctx, haps_state new_state,
-			  qdf_ktime_t timeout, bool is_one_shot,
-			  bool is_direct_reg_write)
+void dp_haps_update_state(struct dp_haps *haps_ctx,
+			  enum cdp_haps_state new_state, qdf_ktime_t timeout,
+			  bool is_one_shot, bool is_direct_reg_write)
 {
 	QDF_STATUS ret;
 	qdf_ktime_t retry_timeout;
-	haps_state curr_state = haps_ctx->state;
+	enum cdp_haps_state curr_state = haps_ctx->state;
 
 	dp_debug("HAPS: vdev_id:(%u) curr state:(%u) -> new state:(%u),"
 		 "is one shot:(%u) timeout:(%lld ns) is_direct_reg_write:(%u)",
@@ -138,7 +140,7 @@ void dp_haps_update_state(struct dp_haps *haps_ctx, haps_state new_state,
  * Returns: none
  */
 static void
-dp_haps_handle_ind(ol_osif_vdev_handle osif_vdev, haps_state new_state,
+dp_haps_handle_ind(ol_osif_vdev_handle osif_vdev, enum cdp_haps_state new_state,
 		   qdf_ktime_t time_rcvd, bool is_one_shot,
 		   bool is_direct_reg_write)
 {
@@ -146,6 +148,11 @@ dp_haps_handle_ind(ol_osif_vdev_handle osif_vdev, haps_state new_state,
 	uint64_t curr_time_us = qdf_get_log_timestamp_usecs();
 	uint64_t delta_us = 0;
 	qdf_time_t timeout;
+
+	if (!haps_ctx) {
+		dp_err("HAPS: Null haps_ctx rcvd");
+		return;
+	}
 
 	if (!dp_is_haps_enabled(osif_vdev)) {
 		dp_err("HAPS: Not enabled");
@@ -201,8 +208,8 @@ dp_haps_timer_handler(qdf_hrtimer_data_t *arg)
 	haps_ctx = qdf_container_of(arg, struct dp_haps,
 				    haps_timer);
 
-	dp_haps_update_state(haps_ctx, STATE_UNPAUSE, 0, haps_ctx->is_one_shot,
-			     true);
+	dp_haps_update_state(haps_ctx, STATE_UNPAUSE, 0,
+			     haps_ctx->is_one_shot, true);
 
 	haps_ctx->stats.haps_timer_expired++;
 
@@ -235,27 +242,30 @@ dp_haps_fail_safe_timer_handler(qdf_hrtimer_data_t *arg)
 
 /**
  * dp_print_haps_stats() - Display HAPS stats
- * @soc: Datapath global soc handle
+ * @psoc: pointer to psoc object
  *
  * Returns: QDF_STATUS
  */
-QDF_STATUS dp_print_haps_stats(struct dp_soc *soc)
+QDF_STATUS dp_print_haps_stats(struct wlan_objmgr_psoc *psoc)
 {
-	uint8_t vdev_id, idx;
-	struct dp_vdev *vdev;
 	struct dp_haps *haps_ctx;
 	struct dp_haps_stats *stats;
+	uint32_t *hist;
 	qdf_time_t curr_time_ms, total_time;
+	struct wlan_dp_intf *dp_intf = NULL, *dp_intf_next = NULL;
+	struct wlan_dp_psoc_context *dp_ctx = dp_psoc_get_priv(psoc);
 
-	for (vdev_id = 0 ; vdev_id < MAX_VDEV_CNT; vdev_id++) {
-		vdev = soc->vdev_id_map[vdev_id];
-
-		if (!vdev)
+	dp_for_each_intf_held_safe(dp_ctx, dp_intf, dp_intf_next) {
+		if (!dp_intf)
 			continue;
 
-		haps_ctx = dp_get_haps_ctx_from_vdev(vdev->osif_vdev);
+		haps_ctx = &dp_intf->haps_ctx;
 		stats = &haps_ctx->stats;
 
+		if (!haps_ctx->is_enable || !stats->event_received)
+			continue;
+
+		hist = haps_ctx->stats.haps_pause_bucket;
 		curr_time_ms = US_TO_MS(qdf_get_log_timestamp_usecs());
 		total_time = curr_time_ms - stats->start_time;
 
@@ -263,7 +273,7 @@ QDF_STATUS dp_print_haps_stats(struct dp_soc *soc)
 			stats->total_pause_time += curr_time_ms -
 							stats->last_time;
 
-		dp_info("*** HAPS vdev:%u stats ***", vdev_id);
+		dp_info("*** HAPS vdev:%u stats ***", haps_ctx->vdev_id);
 		dp_info("Total HAPS events received: %u",
 			stats->event_received);
 		dp_info("Pause ind: %u", stats->pause_ind);
@@ -274,9 +284,12 @@ QDF_STATUS dp_print_haps_stats(struct dp_soc *soc)
 			stats->fail_safe_timer_expired);
 		dp_info("Total time/Pause time: %zu/%zu", total_time,
 			stats->total_pause_time);
-		dp_info("Pause bucket:");
-		for (idx = 0; idx < HAPS_BUCKET_MAX; idx++)
-			dp_info("[%u:%u] ", idx, stats->haps_pause_bucket[idx]);
+		dp_info("Pause bucket: 0-20[%u] 20-40[%u] 40-60[%u] 60-80[%u] "
+			"80-100[%u] 100-120[%u] 120-140[%u] 140+[%u]",
+			hist[HAPS_BUCKET_20_MS], hist[HAPS_BUCKET_40_MS],
+			hist[HAPS_BUCKET_60_MS], hist[HAPS_BUCKET_80_MS],
+			hist[HAPS_BUCKET_100_MS], hist[HAPS_BUCKET_120_MS],
+			hist[HAPS_BUCKET_140_MS], hist[HAPS_BUCKET_BEYOND]);
 	}
 
 	return QDF_STATUS_SUCCESS;
@@ -284,24 +297,25 @@ QDF_STATUS dp_print_haps_stats(struct dp_soc *soc)
 
 /**
  * dp_clear_haps_stats() - Clear HAPS stats
- * @soc: Datapath global soc handle
+ * @psoc: pointer to psoc object
  *
  * Returns: None
  */
-void dp_clear_haps_stats(struct dp_soc *soc)
+void dp_clear_haps_stats(struct wlan_objmgr_psoc *psoc)
 {
-	uint8_t vdev_id;
-	struct dp_vdev *vdev;
 	struct dp_haps *haps_ctx;
+	struct wlan_dp_intf *dp_intf = NULL, *dp_intf_next = NULL;
+	struct wlan_dp_psoc_context *dp_ctx = dp_psoc_get_priv(psoc);
 
-	for (vdev_id = 0 ; vdev_id < MAX_VDEV_CNT; vdev_id++) {
-		vdev = soc->vdev_id_map[vdev_id];
-
-		if (!vdev)
+	dp_for_each_intf_held_safe(dp_ctx, dp_intf, dp_intf_next) {
+		if (!dp_intf)
 			continue;
 
-		haps_ctx = dp_get_haps_ctx_from_vdev(vdev->osif_vdev);
+		haps_ctx = &dp_intf->haps_ctx;
+
 		qdf_mem_set(&haps_ctx->stats, 0, sizeof(struct dp_haps_stats));
+		haps_ctx->stats.start_time =
+				US_TO_MS(qdf_get_log_timestamp_usecs());
 	}
 }
 

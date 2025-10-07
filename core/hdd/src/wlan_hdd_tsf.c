@@ -1886,8 +1886,9 @@ static void hdd_update_timestamp(struct hdd_adapter *adapter)
 		hdd_debug("ts-pair updated: target: %llu; g_target:%llu, Qtime: %llu, hosttime:%llu",
 			  tsf->last_target_time,
 			  tsf->last_target_global_tsf_time,
-			  tsf->last_tsf_sync_soc_time,
-			  tsf->last_host_time);
+			  qdf_do_div(tsf->last_tsf_sync_soc_time,
+				     NSEC_PER_USEC),
+			  qdf_do_div(tsf->last_host_time, NSEC_PER_USEC));
 
 		qdf_event_set(&tsf_sync_get_completion_evt);
 
@@ -2024,7 +2025,7 @@ static DEVICE_ATTR(tsf, 0444, hdd_wlan_tsf_show, NULL);
 
 #if defined(WLAN_FEATURE_TSF_PLUS_EXT_GPIO_SYNC) || \
 	defined(WLAN_FEATURE_TSF_PLUS_EXT_GPIO_IRQ)
-static void hdd_update_host_time(struct hdd_adapter *adapter)
+static void hdd_update_host_time(struct hdd_adapter *adapter, uint64_t qtime)
 {
 	struct hdd_vdev_tsf *tsf = &adapter->tsf;
 
@@ -2033,9 +2034,9 @@ static void hdd_update_host_time(struct hdd_adapter *adapter)
 		return;
 	}
 
-	tsf->cur_tsf_sync_soc_time =
-		qdf_get_log_timestamp_usecs() * NSEC_PER_USEC;
+	tsf->cur_tsf_sync_soc_time = qtime;
 	tsf->cur_host_time = tsf->cur_tsf_sync_soc_time - adapter->delta_qtime;
+	hdd_update_timestamp(adapter);
 }
 #endif
 
@@ -2078,7 +2079,8 @@ void hdd_tsf_ext_gpio_sync_work(void *data)
 		return;
 	}
 	gpio_set_value(tsf_sync_gpio_pin, OUTPUT_HIGH);
-	hdd_update_host_time(adapter);
+	hdd_update_host_time(adapter,
+			     qdf_get_log_timestamp_usecs() * NSEC_PER_USEC);
 	usleep_range(50, 100);
 	gpio_set_value(tsf_sync_gpio_pin, OUTPUT_LOW);
 
@@ -2701,8 +2703,10 @@ static int hdd_handle_tsf_dynamic_start(struct hdd_adapter *adapter,
 	struct hdd_vdev_tsf *tsf;
 	uint32_t dynamic_tsf_sync_interval = 0;
 
-	if (!adapter)
+	if (!hdd_tsf_is_initialized(adapter)) {
+		hdd_err("tsf is not init, ignore tsf event");
 		return -EINVAL;
+	}
 
 	if (hdd_tsf_is_in_cap(adapter))
 		return -EALREADY;
@@ -2747,8 +2751,10 @@ static int hdd_handle_tsf_dynamic_stop(struct hdd_adapter *adapter)
 {
 	struct hdd_context *hdd_ctx;
 
-	if (!adapter)
+	if (!hdd_tsf_is_initialized(adapter)) {
+		hdd_err("tsf is not init, ignore tsf event");
 		return -EINVAL;
+	}
 
 	hdd_ctx = WLAN_HDD_GET_CTX(adapter);
 	if (wlan_hdd_validate_context(hdd_ctx))
@@ -3020,13 +3026,10 @@ int hdd_get_tsf_cb(void *pcb_cxt, struct stsf *ptsf)
 	}
 
 	adapter = link_info->adapter;
-	/* Intercept tsf report and check if it is for auto report.
-	 * If yes, return in advance and skip the legacy BSS TSF
-	 * report. Otherwise continue on to the legacy BSS TSF
-	 * report logic.
+	/* Extend TSF auto reporting for both DP delay measurement and
+	 * application use, continue on to the legacy BSS TSF report logic
 	 */
-	if (QDF_IS_STATUS_SUCCESS(hdd_set_delta_tsf(adapter, ptsf)))
-		return 0;
+	hdd_set_delta_tsf(adapter, ptsf);
 
 	if (!hdd_tsf_is_initialized(adapter)) {
 		hdd_err("tsf is not init, ignore tsf event");
@@ -3059,6 +3062,27 @@ int hdd_get_tsf_cb(void *pcb_cxt, struct stsf *ptsf)
 }
 
 #ifdef WLAN_FEATURE_TSF_PLUS_EXT_GPIO_IRQ
+static inline void hdd_tsf_captured_ts_handler(void *arg, uint64_t ts)
+{
+	struct hdd_adapter *adapter;
+	struct hdd_context *hdd_ctx;
+
+	if (!arg) {
+		hdd_err("context is invalid");
+		return;
+	}
+
+	hdd_ctx = (struct hdd_context *)arg;
+
+	adapter = hdd_ctx->tsf.cap_tsf_context;
+	if (!adapter) {
+		hdd_err("adapter is invalid");
+		return;
+	}
+
+	hdd_update_host_time(adapter, ts * NSEC_PER_USEC);
+}
+
 static inline irqreturn_t hdd_tsf_captured_irq_handler(int irq, void *arg)
 {
 	struct hdd_adapter *adapter;
@@ -3077,7 +3101,8 @@ static inline irqreturn_t hdd_tsf_captured_irq_handler(int irq, void *arg)
 	if (!adapter)
 		return IRQ_HANDLED;
 
-	hdd_update_host_time(adapter);
+	hdd_update_host_time(adapter,
+			     qdf_get_log_timestamp_usecs() * NSEC_PER_USEC);
 
 	if (adapter->dev)
 		name = adapter->dev->name;
@@ -3171,7 +3196,12 @@ enum hdd_tsf_op_result wlan_hdd_tsf_plus_init(struct hdd_context *hdd_ctx)
 {
 	int ret;
 	QDF_STATUS status;
-	int tsf_gpio;
+
+	ret = pld_register_tsf_sync_qtime(hdd_ctx->parent_dev,
+					  hdd_tsf_captured_ts_handler,
+					  hdd_ctx);
+	if (!ret)
+		goto pass;
 
 	status = ucfg_fwol_get_tsf_irq_host_gpio_pin(hdd_ctx->psoc,
 						     &tsf_irq_gpio_pin);
@@ -3182,12 +3212,7 @@ enum hdd_tsf_op_result wlan_hdd_tsf_plus_init(struct hdd_context *hdd_ctx)
 
 	if (tsf_irq_gpio_pin == TSF_GPIO_PIN_INVALID) {
 		hdd_err("gpio host pin cfg is invalid");
-		tsf_gpio = pld_get_tsf_gpio(hdd_ctx->parent_dev);
-		if (tsf_gpio < 0) {
-			hdd_err("gpio host pin entry is invalid");
-			goto fail;
-		}
-		tsf_irq_gpio_pin = tsf_gpio;
+		goto fail;
 	}
 
 	ret = gpio_request(tsf_irq_gpio_pin, "wlan_tsf");
@@ -3219,6 +3244,7 @@ enum hdd_tsf_op_result wlan_hdd_tsf_plus_init(struct hdd_context *hdd_ctx)
 		goto fail_free_gpio;
 	}
 
+pass:
 	wlan_hdd_tsf_plus_sock_ts_init(hdd_ctx);
 
 	return HDD_TSF_OP_SUCC;
@@ -3233,10 +3259,11 @@ fail:
 static
 enum hdd_tsf_op_result wlan_hdd_tsf_plus_deinit(struct hdd_context *hdd_ctx)
 {
+	wlan_hdd_tsf_plus_sock_ts_deinit(hdd_ctx);
+	pld_unregister_tsf_sync_qtime(hdd_ctx->parent_dev, hdd_ctx);
+
 	if (tsf_irq_gpio_pin == TSF_GPIO_PIN_INVALID)
 		return HDD_TSF_OP_FAIL;
-
-	wlan_hdd_tsf_plus_sock_ts_deinit(hdd_ctx);
 
 	if (tsf_gpio_irq_num >= 0) {
 		free_irq(tsf_gpio_irq_num, hdd_ctx);

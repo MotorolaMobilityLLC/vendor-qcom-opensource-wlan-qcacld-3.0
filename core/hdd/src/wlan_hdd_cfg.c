@@ -524,6 +524,7 @@ eCsrPhyMode hdd_cfg_xlate_to_csr_phy_mode(enum hdd_dot11_mode dot11Mode)
 QDF_STATUS hdd_set_idle_ps_config(struct hdd_context *hdd_ctx, bool val)
 {
 	QDF_STATUS status;
+	void *hif_ctx;
 
 	hdd_debug("Enter Val %d", val);
 
@@ -536,6 +537,12 @@ QDF_STATUS hdd_set_idle_ps_config(struct hdd_context *hdd_ctx, bool val)
 		hdd_nofl_debug("Already in the requested power state:%d", val);
 		return QDF_STATUS_SUCCESS;
 	}
+
+	hif_ctx = cds_get_context(QDF_MODULE_ID_HIF);
+	if (!hif_ctx)
+		return QDF_STATUS_E_INVAL;
+
+	hdd_set_hif_init_phase(hif_ctx, false);
 
 	status = sme_set_idle_powersave_config(val);
 	if (QDF_STATUS_SUCCESS != status) {
@@ -1028,23 +1035,6 @@ QDF_STATUS hdd_set_sme_config(struct hdd_context *hdd_ctx)
 
 	qdf_mem_free(sme_config);
 	return status;
-}
-
-/**
- * hdd_cfg_get_global_config() - get the configuration table
- * @hdd_ctx: pointer to hdd context
- * @buf: buffer to store the configuration
- * @buflen: size of the buffer
- *
- * Return: none
- */
-void hdd_cfg_get_global_config(struct hdd_context *hdd_ctx, char *buf,
-			       int buflen)
-{
-	ucfg_cfg_store_print(hdd_ctx->psoc);
-
-	snprintf(buf, buflen,
-		 "WLAN configuration written to debug log");
 }
 
 /**
@@ -2718,17 +2708,8 @@ uint16_t hdd_convert_ht_to_reg_width(enum eSirMacHTChannelWidth ch_width)
 }
 
 #ifdef WLAN_FEATURE_11BE
-/**
- * hdd_get_mlo_link_freq() - Retrieve the link frequency for a given link
- * @vdev: Pointer to the objmgr vdev object
- * @link_id: ID of the MLO link
- * @link_freq: Pointer to store the retrieved link frequency
- *
- * Return: 0 on success, negative error code on failure
- */
-static int
-hdd_get_mlo_link_freq(struct wlan_objmgr_vdev *vdev, uint8_t link_id,
-		      uint16_t *link_freq)
+int hdd_get_mlo_link_freq(struct wlan_objmgr_vdev *vdev, uint8_t link_id,
+			  uint16_t *link_freq)
 {
 	struct mlo_link_info *mlo_link_info;
 
@@ -2740,13 +2721,6 @@ hdd_get_mlo_link_freq(struct wlan_objmgr_vdev *vdev, uint8_t link_id,
 	*link_freq = mlo_link_info->link_chan_info->ch_freq;
 
 	return 0;
-}
-#else
-static inline int
-hdd_get_mlo_link_freq(struct wlan_objmgr_vdev *vdev, uint8_t link_id,
-		      uint16_t *link_freq)
-{
-	return -EINVAL;
 }
 #endif
 

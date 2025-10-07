@@ -1288,8 +1288,6 @@ void lim_process_mlm_set_keys_cnf(struct mac_context *mac, uint32_t *msg_buf)
 	/* Prepare and send SME_SETCONTEXT_RSP message */
 	tLimMlmSetKeysCnf *pMlmSetKeysCnf;
 	struct pe_session *pe_session;
-	uint16_t aid;
-	tpDphHashNode sta_ds = NULL;
 
 	if (!msg_buf) {
 		pe_err("Buffer is Pointing to NULL");
@@ -1303,22 +1301,11 @@ void lim_process_mlm_set_keys_cnf(struct mac_context *mac, uint32_t *msg_buf)
 		       pMlmSetKeysCnf->sessionId);
 		return;
 	}
-	/* if the status is success keys are installed in the
-	* Firmware so we can set the protection bit
-	*/
-	if (eSIR_SME_SUCCESS == pMlmSetKeysCnf->resultCode) {
-		sta_ds = dph_lookup_hash_entry(mac,
-				pMlmSetKeysCnf->peer_macaddr.bytes,
-				&aid, &pe_session->dph.dphHashTable);
-		if (sta_ds && pMlmSetKeysCnf->key_len_nonzero)
-			sta_ds->is_key_installed = 1;
-	}
-	pe_debug("vdev %d: " QDF_MAC_ADDR_FMT " Status %d key_len_nonzero %d key installed %d",
+	pe_debug("vdev %d: " QDF_MAC_ADDR_FMT " Status %d key_len_nonzero %d",
 		 pe_session->vdev_id,
 		 QDF_MAC_ADDR_REF(pMlmSetKeysCnf->peer_macaddr.bytes),
 		 pMlmSetKeysCnf->resultCode,
-		 pMlmSetKeysCnf->key_len_nonzero,
-		 sta_ds ? sta_ds->is_key_installed : 0);
+		 pMlmSetKeysCnf->key_len_nonzero);
 
 	lim_send_sme_set_context_rsp(mac,
 				     pMlmSetKeysCnf->peer_macaddr,
@@ -3082,7 +3069,7 @@ lim_process_switch_channel_join_mlo_roam(struct pe_session *session_entry,
 #endif /* (WLAN_FEATURE_ROAM_OFFLOAD) && (WLAN_FEATURE_11BE_MLO) */
 
 #ifdef WLAN_FEATURE_11BE_MLO
-static void
+static QDF_STATUS
 lim_update_mlo_mgr_ap_link_info_mbssid_connect(struct mac_context *mac_ctx,
 					       struct pe_session *session)
 {
@@ -3091,25 +3078,26 @@ lim_update_mlo_mgr_ap_link_info_mbssid_connect(struct mac_context *mac_ctx,
 	struct wlan_channel channel = {0};
 	struct mlo_link_switch_context *link_ctx;
 	uint8_t i = 0;
+	QDF_STATUS status;
 
 	if (!session->vdev) {
 		pe_err("vdev:%d is NULL", session->vdev_id);
-		return;
+		return QDF_STATUS_E_INVAL;
 	}
 
 	if (!wlan_vdev_mlme_is_mlo_vdev(session->vdev))
-		return;
+		return QDF_STATUS_SUCCESS;
 
 	if (!session->lim_join_req) {
 		pe_err("vdev:%d lim_join_req is NULL", session->vdev_id);
-		return;
+		return QDF_STATUS_E_INVAL;
 	}
 
 	link_ctx = session->vdev->mlo_dev_ctx->link_ctx;
 	if (!link_ctx) {
 		pe_err("vdev:%d MLO Link_ctx not found",
 		       session->vdev_id);
-		return;
+		return QDF_STATUS_E_INVAL;
 	}
 
 	/* Populating Assoc Link Band info */
@@ -3119,11 +3107,17 @@ lim_update_mlo_mgr_ap_link_info_mbssid_connect(struct mac_context *mac_ctx,
 	mlo_mgr_update_ap_link_info(session->vdev,
 				    wlan_vdev_get_link_id(session->vdev),
 				    session->bssId, channel);
+	status =
 	lim_update_mlo_mgr_info(mac_ctx,
 				session->vdev,
 				(struct qdf_mac_addr *)session->bssId,
 				wlan_vdev_get_link_id(session->vdev),
 				channel.ch_freq);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		pe_err("unable to update mlo info for link id %d freq %d",
+		       wlan_vdev_get_link_id(session->vdev), channel.ch_freq);
+		return status;
+	}
 	/* Populating Partner link band Info */
 	partner_info = &session->lim_join_req->partner_info;
 	for (i = 0; i < partner_info->num_partner_links; i++) {
@@ -3136,18 +3130,31 @@ lim_update_mlo_mgr_ap_link_info_mbssid_connect(struct mac_context *mac_ctx,
 					    partner_link_info->link_id,
 					    partner_link_info->link_addr.bytes,
 					    channel);
-		lim_update_mlo_mgr_info(mac_ctx,
-					session->vdev,
-					&partner_link_info->link_addr,
-					partner_link_info->link_id,
-					channel.ch_freq);
+		status = lim_update_mlo_mgr_info(mac_ctx,
+						 session->vdev,
+						 &partner_link_info->link_addr,
+						 partner_link_info->link_id,
+						 channel.ch_freq);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			pe_err("failed %d to update mlo_mgr link id %d freq %d",
+			       status, partner_link_info->link_id,
+			       partner_link_info->chan_freq);
+			lim_clear_ml_partner_info(session, i);
+		}
+
 	}
+
+	lim_remove_invalid_partner_links(session);
+
+	return QDF_STATUS_SUCCESS;
 }
 #else
-static void
+static QDF_STATUS
 lim_update_mlo_mgr_ap_link_info_mbssid_connect(struct mac_context *mac_ctx,
 					       struct pe_session *session)
-{}
+{
+	return QDF_STATUS_SUCCESS;
+}
 #endif
 
 /**
@@ -3490,13 +3497,17 @@ static void lim_process_switch_channel_join_req(
 	 */
 	if (nontx_bss_id) {
 		pe_debug("Skip sending join probe for MBSS candidate");
+
+		mlo_status =
+		lim_update_mlo_mgr_ap_link_info_mbssid_connect(mac_ctx,
+							       session_entry);
+		if (QDF_IS_STATUS_ERROR(mlo_status))
+			goto error;
+
 		session_entry->limMlmState = eLIM_MLM_JOINED_STATE;
 		join_cnf.sessionId = session_entry->peSessionId;
 		join_cnf.resultCode = eSIR_SME_SUCCESS;
 		join_cnf.protStatusCode = STATUS_SUCCESS;
-
-		lim_update_mlo_mgr_ap_link_info_mbssid_connect(mac_ctx,
-							       session_entry);
 
 		lim_post_sme_message(mac_ctx, LIM_MLM_JOIN_CNF,
 				     (uint32_t *)&join_cnf);

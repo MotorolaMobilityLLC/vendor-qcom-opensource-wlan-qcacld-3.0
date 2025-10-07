@@ -258,6 +258,7 @@
 #include "wlan_hdd_tx_powerboost.h"
 #include "wifi_pos_pasn_api.h"
 #include "wlan_cp_stats_ucfg_api.h"
+#include "qdf_wakelock_debug.h"
 
 #ifdef MULTI_CLIENT_LL_SUPPORT
 #define WLAM_WLM_HOST_DRIVER_PORT_ID 0xFFFFFF
@@ -2056,6 +2057,75 @@ hdd_update_mlo_per_link_stats_capability(struct hdd_context *hdd_ctx,
 {
 	hdd_ctx->is_mlo_per_link_stats_supported =
 				cfg->is_mlo_per_link_stats_supported;
+}
+
+static inline
+uint32_t hdd_get_mlo_link_state_change_event_len(void)
+{
+	uint32_t len = NLMSG_HDRLEN;
+
+	/* QCA_WLAN_VENDOR_ATTR_LINK_STATE_CHANGE_REASON */
+	len += nla_total_size(sizeof(u32));
+
+	/* QCA_WLAN_VENDOR_ATTR_LINK_STATE_CHANGE_ACTIVE_LINK_BITMAP */
+	len += nla_total_size(sizeof(u32));
+
+	/* QCA_WLAN_VENDOR_ATTR_LINK_STATE_CHANGE_INACTIVE_LINK_BITMAP */
+	len += nla_total_size(sizeof(u32));
+
+	return len;
+}
+
+void
+hdd_mlo_update_link_state_change(uint32_t reason, uint32_t active_bmap,
+				 uint32_t inactive_bmap)
+{
+	struct hdd_context *hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
+	struct sk_buff *vendor_event;
+	uint32_t data_len;
+
+	if (!hdd_ctx) {
+		hdd_err("HDD context is NULL");
+		return;
+	}
+
+	data_len = hdd_get_mlo_link_state_change_event_len();
+	vendor_event = wlan_cfg80211_vendor_event_alloc(
+				hdd_ctx->wiphy, NULL, data_len,
+				QCA_NL80211_VENDOR_SUBCMD_LINK_STATE_CHANGE_INDEX,
+				GFP_KERNEL);
+
+	if (!vendor_event) {
+		hdd_err("Vendor event allocation failed");
+		return;
+	}
+
+	if (nla_put_u32(vendor_event,
+			QCA_WLAN_VENDOR_ATTR_LINK_STATE_CHANGE_REASON, reason)) {
+		hdd_err("QCA_WLAN_VENDOR_ATTR_LINK_STATE_CHANGE_REASON put fail");
+		goto fail;
+	}
+
+	if (nla_put_u32(vendor_event,
+			QCA_WLAN_VENDOR_ATTR_LINK_STATE_CHANGE_ACTIVE_LINK_BITMAP,
+			active_bmap)) {
+		hdd_err("QCA_WLAN_VENDOR_ATTR_LINK_STATE_CHANGE_ACTIVE_LINK_BITMAP put fail");
+		goto fail;
+	}
+
+	if (nla_put_u32(vendor_event,
+			QCA_WLAN_VENDOR_ATTR_LINK_STATE_CHANGE_INACTIVE_LINK_BITMAP,
+			inactive_bmap)) {
+		hdd_err("QCA_WLAN_VENDOR_ATTR_LINK_STATE_CHANGE_INACTIVE_LINK_BITMAP put fail");
+		goto fail;
+	}
+
+	hdd_debug("Link state change event sent; reason %d active bitmap %x inactive bitmap %x",
+		  reason, active_bmap, inactive_bmap);
+	wlan_cfg80211_vendor_event(vendor_event, GFP_KERNEL);
+	return;
+fail:
+	wlan_cfg80211_vendor_free_skb(vendor_event);
 }
 #else
 static void
@@ -4496,7 +4566,7 @@ static void hdd_check_for_objmgr_peer_leaks(struct wlan_objmgr_psoc *psoc)
 			int ref_id;
 			int32_t refs;
 
-			ref_id_dbg = vdev->vdev_objmgr.ref_id_dbg;
+			ref_id_dbg = peer->peer_objmgr.ref_id_dbg;
 			wlan_objmgr_for_each_refs(ref_id_dbg, ref_id, refs)
 				wlan_objmgr_peer_release_ref(peer, ref_id);
 		}
@@ -5455,7 +5525,6 @@ int hdd_wlan_start_modules(struct hdd_context *hdd_ctx, bool reinit)
 
 		hdd_skip_acs_scan_timer_init(hdd_ctx);
 
-		hdd_set_hif_init_phase(hif_ctx, false);
 		hdd_hif_set_enable_detection(hif_ctx, true);
 
 		wlan_hdd_start_connectivity_logging(hdd_ctx);
@@ -6948,6 +7017,45 @@ hdd_set_derived_multicast_list(struct wlan_objmgr_psoc *psoc,
 	*mc_count += driver_mc_cnt;
 }
 
+static uint64_t last_set_multcast_ts;
+/* do not accept new set multcast request if less than 100 ms interval */
+#define MIN_INTERVAL_SET_MULTCAST_US 100000
+
+/**
+ * hdd_rate_limit_set_multicast_needed() - Determine whether to rate-limit
+ * multicast filter update requests.
+ * @hdd_ctx: hdd context
+ *
+ * In certain abnormal scenarios, __hdd_set_multicast_list() may be invoked
+ * very frequently by the kernel or user-space applications within a short
+ * time window. This can result in a large number of WMI commands being queued
+ * in the WMI layer, potentially leading to system instability.
+ *
+ * This API checks the current WMI pending queue length and applies rate
+ * limiting if the interval between consecutive calls is less than 100ms.
+ *
+ * Return: false if the multicast update should proceed, true if it should be
+ * rejected.
+ */
+static bool
+hdd_rate_limit_set_multicast_needed(struct hdd_context *hdd_ctx)
+{
+	uint64_t interval;
+	bool needed = false;
+
+	if (ucfg_pmo_rate_limit_needed(hdd_ctx->psoc)) {
+		interval = qdf_get_monotonic_boottime() - last_set_multcast_ts;
+		if (interval < MIN_INTERVAL_SET_MULTCAST_US) {
+			hdd_debug_rl("ignore due to interval %d",
+				     (uint32_t)interval);
+			needed = true;
+		}
+	}
+	last_set_multcast_ts = qdf_get_monotonic_boottime();
+
+	return needed;
+}
+
 /**
  * __hdd_set_multicast_list() - set the multicast address list
  * @dev: Pointer to the WLAN device.
@@ -6987,6 +7095,9 @@ static void __hdd_set_multicast_list(struct net_device *dev)
 		hdd_debug("Driver module is closed");
 		return;
 	}
+
+	if (hdd_rate_limit_set_multicast_needed(hdd_ctx))
+		return;
 
 	mc_list_request = qdf_mem_malloc(sizeof(*mc_list_request));
 	if (!mc_list_request)
@@ -7848,6 +7959,8 @@ int hdd_vdev_destroy(struct wlan_hdd_link_info *link_info)
 	hdd_vdev_deinit_components(vdev);
 	hdd_mlo_t2lm_unregister_callback(vdev);
 	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_ID);
+
+	qdf_flush_work(&link_info->ch_chng_info.chan_change_notify_work);
 
 	hdd_reset_vdev_info(link_info);
 	osif_cm_osif_priv_deinit(vdev);
@@ -9950,10 +10063,6 @@ static void __hdd_close_adapter(struct hdd_context *hdd_ctx,
 			hdd_cleanup_conn_info(link_info);
 	}
 
-	hdd_adapter_for_each_link_info(adapter, link_info)
-		qdf_flush_work(
-			&link_info->ch_chng_info.chan_change_notify_work);
-
 	qdf_list_destroy(&adapter->blocked_scan_request_q);
 	qdf_mutex_destroy(&adapter->blocked_scan_request_q_lock);
 	policy_mgr_clear_concurrency_mode(hdd_ctx->psoc, adapter->device_mode);
@@ -10404,8 +10513,10 @@ static void hdd_stop_station_adapter(struct hdd_adapter *adapter)
 	hdd_adapter_for_each_active_link_info(adapter, link_info) {
 		vdev = hdd_objmgr_get_vdev_by_user(link_info,
 						   WLAN_INIT_DEINIT_ID);
-		if (!vdev)
+		if (!vdev) {
+			qdf_flush_work(&link_info->ch_chng_info.chan_change_notify_work);
 			continue;
+		}
 
 		if (mode == QDF_NDI_MODE)
 			hdd_stop_and_cleanup_ndi(link_info);
@@ -10629,6 +10740,18 @@ static void hdd_stop_sap_go_per_link(struct wlan_hdd_link_info *link_info)
 						   link_info->vdev_id);
 	if (vdev)
 		hdd_objmgr_put_vdev_by_user(vdev, WLAN_INIT_DEINIT_ID);
+
+	/*
+	 * During SSR, the host performs SAP re-initialization and initializes AP mode.
+	 * For P2P-GO, the host signals the kernel to stop GO as part of SSR re-init,
+	 * but the ndo_stop for P2P-GO is processed only after re-init completes.
+	 * This can lead to a scenario where new SAP-related info in mac_ctx is cleaned up
+	 * if the old P2P-GO vdev ID matches the new vdev ID assigned to SAP during
+	 * AP mode deinitialization for P2P-GO. Hence deinit ap mode only for GO.
+	 */
+	if (mode == QDF_P2P_GO_MODE)
+		hdd_deinit_ap_mode(link_info);
+
 	hdd_vdev_destroy(link_info);
 	mutex_unlock(&hdd_ctx->sap_lock);
 }
@@ -11565,16 +11688,20 @@ QDF_STATUS hdd_start_all_adapters(struct hdd_context *hdd_ctx, bool rtnl_held)
 		default:
 			break;
 		}
-		/*
-		 * Action frame registered in one adapter which will
-		 * applicable to all interfaces
-		 */
-		if (hdd_set_fw_params(adapter))
-			hdd_err("Failed to set adapter FW params after SSR!");
 
-		wlan_hdd_cfg80211_register_frames(adapter);
-		wlan_hdd_update_dbs_scan_and_fw_mode_config(adapter->deflink->vdev_id);
-		hdd_create_adapter_sysfs_files(adapter);
+		if (adapter->device_mode != QDF_P2P_GO_MODE) {
+			/*
+			 * Action frame registered in one adapter which will
+			 * applicable to all interfaces
+			 */
+			if (hdd_set_fw_params(adapter))
+				hdd_err("Failed to set adapter FW params after SSR!");
+
+			wlan_hdd_cfg80211_register_frames(adapter);
+			wlan_hdd_update_dbs_scan_and_fw_mode_config(
+						adapter->deflink->vdev_id);
+			hdd_create_adapter_sysfs_files(adapter);
+		}
 		hdd_adapter_dev_put_debug(adapter, dbgid);
 	}
 
@@ -12646,6 +12773,8 @@ void hdd_wlan_exit(struct hdd_context *hdd_ctx)
 
 	unregister_netdevice_notifier(&hdd_netdev_notifier);
 
+	qdf_dbg_wake_lock_tracker_deinit();
+
 	qdf_dp_trace_deinit();
 
 	hdd_wlan_stop_modules(hdd_ctx, false);
@@ -12771,7 +12900,8 @@ struct hdd_adapter *hdd_get_first_valid_adapter(struct hdd_context *hdd_ctx)
 /* wake lock APIs for HDD */
 void hdd_prevent_suspend(uint32_t reason)
 {
-	qdf_wake_lock_acquire(&wlan_wake_lock, reason);
+	qdf_wake_lock_acquire(&wlan_wake_lock, reason,
+			      QDF_WAKE_TIME_DEFINED);
 }
 
 void hdd_allow_suspend(uint32_t reason)
@@ -13929,6 +14059,7 @@ static void hdd_display_stats_help(void)
 	HDD_DUMP_STAT_HELP(CDP_NAPI_STATS);
 	HDD_DUMP_STAT_HELP(CDP_DP_NAPI_STATS);
 	HDD_DUMP_STAT_HELP(CDP_DP_RX_THREAD_STATS);
+	HDD_DUMP_STAT_HELP(CDP_DP_HAPS_STATS);
 }
 
 int hdd_wlan_dump_stats(struct hdd_adapter *adapter, int stats_id)
@@ -13962,6 +14093,9 @@ int hdd_wlan_dump_stats(struct hdd_adapter *adapter, int stats_id)
 	case CDP_DISCONNECT_STATS:
 		sme_display_disconnect_stats(hdd_ctx->mac_handle,
 					     adapter->deflink->vdev_id);
+		break;
+	case CDP_DP_HAPS_STATS:
+		ucfg_dp_haps_dump_stats(hdd_ctx->psoc);
 		break;
 	default:
 		status = cdp_display_stats(cds_get_context(QDF_MODULE_ID_SOC),
@@ -13999,6 +14133,9 @@ int hdd_wlan_clear_stats(struct hdd_adapter *adapter, int stats_id)
 		break;
 	case CDP_NAPI_STATS:
 		hdd_clear_napi_stats();
+		break;
+	case CDP_DP_HAPS_STATS:
+		ucfg_dp_haps_clear_stats(adapter->hdd_ctx->psoc);
 		break;
 	default:
 		status = cdp_clear_stats(cds_get_context(QDF_MODULE_ID_SOC),
@@ -15889,9 +16026,6 @@ static void hdd_cfg_params_init(struct hdd_context *hdd_ctx)
 
 	hdd_get_wifi_features_cfg_update(config, psoc);
 	hdd_init_cpu_cxpc_threshold_cfg(config, psoc);
-
-	config->exclude_selftx_from_cca_busy =
-			cfg_get(psoc, CFG_EXCLUDE_SELFTX_FROM_CCA_BUSY_TIME);
 	hdd_init_link_state_cfg(config, psoc);
 	config->sub_20_ch_width = cfg_get(psoc, CFG_SUB_20_CHANNEL_WIDTH);
 }
@@ -16520,7 +16654,8 @@ QDF_STATUS hdd_stop_ap_link(struct wlan_hdd_link_info *link_info)
 {
 	hdd_deinit_ap_mode(link_info);
 	hdd_vdev_destroy(link_info);
-
+	qdf_atomic_clear_bit(SOFTAP_LINK_REMOVAL_IN_PROGRESS,
+			     link_info->link_flags);
 	return QDF_STATUS_SUCCESS;
 }
 
@@ -17953,9 +18088,8 @@ static void hdd_v2_flow_pool_map(int vdev_id)
 		return;
 	}
 
-	if (wlan_vdev_mlme_is_mlo_link_switch_in_progress(vdev) ||
-	    policy_mgr_is_set_link_in_progress(wlan_vdev_get_psoc(vdev))) {
-		hdd_info_rl("Link switch/set_link is ongoing, do not invoke flow pool map");
+	if (wlan_vdev_mlme_is_mlo_link_switch_in_progress(vdev)) {
+		hdd_info_rl("Link switch is ongoing, do not invoke flow pool map");
 		goto release_ref;
 	}
 
@@ -17999,9 +18133,8 @@ static void hdd_v2_flow_pool_unmap(int vdev_id)
 		return;
 	}
 
-	if (wlan_vdev_mlme_is_mlo_link_switch_in_progress(vdev) ||
-	    policy_mgr_is_set_link_in_progress(wlan_vdev_get_psoc(vdev))) {
-		hdd_info("vdev:%d Link switch/set_link is ongoing do not invoke flow pool unmap",
+	if (wlan_vdev_mlme_is_mlo_link_switch_in_progress(vdev)) {
+		hdd_info("vdev:%d Link switch is ongoing do not invoke flow pool unmap",
 			 vdev_id);
 		goto release_ref;
 	}
@@ -21405,6 +21538,7 @@ static QDF_STATUS hdd_qdf_init(void)
 	qdf_delayed_work_feature_init();
 	qdf_periodic_work_feature_init();
 	qdf_wake_lock_feature_init();
+	qdf_dbg_wake_lock_tracker_init();
 	qdf_mc_timer_manager_init();
 	qdf_event_list_init();
 
@@ -21440,6 +21574,7 @@ talloc_deinit:
 event_deinit:
 	qdf_event_list_destroy();
 	qdf_mc_timer_manager_exit();
+	qdf_dbg_wake_lock_tracker_deinit();
 	qdf_wake_lock_feature_deinit();
 	qdf_periodic_work_feature_deinit();
 	qdf_delayed_work_feature_deinit();
@@ -21466,6 +21601,7 @@ static void hdd_qdf_deinit(void)
 	qdf_talloc_feature_deinit();
 	qdf_event_list_destroy();
 	qdf_mc_timer_manager_exit();
+	qdf_dbg_wake_lock_tracker_deinit();
 	qdf_wake_lock_feature_deinit();
 	qdf_periodic_work_feature_deinit();
 	qdf_delayed_work_feature_deinit();
@@ -21717,7 +21853,8 @@ static int __hdd_driver_mode_change(struct hdd_context *hdd_ctx,
 
 		hdd_info("Acquire wakelock for monitor mode");
 		qdf_wake_lock_acquire(&hdd_ctx->monitor_mode_wakelock,
-				      WIFI_POWER_EVENT_WAKELOCK_MONITOR_MODE);
+				      WIFI_POWER_EVENT_WAKELOCK_MONITOR_MODE,
+				      QDF_WAKE_TIME_UNDEFINED);
 	}
 
 	/* con_mode is a global module parameter */
@@ -23340,6 +23477,7 @@ wlan_hdd_add_monitor_check(struct hdd_context *hdd_ctx,
 	uint8_t num_open_session = 0;
 	QDF_STATUS status;
 	struct hdd_adapter_create_param params = {0};
+	bool is_connection_cnt_check = true;
 
 	sta_adapter = hdd_get_adapter(hdd_ctx, QDF_STA_MODE);
 	if (!sta_adapter) {
@@ -23347,7 +23485,13 @@ wlan_hdd_add_monitor_check(struct hdd_context *hdd_ctx,
 		return -EINVAL;
 	}
 
-	status = policy_mgr_check_mon_concurrency(hdd_ctx->psoc);
+	if (hdd_ctx->driver_status == DRIVER_MODULES_CLOSED) {
+		hdd_err("Skip connection count check: driver module closed");
+		is_connection_cnt_check = false;
+	}
+
+	status = policy_mgr_check_mon_concurrency(hdd_ctx->psoc,
+						  is_connection_cnt_check);
 
 	if (QDF_IS_STATUS_ERROR(status))
 		return -EINVAL;
@@ -23357,7 +23501,7 @@ wlan_hdd_add_monitor_check(struct hdd_context *hdd_ctx,
 		return -EINVAL;
 	}
 
-	if (is_rx_mon) {
+	if (is_rx_mon && is_connection_cnt_check) {
 		num_open_session = policy_mgr_mode_specific_connection_count(
 						hdd_ctx->psoc,
 						PM_STA_MODE,
@@ -23660,28 +23804,6 @@ uint8_t *hdd_ch_width_str(enum phy_ch_width ch_width)
 	}
 
 	return "UNKNOWN";
-}
-
-int hdd_we_set_ch_width(struct wlan_hdd_link_info *link_info, int ch_width)
-{
-	int i;
-	uint8_t link_id = 0xFF;
-
-	/* updating channel bonding only on 5Ghz */
-	hdd_debug("wmi_vdev_param_chwidth val %d", ch_width);
-
-	for (i = 0; i < ARRAY_SIZE(chwidth_info); i++) {
-		if (!chwidth_info[i].sir_chwidth_valid ||
-		    chwidth_info[i].sir_chwidth != ch_width)
-			continue;
-
-		return hdd_update_channel_width(link_info, ch_width,
-						chwidth_info[i].bonding_mode,
-						link_id, false);
-	}
-
-	hdd_err("Invalid ch_width %d", ch_width);
-	return -EINVAL;
 }
 
 QDF_STATUS

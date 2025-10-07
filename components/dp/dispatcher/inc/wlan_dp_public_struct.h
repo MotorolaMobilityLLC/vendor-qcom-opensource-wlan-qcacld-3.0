@@ -1060,19 +1060,6 @@ struct wlan_dp_user_config {
 	uint32_t arp_connectivity_map;
 };
 
-/**
- * struct dp_traffic_end_indication - Traffic end indication
- * @enabled: Feature enabled/disabled config
- * @def_dscp: Default DSCP value in regular packets in traffic
- * @spl_dscp: Special DSCP value to be used by packet to mark
- *            end of data stream
- */
-struct dp_traffic_end_indication {
-	bool enabled;
-	uint8_t def_dscp;
-	uint8_t spl_dscp;
-};
-
 #define DP_SVC_INVALID_ID 0xFF
 #define DP_MAX_SVC 32
 #define DP_SVC_ARRAY_SIZE DP_MAX_SVC
@@ -1083,6 +1070,10 @@ struct dp_traffic_end_indication {
 #define DP_SVC_FLAGS_SVC_ID			BIT(3)
 #define DP_SVC_FLAGS_TID                        BIT(4)
 #define DP_SVC_FLAGS_MSDU_LOSS_RATE             BIT(5)
+#define DP_SVC_FLAGS_ENABLE_TWT_TRAFFIC_END     BIT(6)
+#define DP_SVC_FLAGS_SVC_TID			BIT(7)
+
+
 
 
 /* struct dp_svc_data - service class node
@@ -1092,6 +1083,7 @@ struct dp_traffic_end_indication {
  * @buffer_latency_tolerance: buffer latency tolarence in ms
  * @app_ind_default_dscp: default dscp
  * @app_ind_special_dscp: special dscp to override with default dscp
+ * @en_twt_end_indication: Enable TWT end indication flag
  */
 struct dp_svc_data {
 	qdf_list_node_t node;
@@ -1105,7 +1097,8 @@ struct dp_svc_data {
 	uint8_t tid;
 	uint32_t msdu_loss_rate;
 #endif
-
+	uint8_t override_tid;
+	bool en_twt_end_indication;
 };
 
 #define DP_FLOW_PRIO_MAX 8

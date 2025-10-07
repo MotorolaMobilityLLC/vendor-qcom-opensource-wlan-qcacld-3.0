@@ -162,7 +162,7 @@ QDF_STATUS lim_send_probe_req_mgmt_frame(struct mac_context *mac_ctx,
 	void *packet;
 	QDF_STATUS qdf_status;
 	tSirMacSSid *ssid;
-	tSirMacAddr *bssid;
+	tSirMacAddr bssid;
 	qdf_freq_t chan_freq;
 	tSirMacAddr *self_macaddr;
 	uint32_t dot11mode;
@@ -189,7 +189,7 @@ QDF_STATUS lim_send_probe_req_mgmt_frame(struct mac_context *mac_ctx,
 		addn_ielen = *additional_ielen;
 
 	ssid = &pesession->ssId;
-	bssid = &pesession->bssId;
+	sir_copy_mac_addr(bssid, pesession->bssId);
 	chan_freq = pesession->curr_op_freq;
 	self_macaddr = &pesession->self_mac_addr;
 	dot11mode = pesession->dot11mode;
@@ -233,7 +233,7 @@ QDF_STATUS lim_send_probe_req_mgmt_frame(struct mac_context *mac_ctx,
 	 */
 	if (!WLAN_REG_IS_6GHZ_CHAN_FREQ(chan_freq) &&
 	    pesession->join_probe_cnt > 2)
-		sir_copy_mac_addr(*bssid, bcast_mac);
+		sir_copy_mac_addr(bssid, bcast_mac);
 
 	/* The scheme here is to fill out a 'tDot11fProbeRequest' structure */
 	/* and then hand it off to 'dot11f_pack_probe_request' (for */
@@ -304,7 +304,7 @@ QDF_STATUS lim_send_probe_req_mgmt_frame(struct mac_context *mac_ctx,
 		is_vht_enabled = true;
 	}
 	populate_dot11f_ext_cap(mac_ctx, is_vht_enabled, &pr->ExtCap,
-				pesession);
+				pesession->vdev_id);
 
 	if (IS_DOT11_MODE_HE(dot11mode)) {
 		lim_update_session_he_capable(mac_ctx, pesession);
@@ -316,7 +316,7 @@ QDF_STATUS lim_send_probe_req_mgmt_frame(struct mac_context *mac_ctx,
 	}
 
 	if (IS_DOT11_MODE_EHT(dot11mode) && pesession->lim_join_req &&
-	    !qdf_is_macaddr_broadcast((struct qdf_mac_addr *)bssid)) {
+	    !qdf_is_macaddr_broadcast((struct qdf_mac_addr *)&bssid)) {
 		lim_update_session_eht_capable(pesession, true);
 		populate_dot11f_eht_caps(mac_ctx, pesession, &pr->eht_cap);
 
@@ -418,7 +418,7 @@ QDF_STATUS lim_send_probe_req_mgmt_frame(struct mac_context *mac_ctx,
 
 	/* Next, we fill out the buffer descriptor: */
 	lim_populate_mac_header(mac_ctx, frame, WLAN_FC0_TYPE_MGMT,
-				SIR_MAC_MGMT_PROBE_REQ, *bssid, *self_macaddr);
+				SIR_MAC_MGMT_PROBE_REQ, bssid, *self_macaddr);
 
 	/* That done, pack the Probe Request: */
 	status = dot11f_pack_probe_request(mac_ctx, pr, frame +
@@ -459,7 +459,7 @@ QDF_STATUS lim_send_probe_req_mgmt_frame(struct mac_context *mac_ctx,
 
 	pe_nofl_debug("Probe req TX: vdev %d seq num %d to " QDF_MAC_ADDR_FMT " len %d",
 		      vdev_id, mac_ctx->mgmtSeqNum,
-		      QDF_MAC_ADDR_REF(*bssid),
+		      QDF_MAC_ADDR_REF(bssid),
 		      (int)sizeof(tSirMacMgmtHdr) + payload);
 	mgmt_txrx_frame_hex_dump(frame, sizeof(tSirMacMgmtHdr) + payload, true);
 
@@ -802,6 +802,10 @@ lim_send_probe_rsp_mgmt_frame(struct mac_context *mac_ctx,
 		populate_dot11f_mlo_rnr(mac_ctx, pe_session,
 					&frm->reduced_neighbor_report[0],
 					&frm->num_reduced_neighbor_report);
+	} else if (!wlan_reg_is_6ghz_chan_freq(pe_session->curr_op_freq)) {
+		populate_dot11f_6g_rnr(mac_ctx, pe_session,
+				       &frm->reduced_neighbor_report[0],
+				       &frm->num_reduced_neighbor_report);
 	}
 	if (lim_is_session_eht_capable(pe_session)) {
 		pe_debug("Populate EHT IEs");
@@ -811,7 +815,7 @@ lim_send_probe_rsp_mgmt_frame(struct mac_context *mac_ctx,
 	}
 
 	populate_dot11f_ext_cap(mac_ctx, is_vht_enabled, &frm->ExtCap,
-		pe_session);
+				pe_session->vdev_id);
 
 	if (pe_session->pLimStartBssReq) {
 		populate_dot11f_wpa(mac_ctx,
@@ -907,7 +911,7 @@ lim_send_probe_rsp_mgmt_frame(struct mac_context *mac_ctx,
 		 * the bits for TWT are unique to STA and AP and cannot be
 		 * intersected.
 		 */
-		populate_dot11f_twt_extended_caps(mac_ctx, pe_session,
+		populate_dot11f_twt_extended_caps(mac_ctx, pe_session->vdev_id,
 						  &frm->ExtCap);
 	}
 
@@ -2354,7 +2358,7 @@ lim_send_assoc_rsp_mgmt_frame(struct mac_context *mac_ctx,
 			is_vht = true;
 		}
 		populate_dot11f_ext_cap(mac_ctx, is_vht, &frm.ExtCap,
-			pe_session);
+					pe_session->vdev_id);
 
 		populate_dot11f_qcn_ie(mac_ctx, pe_session, &frm.qcn_ie,
 				       QCN_IE_ATTR_ID_ALL);
@@ -2488,7 +2492,7 @@ lim_send_assoc_rsp_mgmt_frame(struct mac_context *mac_ctx,
 		 * the bits for TWT are unique to STA and AP and cannot be
 		 * intersected.
 		 */
-		populate_dot11f_twt_extended_caps(mac_ctx, pe_session,
+		populate_dot11f_twt_extended_caps(mac_ctx, pe_session->vdev_id,
 						  &frm.ExtCap);
 	}
 
@@ -2963,6 +2967,10 @@ static void wlan_send_tx_complete_event(struct mac_context *mac, qdf_nbuf_t buf,
 				return;
 
 			algo = *(uint16_t *)frm_body;
+
+			if (mac_hdr->i_fc[1] & IEEE80211_FC1_WEP)
+				algo = eSIR_SHARED_KEY;
+
 			seq = *(uint16_t *)(frm_body + SAE_AUTH_SEQ_NUM_OFFSET);
 			status =
 			*(uint16_t *)(frm_body + SAE_AUTH_STATUS_CODE_OFFSET);
@@ -3224,6 +3232,23 @@ QDF_STATUS lim_fill_wifi_gen_cap_ie(struct pe_session *pe_session,
 	*ie_buf = cap_ie;
 
 	return status;
+}
+
+static void
+lim_override_extcap_struct(struct mac_context *mac_ctx,
+			   tDot11fIEExtCap *bcn_ext_cap)
+{
+	struct s_ext_cap *p_ext_cap =
+		(struct s_ext_cap *)bcn_ext_cap->bytes;
+
+	/*
+	 * The AP and STA caps would be intersected in
+	 * assoc request. Therefore, override the STA-
+	 * only caps in the beacon ext caps, inorder to
+	 * retain the STA's original caps.
+	 */
+	p_ext_cap->multi_bssid = 1;
+	p_ext_cap->twt_requestor_support = 1;
 }
 
 /**
@@ -3489,8 +3514,8 @@ lim_send_assoc_req_mgmt_frame(struct mac_context *mac_ctx,
 		vht_enabled = true;
 	}
 	if (pe_session->is_ext_caps_present)
-		populate_dot11f_ext_cap(mac_ctx, vht_enabled,
-				&frm->ExtCap, pe_session);
+		populate_dot11f_ext_cap(mac_ctx, vht_enabled, &frm->ExtCap,
+					pe_session->vdev_id);
 
 	populate_dot11f_qcn_ie(mac_ctx, pe_session,
 			       &frm->qcn_ie, QCN_IE_ATTR_ID_ALL);
@@ -3601,6 +3626,7 @@ lim_send_assoc_req_mgmt_frame(struct mac_context *mac_ctx,
 							bcn_ie, bcn_ie_len);
 			lim_update_extcap_struct(mac_ctx, p_ext_cap,
 							&bcn_ext_cap);
+			lim_override_extcap_struct(mac_ctx, &bcn_ext_cap);
 			lim_merge_extcap_struct(&frm->ExtCap, &bcn_ext_cap,
 							false);
 		}
@@ -3613,7 +3639,7 @@ lim_send_assoc_req_mgmt_frame(struct mac_context *mac_ctx,
 		 * the bits for TWT are unique to STA and AP and cannot be
 		 * intersected.
 		 */
-		populate_dot11f_twt_extended_caps(mac_ctx, pe_session,
+		populate_dot11f_twt_extended_caps(mac_ctx, vdev_id,
 						  &frm->ExtCap);
 	} else {
 		wlan_cm_set_assoc_btm_cap(pe_session->vdev, false);
@@ -3681,9 +3707,9 @@ lim_send_assoc_req_mgmt_frame(struct mac_context *mac_ctx,
 		}
 		/*fill rsnx opaque*/
 		frm->RSNXEOpaque.present = 1;
-		frm->RSNXEOpaque.num_data = rsnx_ie[1];
-		qdf_mem_copy(frm->RSNXEOpaque.data, rsnx_ie + 2, /* EID, len */
-			     rsnx_ie[1]);
+		frm->RSNXEOpaque.num_data = rsnx_ie[TAG_LEN_POS];
+		qdf_mem_copy(frm->RSNXEOpaque.data, rsnx_ie + MIN_IE_LEN,
+			     rsnx_ie[TAG_LEN_POS]);
 
 	}
 
@@ -3705,9 +3731,11 @@ lim_send_assoc_req_mgmt_frame(struct mac_context *mac_ctx,
 		}
 		/*fill mscs opaque*/
 		frm->MSCSEXTOpaque.present = 1;
-		frm->MSCSEXTOpaque.num_data = mscs_ext_ie[1];
-		qdf_mem_copy(frm->MSCSEXTOpaque.data, mscs_ext_ie + 2,
-			     mscs_ext_ie[1]);
+		frm->MSCSEXTOpaque.num_data =
+			mscs_ext_ie[TAG_LEN_POS] - MSCS_OUI_SIZE;
+		qdf_mem_copy(frm->MSCSEXTOpaque.data,
+			     mscs_ext_ie + MIN_IE_LEN + MSCS_OUI_SIZE,
+			     mscs_ext_ie[TAG_LEN_POS] - MSCS_OUI_SIZE);
 	}
 
 	/*
@@ -6070,6 +6098,7 @@ lim_ecsa_confirm_tx_complete_cnf(void *context,
  * @new_op_class: new op class
  * @new_channel: new channel to switch
  * @count: channel switch count
+ * @new_channel_freq: new channel frequency
  *
  * This function is called to send ECSA frame.
  *
@@ -6079,7 +6108,8 @@ lim_ecsa_confirm_tx_complete_cnf(void *context,
 QDF_STATUS
 lim_send_extended_chan_switch_action_frame(struct mac_context *mac_ctx,
 		tSirMacAddr peer, uint8_t mode, uint8_t new_op_class,
-		uint8_t new_channel, uint8_t count, struct pe_session *session_entry)
+		uint8_t new_channel, uint8_t count,
+		struct pe_session *session_entry, uint16_t new_channel_freq)
 {
 	tDot11fext_channel_switch_action_frame frm;
 	uint8_t                  *frame;
@@ -6192,12 +6222,12 @@ lim_send_extended_chan_switch_action_frame(struct mac_context *mac_ctx,
 	    session_entry->opmode == QDF_P2P_GO_MODE)
 		txFlag |= HAL_USE_BD_RATE2_FOR_MANAGEMENT_FRAME;
 
-	pe_debug("ECSA frame to :"QDF_MAC_ADDR_FMT" count %d mode %d chan %d op class %d",
+	pe_debug("ECSA frame to :"QDF_MAC_ADDR_FMT" count %d mode %d chan %d freq %d op class %d",
 		 QDF_MAC_ADDR_REF(mac_hdr->da),
 		 frm.ext_chan_switch_ann_action.switch_count,
 		 frm.ext_chan_switch_ann_action.switch_mode,
 		 frm.ext_chan_switch_ann_action.new_channel,
-		 frm.ext_chan_switch_ann_action.op_class);
+		 new_channel_freq, frm.ext_chan_switch_ann_action.op_class);
 
 	MTRACE(qdf_trace(QDF_MODULE_ID_PE, TRACE_CODE_TX_MGMT,
 			session_entry->peSessionId, mac_hdr->fc.subType));

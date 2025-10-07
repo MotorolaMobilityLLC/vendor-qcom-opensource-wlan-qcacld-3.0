@@ -46,6 +46,7 @@
 #include "wlan_psoc_mlme_api.h"
 #include "wlan_policy_mgr_ll_sap.h"
 #include "wlan_cm_roam_api.h"
+#include "wlan_ll_sap_api.h"
 
 enum policy_mgr_conc_next_action (*policy_mgr_get_current_pref_hw_mode_ptr)
 	(struct wlan_objmgr_psoc *psoc);
@@ -305,7 +306,7 @@ policy_mgr_get_sap_ch_width_update_action(struct wlan_objmgr_psoc *psoc,
 				enum policy_mgr_conc_next_action *next_action,
 				enum policy_mgr_conn_update_reason *reason)
 {
-	enum phy_ch_width cur_bw;
+	enum phy_ch_width cur_bw, original_bw;
 	qdf_freq_t freq_list[MAX_NUMBER_OF_CONC_CONNECTIONS + 1];
 	uint8_t vdev_id_list[MAX_NUMBER_OF_CONC_CONNECTIONS + 1];
 	bool eht_capab = false;
@@ -324,6 +325,9 @@ policy_mgr_get_sap_ch_width_update_action(struct wlan_objmgr_psoc *psoc,
 
 	policy_mgr_get_mode_specific_conn_info(psoc, &freq_list[0],
 					       &vdev_id_list[0], PM_SAP_MODE);
+
+	original_bw = policy_mgr_get_bw_by_session_id(psoc, vdev_id_list[0]);
+
 	if (cur_bw == CH_WIDTH_320MHZ && ch_freq &&
 	    policy_mgr_is_conn_lead_to_bw_downgrade(psoc, vdev_id, ch_freq,
 						    cur_bw))
@@ -336,8 +340,13 @@ policy_mgr_get_sap_ch_width_update_action(struct wlan_objmgr_psoc *psoc,
 							  cur_bw) &&
 		 (reason &&
 		  (*reason == POLICY_MGR_UPDATE_REASON_TIMER_START ||
-		   *reason == POLICY_MGR_UPDATE_REASON_OPPORTUNISTIC)))
+		   *reason == POLICY_MGR_UPDATE_REASON_OPPORTUNISTIC)) &&
+		 original_bw == CH_WIDTH_320MHZ)
 		*next_action = PM_UPGRADE_BW;
+
+	policy_mgr_debug("cur_bw %d original bw %d next action %d reason %d",
+			 cur_bw, original_bw, *next_action,
+			 reason ? (*reason) : 255);
 }
 
 enum policy_mgr_conc_next_action policy_mgr_need_opportunistic_upgrade(
@@ -1945,27 +1954,30 @@ bool policy_mgr_is_safe_channel(struct wlan_objmgr_psoc *psoc,
 }
 #endif
 
-bool policy_mgr_is_sap_freq_allowed(struct wlan_objmgr_psoc *psoc,
-				    enum QDF_OPMODE opmode,
-				    uint32_t sap_freq)
+bool policy_mgr_is_unsafe_freq_allowed(struct wlan_objmgr_psoc *psoc,
+				       uint8_t vdev_id, uint32_t sap_freq)
 {
 	uint32_t nan_2g_freq, nan_5g_freq;
-	struct policy_mgr_psoc_priv_obj *pm_ctx;
+	struct wlan_objmgr_vdev *vdev;
+	bool allowed = false;
 
-	pm_ctx = policy_mgr_get_context(psoc);
-	if (!pm_ctx) {
-		policy_mgr_err("context is NULL");
-		return QDF_STATUS_E_INVAL;
+	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
+						    WLAN_LEGACY_MAC_ID);
+	if (!vdev) {
+		policy_mgr_err("Invalid vdev Context");
+		return false;
 	}
 
 	/*
 	 * Ignore safe channel validation when the mode is P2P_GO and user
 	 * configures the corresponding bit in ini coex_unsafe_chan_nb_user_prefer.
 	 */
-	if ((opmode == QDF_P2P_GO_MODE &&
+	if ((wlan_vdev_mlme_get_opmode(vdev) == QDF_P2P_GO_MODE &&
 	     wlan_mlme_get_coex_unsafe_chan_nb_user_prefer_for_p2p_go(psoc)) ||
-	    policy_mgr_is_safe_channel(psoc, sap_freq))
-		return true;
+	    policy_mgr_is_safe_channel(psoc, sap_freq)) {
+		allowed = true;
+		goto done;
+	}
 
 	/*
 	 * Return true if it's STA+SAP SCC and
@@ -1974,7 +1986,18 @@ bool policy_mgr_is_sap_freq_allowed(struct wlan_objmgr_psoc *psoc,
 	if (policy_mgr_sta_sap_scc_on_lte_coex_chan(psoc) &&
 	    policy_mgr_is_sta_sap_scc(psoc, sap_freq, false)) {
 		policy_mgr_debug("unsafe freq %d for sap is allowed", sap_freq);
-		return true;
+		allowed = true;
+		goto done;
+	}
+
+	if (wlan_vdev_mlme_get_opmode(vdev) == QDF_SAP_MODE &&
+	    !(mlme_is_acs_sap(vdev) ||
+	      policy_mgr_restrict_sap_on_unsafe_chan(psoc) ||
+	      !sap_get_coex_fixed_chan_cap(psoc))) {
+		policy_mgr_debug("Fixed channel SAP freq %d is allowed",
+				 sap_freq);
+		allowed = true;
+		goto done;
 	}
 
 	/*
@@ -1982,11 +2005,12 @@ bool policy_mgr_is_sap_freq_allowed(struct wlan_objmgr_psoc *psoc,
 	 * concurrency when NAN is not presetn.
 	 */
 	if (!wlan_nan_is_disc_active(psoc))
-		return false;
+		goto done;
 
 	nan_2g_freq =
 		policy_mgr_mode_specific_get_channel(psoc, PM_NAN_DISC_MODE);
-	nan_5g_freq = wlan_nan_get_5ghz_social_ch_freq(pm_ctx->pdev);
+	nan_5g_freq =
+		wlan_nan_get_5ghz_social_ch_freq(wlan_vdev_get_pdev(vdev));
 
 	if ((WLAN_REG_IS_SAME_BAND_FREQS(nan_2g_freq, sap_freq) ||
 	     WLAN_REG_IS_SAME_BAND_FREQS(nan_5g_freq, sap_freq)) &&
@@ -1994,10 +2018,14 @@ bool policy_mgr_is_sap_freq_allowed(struct wlan_objmgr_psoc *psoc,
 	    policy_mgr_get_nan_sap_scc_on_lte_coex_chnl(psoc)) {
 		policy_mgr_debug("NAN+SAP SCC on unsafe freq %d is allowed",
 				  sap_freq);
-		return true;
+		allowed = true;
+		goto done;
 	}
 
-	return false;
+done:
+	wlan_objmgr_vdev_release_ref(vdev, WLAN_LEGACY_MAC_ID);
+
+	return allowed;
 }
 
 #ifdef FEATURE_WLAN_SAP_COEX_CHECK_BW
@@ -4034,7 +4062,7 @@ void policy_mgr_check_concurrent_intf_and_restart_sap(
 		return;
 	}
 
-	if (policy_mgr_is_ll_lt_sap_restart_required(psoc)) {
+	if (policy_mgr_is_ll_lt_sap_restart_required(psoc, 0)) {
 		restart_sap = true;
 		goto sap_restart;
 	}
@@ -4509,21 +4537,37 @@ static void __policy_mgr_is_ap_start_in_progress(struct wlan_objmgr_pdev *pdev,
 	uint32_t *ap_starting_vdev_id = (uint32_t *)arg;
 	enum wlan_serialization_cmd_type cmd_type;
 	enum QDF_OPMODE op_mode;
+	struct wlan_objmgr_psoc *psoc;
+	uint8_t vdev_id;
 
 	if (!vdev || !ap_starting_vdev_id)
 		return;
 	if (*ap_starting_vdev_id != WLAN_INVALID_VDEV_ID)
 		return;
+	psoc = wlan_pdev_get_psoc(pdev);
+	if (!psoc)
+		return;
+
 	op_mode = wlan_vdev_mlme_get_opmode(vdev);
 	if (op_mode != QDF_SAP_MODE && op_mode != QDF_P2P_GO_MODE &&
 	    op_mode != QDF_NDI_MODE)
 		return;
+
+	vdev_id = wlan_vdev_get_id(vdev);
+	if (policy_mgr_is_vdev_ll_lt_sap(psoc, vdev_id) &&
+	    wlan_ll_sap_is_start_bss_in_progress(psoc, vdev_id)) {
+		*ap_starting_vdev_id = vdev_id;
+		policy_mgr_debug("LL SAP vdev %d op mode %d start bss in progress",
+				 *ap_starting_vdev_id, op_mode);
+		return;
+	}
+
 	/* Check AP start is present in active and pending queue or not */
 	cmd_type = wlan_serialization_get_vdev_active_cmd_type(vdev);
 	if (cmd_type == WLAN_SER_CMD_VDEV_START_BSS ||
 	    wlan_ser_is_non_scan_cmd_type_in_vdev_queue(
 			vdev, WLAN_SER_CMD_VDEV_START_BSS)) {
-		*ap_starting_vdev_id = wlan_vdev_get_id(vdev);
+		*ap_starting_vdev_id = vdev_id;
 		policy_mgr_debug("vdev %d op mode %d start bss is pending",
 				 *ap_starting_vdev_id, op_mode);
 	}

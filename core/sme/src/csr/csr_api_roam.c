@@ -5306,6 +5306,7 @@ QDF_STATUS csr_cm_update_fils_info(struct wlan_objmgr_vdev *vdev,
 				   struct bss_description *bss_desc,
 				   struct wlan_cm_vdev_connect_req *req)
 {
+	return QDF_STATUS_SUCCESS;
 }
 #endif
 
@@ -5957,6 +5958,12 @@ QDF_STATUS cm_csr_handle_diconnect_req(struct wlan_objmgr_vdev *vdev,
 	if (!session || !CSR_IS_SESSION_VALID(mac_ctx, vdev_id)) {
 		sme_err("session not found for vdev_id %d", vdev_id);
 		return QDF_STATUS_E_INVAL;
+	}
+
+	if (cm_csr_is_ss_wait_for_key(vdev_id)) {
+		mlme_debug("Stop Wait for key timer");
+		cm_stop_wait_for_key_timer(mac_ctx->psoc, vdev_id);
+		cm_csr_set_ss_none(vdev_id);
 	}
 
 	cm_csr_set_joining(vdev_id);

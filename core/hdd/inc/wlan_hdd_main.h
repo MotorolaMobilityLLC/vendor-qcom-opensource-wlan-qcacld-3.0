@@ -318,6 +318,7 @@ enum hdd_adapter_flags {
  * @SOFTAP_INIT_DONE: Software Access Point (SAP) is initialized
  * @VENDOR_ACS_RESPONSE_PENDING: Waiting for event for vendor acs
  * @SOFTAP_ADD_INTF_LINK: add_intf_link is set for multi link SAP
+ * @SOFTAP_LINK_REMOVAL_IN_PROGRESS: mlo sap link remove flag
  * @WLAN_LINK_FLAG_BITS_MAX: Max bit size of this enum
  */
 enum hdd_link_flags {
@@ -326,6 +327,7 @@ enum hdd_link_flags {
 	SOFTAP_INIT_DONE,
 	VENDOR_ACS_RESPONSE_PENDING,
 	SOFTAP_ADD_INTF_LINK,
+	SOFTAP_LINK_REMOVAL_IN_PROGRESS,
 	WLAN_LINK_FLAG_BITS_MAX,
 };
 
@@ -337,6 +339,20 @@ enum hdd_link_flags {
 enum hdd_nb_cmd_id {
 	NO_COMMAND,
 	INTERFACE_DOWN
+};
+
+/**
+ * enum hdd_idle_roam_flags - Bitmap flags for idle roaming behavior
+ * @IDLE_ROAM_POWER_SAVE_CMD: Indication for power save mode when idle roaming.
+ * @IDLE_ROAM_SETSUSPEND_CMD: Indication to set suspend mode when idle roaming.
+ * @IDLE_ROAM_ENABLED: Flag indicating idle roaming functionality is enabled.
+ * @IDLE_ROAM_FLAG_BITS_MAX: Maximum bit position for idle roaming flags.
+ */
+enum hdd_idle_roam_flags {
+	IDLE_ROAM_POWER_SAVE_CMD = 0,
+	IDLE_ROAM_SETSUSPEND_CMD,
+	IDLE_ROAM_ENABLED,
+	IDLE_ROAM_FLAG_BITS_MAX,
 };
 
 #define WLAN_WAIT_TIME_STATS       800
@@ -1218,6 +1234,7 @@ struct hdd_monitor_ctx {
  * @mscs_prev_tx_vo_pkts: count of prev VO AC packets transmitted
  * @mscs_counter: Counter on MSCS action frames sent
  * @link_flags: a bitmap of hdd_link_flags
+ * @link_idle_roam_bitmap: a bitmap of hdd_idle_roam_flags
  * @ch_chng_info: Channel change info
  * @sap_stop_bss_work: stop sap work
  */
@@ -1261,6 +1278,7 @@ struct wlan_hdd_link_info {
 #endif /* WLAN_FEATURE_MSCS */
 
 	qdf_bitmap(link_flags, WLAN_LINK_FLAG_BITS_MAX);
+	qdf_bitmap(link_idle_roam_bitmap, IDLE_ROAM_FLAG_BITS_MAX);
 	struct freq_change_info ch_chng_info;
 	struct work_struct  sap_stop_bss_work;
 };
@@ -1434,7 +1452,6 @@ enum hdd_wlm_latency_level {
  * @mlo_adapter_info:
  * @set_mac_addr_req_ctx: Set MAC address command request context
  * @delta_qtime: delta between host qtime and monotonic time
- * @traffic_end_ind_en: traffic end indication feature enable/disable
  * @is_dbam_configured:
  * @user_phy_mode: phy mode is set per vdev
  * @deflink: Default link pointing to the 0th index of the linkinfo array
@@ -1450,6 +1467,7 @@ enum hdd_wlm_latency_level {
  *                    fetched
  * @wfd_mode: WFD mode for P2P interface
  * @enable_active_apf_mode: Enable active APF mode flag
+ * @dhcp_config_setsuspend: Enable when DHCP in progress and get setsuspend cmd
  */
 struct hdd_adapter {
 	uint32_t magic;
@@ -1633,9 +1651,6 @@ struct hdd_adapter {
 	void *set_mac_addr_req_ctx;
 #endif
 	int64_t delta_qtime;
-#ifdef DP_TRAFFIC_END_INDICATION
-	bool traffic_end_ind_en;
-#endif
 #ifdef WLAN_FEATURE_DBAM_CONFIG
 	bool is_dbam_configured;
 #endif
@@ -1657,6 +1672,7 @@ struct hdd_adapter {
 	uint8_t wfd_mode;
 #endif
 	bool enable_active_apf_mode;
+	bool dhcp_config_setsuspend;
 };
 
 #define WLAN_HDD_GET_STATION_CTX_PTR(link_info) (&(link_info)->session.station)
@@ -5723,15 +5739,6 @@ enum hw_mode_bandwidth wlan_hdd_get_channel_bw(enum nl80211_chan_width width);
  * Return: User readable string for channel width
  */
 uint8_t *hdd_ch_width_str(enum phy_ch_width ch_width);
-
-/**
- * hdd_we_set_ch_width - Function to update channel width
- * @link_info: Link info pointer in HDD adapter.
- * @ch_width: enum eSirMacHTChannelWidth
- *
- * Return: 0 for success otherwise failure
- */
-int hdd_we_set_ch_width(struct wlan_hdd_link_info *link_info, int ch_width);
 
 /**
  * hdd_stop_adapter_ext: close/delete the vdev session in host/fw.

@@ -939,6 +939,16 @@ static inline bool hdd_netdev_queue_is_locked(struct netdev_queue *txq)
 }
 #endif
 
+static void
+hdd_txq_trans_update(struct net_device *dev, struct netdev_queue *txq)
+{
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0))
+	txq_trans_update(dev, txq);
+#else
+	txq_trans_update(txq);
+#endif
+}
+
 /**
  * wlan_hdd_update_txq_timestamp() - update txq timestamp
  * @dev: net device
@@ -962,7 +972,7 @@ static void wlan_hdd_update_txq_timestamp(struct net_device *dev)
 		 */
 		if (!hdd_netdev_queue_is_locked(txq)) {
 			if (__netif_tx_trylock(txq)) {
-				txq_trans_update(txq);
+				hdd_txq_trans_update(dev, txq);
 				__netif_tx_unlock(txq);
 			}
 		}
@@ -1626,9 +1636,9 @@ int hdd_set_mon_rx_cb(struct net_device *dev)
 	    (ucfg_mlme_is_sta_mon_conc_supported(hdd_ctx->psoc) ||
 	     ucfg_dp_is_local_pkt_capture_enabled(hdd_ctx->psoc))) {
 		hdd_info("Acquire wakelock for STA + monitor mode");
-
 		qdf_wake_lock_acquire(&hdd_ctx->monitor_mode_wakelock,
-				      WIFI_POWER_EVENT_WAKELOCK_MONITOR_MODE);
+				      WIFI_POWER_EVENT_WAKELOCK_MONITOR_MODE,
+				      QDF_WAKE_TIME_UNDEFINED);
 		hdd_lpc_disable_powersave(hdd_ctx);
 		qdf_runtime_pm_prevent_suspend(
 			&hdd_ctx->runtime_context.monitor_mode);

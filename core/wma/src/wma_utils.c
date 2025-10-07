@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2013-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -863,7 +863,7 @@ int wma_stats_ext_event_handler(void *handle, uint8_t *event_buf,
 		return -EINVAL;
 	}
 
-	if ((param_buf->num_partner_link_stats + 1) <
+	if ((param_buf->num_partner_link_stats + 1) !=
 	    param_buf->num_stats_ext2_data) {
 		wma_err("Invalid num_stats_ext2_data:%d num_partner_link_stats %d",
 			param_buf->num_stats_ext2_data,
@@ -2386,20 +2386,11 @@ __wma_unified_link_radio_stats_event_handler(tp_wma_handle wma_handle,
 	uint32_t stats_len = 0;
 	int ret;
 	struct mac_context *mac = cds_get_context(QDF_MODULE_ID_PE);
-	struct wma_ini_config *cfg = wma_get_ini_handle(wma_handle);
-	bool exclude_selftx_from_cca_busy;
 
 	if (!mac) {
 		wma_debug("NULL mac ptr. Exiting");
 		return -EINVAL;
 	}
-
-	if (!cfg) {
-		wma_err("NULL WMA ini handle");
-		return 0;
-	}
-
-	exclude_selftx_from_cca_busy = cfg->exclude_selftx_from_cca_busy;
 
 	if (!mac->sme.link_layer_stats_cb) {
 		wma_debug("HDD callback is null");
@@ -2564,12 +2555,6 @@ __wma_unified_link_radio_stats_event_handler(tp_wma_handle wma_handle,
 		}
 
 		for (count = 0; count < radio_stats->num_channels; count++) {
-			if (exclude_selftx_from_cca_busy &&
-			    channel_stats->cca_busy_time >=
-			    channel_stats->tx_time)
-				channel_stats->cca_busy_time -=
-						channel_stats->tx_time;
-
 			ret = qdf_scnprintf(info + stats_len,
 					WMI_MAX_RADIO_STATS_LOGS - stats_len,
 					" %d[%d][%d][%d]",
@@ -4701,14 +4686,12 @@ QDF_STATUS wma_sta_vdev_up_send(struct vdev_mlme_obj *vdev_mlme,
 
 	if (QDF_IS_STATUS_ERROR(status)) {
 		wma_err("Failed to send vdev up cmd: vdev %d", vdev_id);
-		status = QDF_STATUS_E_FAILURE;
-	} else {
-		wma_set_vdev_mgmt_rate(wma, vdev_id);
-		if (iface->beacon_filter_enabled)
-			wma_add_beacon_filter(
-					wma,
-					&iface->beacon_filter);
+		return status;
 	}
+
+	wma_set_vdev_mgmt_rate(wma, vdev_id);
+	if (iface->beacon_filter_enabled)
+		wma_add_beacon_filter(wma, &iface->beacon_filter);
 
 	return QDF_STATUS_SUCCESS;
 }

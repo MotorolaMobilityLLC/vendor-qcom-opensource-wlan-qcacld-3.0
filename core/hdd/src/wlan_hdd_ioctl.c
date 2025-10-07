@@ -2027,10 +2027,14 @@ struct link_status_priv {
 static int hdd_conc_set_dwell_time(struct hdd_adapter *adapter,
 				   uint8_t *command)
 {
-	u8 *value = command;
+	u8 *value;
 	int val = 0, temp = 0;
 	int retval = 0;
 
+	if (!command)
+		return -EINVAL;
+
+	value = command;
 	if (strncmp(command, "CONCSETDWELLTIME ACTIVE MAX", 27) == 0) {
 		if (drv_cmd_validate(command, 27)) {
 			hdd_err("Invalid driver command");
@@ -3275,9 +3279,8 @@ static int drv_cmd_set_suspend_mode(struct wlan_hdd_link_info *link_info,
 	struct hdd_adapter *adapter = link_info->adapter;
 	int errno;
 	uint8_t *value = command;
-	QDF_STATUS status;
 	uint8_t idle_monitor;
-	struct wlan_objmgr_vdev *vdev;
+	QDF_STATUS status;
 
 	if (QDF_STA_MODE != adapter->device_mode) {
 		hdd_debug("Non-STA interface");
@@ -3302,10 +3305,31 @@ static int drv_cmd_set_suspend_mode(struct wlan_hdd_link_info *link_info,
 		  idle_monitor,
 		  ucfg_pmo_is_configure_apf_per_screen_state(hdd_ctx->psoc));
 
-	if (sme_get_dhcp_status(hdd_ctx->mac_handle, link_info->vdev_id)) {
+	status = hdd_update_send_idle_roam_bitmap(link_info, hdd_ctx,
+						  idle_monitor,
+						  IDLE_ROAM_SETSUSPEND_CMD);
+
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_debug("Send suspend mode to fw failed");
+		return -EINVAL;
+	}
+
+	if (sme_get_dhcp_status(hdd_ctx->mac_handle, link_info->vdev_id) &&
+	    idle_monitor == 1) {
 		hdd_nofl_debug("DHCP in progress. Ignore SETSUSPEND command");
+		adapter->dhcp_config_setsuspend = true;
 		return 0;
 	}
+
+	return hdd_handle_apf_mode_on_idle(hdd_ctx, link_info, idle_monitor);
+}
+
+int hdd_handle_apf_mode_on_idle(struct hdd_context *hdd_ctx,
+				struct wlan_hdd_link_info *link_info,
+				uint8_t idle_monitor)
+{
+	struct hdd_adapter *adapter = link_info->adapter;
+	struct wlan_objmgr_vdev *vdev;
 
 	if (ucfg_pmo_is_configure_apf_per_screen_state(hdd_ctx->psoc)) {
 		if (idle_monitor == 0) {
@@ -3332,12 +3356,6 @@ static int drv_cmd_set_suspend_mode(struct wlan_hdd_link_info *link_info,
 		}
 	}
 
-	status = ucfg_pmo_tgt_psoc_send_idle_roam_suspend_mode(hdd_ctx->psoc,
-							       idle_monitor);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		hdd_debug("Send suspend mode to fw failed");
-		return -EINVAL;
-	}
 	return 0;
 }
 
@@ -4898,15 +4916,15 @@ static int drv_cmd_miracast(struct wlan_hdd_link_info *link_info,
 	case MIRACAST_SINK:
 		break;
 	case MIRACAST_CONN_OPT_ENABLED:
+		ucfg_mlme_start_miracast_opt(hdd_ctx->psoc);
+		wma_cli_set_command(0, wmi_pdev_param_power_collapse_enable, 0,
+				    PDEV_CMD);
+		return 0;
 	case MIRACAST_CONN_OPT_DISABLED:
-		{
-			wma_cli_set_command(
-				link_info->vdev_id,
-				wmi_pdev_param_power_collapse_enable,
-				(filter_type == MIRACAST_CONN_OPT_ENABLED ?
-				 0 : 1), PDEV_CMD);
-			return 0;
-		}
+		wma_cli_set_command(0, wmi_pdev_param_power_collapse_enable, 1,
+				    PDEV_CMD);
+		ucfg_mlme_stop_miracast_opt(hdd_ctx->psoc);
+		return 0;
 	default:
 		hdd_err("accepted Values: 0-Disabled, 1-Source, 2-Sink, 128,129");
 		ret = -EINVAL;

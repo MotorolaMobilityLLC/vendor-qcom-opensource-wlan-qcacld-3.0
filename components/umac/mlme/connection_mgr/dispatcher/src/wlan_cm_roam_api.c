@@ -166,6 +166,8 @@ cm_update_associated_ch_info(struct wlan_objmgr_vdev *vdev, bool is_update)
 	if (!is_update) {
 		assoc_chan_info->assoc_ch_width = CH_WIDTH_INVALID;
 		return;
+	} else {
+		wlan_mlme_update_ch_width_from_ap(mlme_priv, false);
 	}
 
 	des_chan = wlan_vdev_mlme_get_des_chan(vdev);
@@ -866,6 +868,22 @@ wlan_cm_roam_get_min_rssi_params(struct wlan_objmgr_psoc *psoc,
 			mlme_obj->cfg.trig_min_rssi[BMISS_MIN_RSSI];
 	params->min_rssi_params[MIN_RSSI_2G_TO_5G_ROAM] =
 			mlme_obj->cfg.trig_min_rssi[MIN_RSSI_2G_TO_5G_ROAM];
+}
+
+void wlan_cm_set_reconnect_disallow_period(struct wlan_objmgr_psoc *psoc,
+					   uint8_t vdev_id)
+{
+	struct wlan_mlme_psoc_ext_obj *mlme_obj;
+	struct cm_roam_values_copy src_config = {};
+
+	mlme_obj = mlme_get_psoc_ext_obj(psoc);
+	if (!mlme_obj)
+		return;
+
+	src_config.uint_value = mlme_obj->cfg.lfr.reconnect_disallow_period;
+
+	wlan_cm_roam_cfg_set_value(psoc, vdev_id, RECONNECT_DISALLOW_PERIOD,
+				   &src_config);
 }
 #endif
 
@@ -3789,10 +3807,14 @@ cm_roam_stats_print_scan_info(struct wlan_objmgr_psoc *psoc,
 		buf_cons = qdf_snprint(tmp, buf_left, "{");
 		buf_left -= buf_cons;
 		tmp += buf_cons;
-
 		for (i = 0; i < num_ch; i++) {
 			buf_cons = qdf_snprint(tmp, buf_left, "%d ",
 					       scan->chan_freq[i]);
+			if (buf_cons > buf_left) {
+				mlme_err("buf_left size insufficient");
+				qdf_mem_free(buf);
+				return;
+			}
 			buf_left -= buf_cons;
 			tmp += buf_cons;
 		}
@@ -5652,7 +5674,14 @@ QDF_STATUS
 cm_cleanup_mlo_link(struct wlan_objmgr_vdev *vdev)
 {
 	QDF_STATUS status;
+	struct wlan_objmgr_psoc *psoc;
 
+	psoc = wlan_vdev_get_psoc(vdev);
+	if (!psoc)
+		return QDF_STATUS_E_INVAL;
+
+	policy_mgr_move_vdev_from_disabled_to_connection_tbl(psoc,
+							     wlan_vdev_get_id(vdev));
 	/* Use MLO roam internal disconnect as this is for cleanup and
 	 * no need to inform OSIF, and REASON_FW_TRIGGERED_ROAM_FAILURE will
 	 * cleanup host without informing the FW

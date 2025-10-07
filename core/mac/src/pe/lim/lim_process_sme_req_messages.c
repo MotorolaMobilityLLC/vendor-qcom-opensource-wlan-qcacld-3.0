@@ -882,7 +882,6 @@ __lim_handle_sme_start_bss_request(struct mac_context *mac_ctx, uint32_t *msg_bu
 	int32_t ucast_cipher;
 	int32_t auth_mode;
 	int32_t akm;
-	int32_t rsn_caps;
 	enum QDF_OPMODE opmode;
 	ePhyChanBondState cb_mode;
 	enum bss_type bss_type;
@@ -1101,10 +1100,6 @@ __lim_handle_sme_start_bss_request(struct mac_context *mac_ctx, uint32_t *msg_bu
 
 		session->txLdpcIniFeatureEnabled =
 				mac_ctx->mlme_cfg->ht_caps.tx_ldpc_enable;
-		rsn_caps = wlan_crypto_get_param(session->vdev,
-						 WLAN_CRYPTO_PARAM_RSN_CAP);
-		session->limRmfEnabled =
-			rsn_caps & WLAN_CRYPTO_RSN_CAP_MFP_ENABLED ? 1 : 0;
 
 		qdf_mem_copy((void *)&session->rateSet,
 			     (void *)&sme_start_bss_req->operationalRateSet,
@@ -2058,7 +2053,7 @@ lim_get_bss_11be_mode_allowed(struct mac_context *mac_ctx,
 		wlan_scan_entry_by_bssid_and_security(mac_ctx->pdev,
 						      (struct qdf_mac_addr *)
 						       bss_desc->bssId,
-						       vdev_id);
+						       vdev_id, 0);
 
 	/*
 	 * If AP advertises multiple AKMs(WPA2 PSK + WPA3), allow connection
@@ -3050,7 +3045,8 @@ void lim_get_basic_rates(tSirMacRateSet *b_rates, uint32_t chan_freq)
 	 */
 	if (WLAN_REG_IS_24GHZ_CH_FREQ(chan_freq))
 		wlan_populate_basic_rates(b_rates, false, true);
-	else if (WLAN_REG_IS_5GHZ_CH_FREQ(chan_freq))
+	else if (WLAN_REG_IS_5GHZ_CH_FREQ(chan_freq) ||
+		 WLAN_REG_IS_6GHZ_CHAN_FREQ(chan_freq))
 		wlan_populate_basic_rates(b_rates, true, true);
 }
 
@@ -3577,10 +3573,6 @@ lim_fill_pe_session(struct mac_context *mac_ctx, struct pe_session *session,
 			  bss_desc->chan_freq, bss_desc->rssi);
 	}
 
-	if (session->opmode == QDF_STA_MODE)
-		session->enable_bcast_probe_rsp =
-			mac_ctx->mlme_cfg->oce.enable_bcast_probe_rsp;
-
 	/* Store vendor specific IE for CISCO AP */
 	ie_len = (bss_desc->length + sizeof(bss_desc->length) -
 		 GET_FIELD_OFFSET(struct bss_description, ieFields));
@@ -3759,9 +3751,6 @@ lim_fill_pe_session(struct mac_context *mac_ctx, struct pe_session *session,
 	MTRACE(mac_trace(mac_ctx, TRACE_CODE_SME_STATE,
 			session->peSessionId,
 			session->limSmeState));
-
-	/* Enable MBSSID only for station */
-	session->is_mbssid_enabled = wma_is_mbssid_enabled();
 
 	/* Enable the spectrum management if this is a DFS channel */
 	if (session->country_info_present &&
@@ -9536,9 +9525,18 @@ static void lim_process_set_vdev_ies_per_band(struct mac_context *mac_ctx,
 {
 	struct sir_set_vdev_ies_per_band *p_msg =
 				(struct sir_set_vdev_ies_per_band *)msg_buf;
+	struct wlan_objmgr_vdev *vdev;
 
 	if (!p_msg) {
 		pe_err("NULL p_msg");
+		return;
+	}
+
+	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(mac_ctx->psoc,
+						    p_msg->vdev_id,
+						    WLAN_MLME_SB_ID);
+	if (!vdev) {
+		pe_err("vdev is NULL");
 		return;
 	}
 
@@ -9549,6 +9547,7 @@ static void lim_process_set_vdev_ies_per_band(struct mac_context *mac_ctx,
 				  p_msg->dot11_mode, p_msg->device_mode) !=
 	    QDF_STATUS_SUCCESS)
 		pe_err("Unable to send HT/VHT Cap to FW");
+	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_SB_ID);
 }
 
 /**
@@ -11054,14 +11053,15 @@ void send_extended_chan_switch_action_frame(struct mac_context *mac_ctx,
 			lim_send_extended_chan_switch_action_frame(
 					mac_ctx, psta->staAddr,
 					switch_mode, op_class, new_channel,
-					ch_switch->switchCount, session_entry);
+					ch_switch->switchCount, session_entry,
+					new_channel_freq);
 		}
 	} else if (LIM_IS_STA_ROLE(session_entry)) {
 		lim_send_extended_chan_switch_action_frame(mac_ctx,
 					session_entry->bssId,
 					switch_mode, op_class, new_channel,
 					ch_switch->switchCount,
-					session_entry);
+					session_entry, new_channel_freq);
 	}
 
 }
@@ -11099,7 +11099,7 @@ void lim_send_chan_switch_action_frame(struct mac_context *mac_ctx,
 				lim_send_extended_chan_switch_action_frame
 					(mac_ctx, psta->staAddr, switch_mode,
 					 op_class, new_channel, switch_count,
-					 session_entry);
+					 session_entry, new_channel_freq);
 			else
 				lim_send_channel_switch_mgmt_frame
 					(mac_ctx, psta->staAddr, switch_mode,
@@ -11109,7 +11109,8 @@ void lim_send_chan_switch_action_frame(struct mac_context *mac_ctx,
 	} else if (LIM_IS_STA_ROLE(session_entry)) {
 		lim_send_extended_chan_switch_action_frame
 			(mac_ctx, session_entry->bssId, switch_mode, op_class,
-			 new_channel, switch_count, session_entry);
+			 new_channel, switch_count, session_entry,
+			 new_channel_freq);
 	}
 }
 
@@ -12091,3 +12092,43 @@ void lim_continue_sta_csa_req(struct mac_context *mac_ctx, uint8_t vdev_id)
 	pe_info("Continue CSA for STA vdev id %d", vdev_id);
 	lim_process_channel_switch(mac_ctx, vdev_id);
 }
+
+#ifdef WLAN_FEATURE_MLO_SAP_LINK_REMOVAL
+void lim_send_link_removal_req(struct mac_context *mac_ctx, uint8_t vdev_id)
+{
+	QDF_STATUS status;
+	struct mlme_legacy_priv *mlme_priv;
+	struct wlan_objmgr_vdev *vdev = NULL;
+
+	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(mac_ctx->psoc,
+						    vdev_id,
+						    WLAN_LEGACY_SME_ID);
+	if (!vdev) {
+		pe_err("get vdev from vdev_id:%d failed", vdev_id);
+		return;
+	}
+
+	mlme_priv = wlan_vdev_mlme_get_ext_hdl(vdev);
+	if (!mlme_priv) {
+		wlan_objmgr_psoc_release_ref(mac_ctx->psoc, WLAN_LEGACY_SME_ID);
+		pe_err("get mlme_priv failed on vdev:%d", vdev_id);
+		return;
+	}
+
+	status = wlan_vdev_mlme_sm_deliver_evt(vdev,
+					       WLAN_VDEV_SM_EV_REMOVAL,
+					       mlme_priv->elem_len,
+					       mlme_priv->ml_reconfig_ie);
+
+	if (mlme_priv->ml_reconfig_ie) {
+		qdf_mem_free(mlme_priv->ml_reconfig_ie);
+		mlme_priv->ml_reconfig_ie = NULL;
+	}
+
+	if (QDF_IS_STATUS_ERROR(status))
+		pe_err("link removal send fail on vdev:%d ie_len:%d",
+		       vdev_id, mlme_priv->elem_len);
+
+	wlan_objmgr_vdev_release_ref(vdev, WLAN_LEGACY_SME_ID);
+}
+#endif

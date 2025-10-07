@@ -43,7 +43,14 @@ else ifneq ($(LINUX_BUILD_TOP),)
 endif
 endif
 
-include $(WLAN_ROOT)/configs/$(CONFIG_QCA_CLD_WLAN_PROFILE)_defconfig
+# CONFIG_QCA_CLD_WLAN_PROFILE support multiple profiles in a way that's
+# compatible with Bazel.
+# Example:
+# CONFIG_QCA_CLD_WLAN_PROFILE := "sdxecho_gki_fig sdxecho_consolidate_fig"
+# Loop through each WLAN profile defined in CONFIG_QCA_CLD_WLAN_PROFILE
+$(foreach profile,$(CONFIG_QCA_CLD_WLAN_PROFILE), \
+	$(info Including profile: $(profile)_defconfig) \
+	$(eval include $(WLAN_ROOT)/configs/$(profile)_defconfig))
 
 # add configurations in WLAN_CFG_OVERRIDE
 $(foreach cfg, $(WLAN_CFG_OVERRIDE), \
@@ -438,10 +445,6 @@ endif
 
 ifeq ($(CONFIG_DP_PKT_ADD_TIMESTAMP), y)
 HDD_OBJS += $(HDD_SRC_DIR)/wlan_hdd_sysfs_add_timestamp.o
-endif
-
-ifeq ($(CONFIG_DP_TRAFFIC_END_INDICATION), y)
-HDD_OBJS += $(HDD_SRC_DIR)/wlan_hdd_sysfs_dp_traffic_end_indication.o
 endif
 
 ifeq ($(CONFIG_DP_HW_TX_DELAY_STATS_ENABLE), y)
@@ -1021,6 +1024,10 @@ endif
 
 ifeq ($(CONFIG_DP_PKT_ADD_TIMESTAMP), y)
 QDF_OBJS += $(QDF_LINUX_OBJ_DIR)/qdf_pkt_add_timestamp.o
+endif
+
+ifeq ($(CONFIG_QDF_WAKELOCK_DEBUG), y)
+QDF_OBJS += $(QDF_LINUX_OBJ_DIR)/qdf_wakelock_debug.o
 endif
 
 # enable CPU hotplug support if SMP is enabled
@@ -1633,10 +1640,7 @@ endif
 
 ifeq ($(CONFIG_QCACLD_WLAN_LFR2), y)
 # Add LFR2/host roam specific connection manager files here
-MLME_OBJS +=    $(CM_TGT_IF_DIR)/src/target_if_cm_roam_event.o \
-		$(CM_DIR)/core/src/wlan_cm_roam_fw_sync.o \
-		$(CM_DIR)/core/src/wlan_cm_roam_offload_event.o \
-		$(CM_DIR)/core/src/wlan_cm_host_roam_preauth.o \
+MLME_OBJS +=    $(CM_DIR)/core/src/wlan_cm_host_roam_preauth.o \
 		$(CM_DIR)/core/src/wlan_cm_host_util.o
 endif
 
@@ -2232,6 +2236,13 @@ DP_OBJS += $(DP_SRC)/../cmn_dp_api/dp_ratetable.o
 
 ifeq ($(CONFIG_BERYLLIUM), y)
 DP_INC += -I$(WLAN_COMMON_INC)/dp/wifi3.0/be
+
+ifeq ($(CONFIG_BORON), y)
+DP_INC += -I$(WLAN_COMMON_INC)/dp/wifi3.0/bn
+
+DP_OBJS += $(DP_SRC)/bn/dp_bn_tx.o
+ DP_OBJS += $(DP_SRC)/bn/dp_bn_rx.o
+endif
 
 DP_OBJS += $(DP_SRC)/be/dp_be.o
 DP_OBJS += $(DP_SRC)/be/dp_be_tx.o
@@ -3000,7 +3011,7 @@ endif
 
 HIF_CE_OBJS +=  $(WLAN_COMMON_ROOT)/$(HIF_CE_DIR)/ce_service_srng.o
 else ifeq ($(CONFIG_BERYLLIUM), y)
-ifeq (y,$(findstring y,$(CONFIG_CNSS_KIWI) $(CONFIG_CNSS_KIWI_V2) $CONFIG_CNSS_PEACH))
+ifeq (y,$(findstring y,$(CONFIG_CNSS_KIWI) $(CONFIG_CNSS_KIWI_V2) $(CONFIG_CNSS_PEACH) $(CONFIG_CNSS_FIG)))
 HIF_CE_OBJS +=  $(WLAN_COMMON_ROOT)/$(HIF_DIR)/src/kiwidef.o
 endif
 
@@ -3137,7 +3148,15 @@ HAL_OBJS +=	$(WLAN_COMMON_ROOT)/$(HAL_DIR)/wifi3.0/be/hal_be_generic_api.o
 
 HAL_OBJS +=	$(WLAN_COMMON_ROOT)/$(HAL_DIR)/wifi3.0/be/hal_be_reo.o \
 
-ifeq (y,$(findstring y,$(CONFIG_INCLUDE_HAL_PEACH)))
+ifeq ($(CONFIG_BORON), y)
+HAL_INC += 	-I$(WLAN_COMMON_INC)/$(HAL_DIR)/wifi3.0/bn
+endif
+
+ifeq (y,$(findstring y,$(CONFIG_INCLUDE_HAL_FIG)))
+HAL_INC += -I$(WLAN_COMMON_INC)/$(HAL_DIR)/wifi3.0/fig
+HAL_OBJS += $(WLAN_COMMON_ROOT)/$(HAL_DIR)/wifi3.0/fig/hal_fig.o
+ccflags-y += -DINCLUDE_HAL_FIG
+else ifeq (y,$(findstring y,$(CONFIG_INCLUDE_HAL_PEACH)))
 HAL_INC += -I$(WLAN_COMMON_INC)/$(HAL_DIR)/wifi3.0/peach
 HAL_OBJS += $(WLAN_COMMON_ROOT)/$(HAL_DIR)/wifi3.0/peach/hal_peach.o
 ccflags-y += -DINCLUDE_HAL_PEACH
@@ -3296,6 +3315,10 @@ ifeq ($(CONFIG_CNSS_WCN6450), y)
 TARGET_INC +=	-I$(WLAN_FW_API)/hw/wcn6450/v1
 endif
 
+
+ifeq ($(CONFIG_CNSS_FIG), y)
+TARGET_INC +=	-I$(WLAN_FW_API)/hw/fig/v1/
+else
 ifeq ($(CONFIG_CNSS_PEACH), y)
 TARGET_INC +=	-I$(WLAN_FW_API)/hw/peach/v1/
 else
@@ -3314,6 +3337,7 @@ ifeq ($(CONFIG_CNSS_QCC2072), y)
 TARGET_INC +=   -I$(WLAN_FW_API)/hw/qcc2072/v1/
 endif
 
+endif
 endif
 endif
 
@@ -3577,6 +3601,10 @@ ifeq ($(CONFIG_LITHIUM), y)
 ccflags-y += -DCONFIG_LITHIUM
 endif
 
+ifeq ($(CONFIG_BORON), y)
+ccflags-y += -DCONFIG_BORON
+endif
+
 ifeq ($(CONFIG_BERYLLIUM), y)
 ccflags-y += -DCONFIG_BERYLLIUM
 ccflags-y += -DDP_OFFLOAD_FRAME_WITH_SW_EXCEPTION
@@ -3819,6 +3847,7 @@ ccflags-$(CONFIG_IPA_OUT_OF_TREE) += -I$(DATA_IPA_UAPI_INC)
 ccflags-$(CONFIG_WLAN_FEATURE_DP_BUS_BANDWIDTH) += -DWLAN_FEATURE_DP_BUS_BANDWIDTH
 ccflags-$(CONFIG_WLAN_FEATURE_PERIODIC_STA_STATS) += -DWLAN_FEATURE_PERIODIC_STA_STATS
 ccflags-$(CONFIG_WLAN_TX_POWERBOOST) += -DFEATURE_WLAN_TX_POWERBOOST
+ccflags-$(CONFIG_QDF_WAKELOCK_DEBUG) += -DQDF_WAKE_LOCK_DEBUG
 
 ccflags-$(CONFIG_WLAN_TX_FLOW_CONTROL_V2) += -DQCA_LL_TX_FLOW_CONTROL_V2
 ccflags-$(CONFIG_WLAN_TX_FLOW_CONTROL_V2) += -DQCA_LL_TX_FLOW_GLOBAL_MGMT_POOL
@@ -3928,7 +3957,6 @@ ccflags-y += -DFEATURE_CM_UTF_ENABLE
 endif
 
 ccflags-$(CONFIG_QCACLD_WLAN_LFR3) += -DWLAN_FEATURE_ROAM_OFFLOAD
-ccflags-$(CONFIG_QCACLD_WLAN_LFR2) += -DWLAN_FEATURE_ROAM_OFFLOAD
 ccflags-$(CONFIG_WLAN_FEATURE_ROAM_INFO_STATS) += -DWLAN_FEATURE_ROAM_INFO_STATS
 ccflags-$(CONFIG_QCACLD_WLAN_CONNECTIVITY_LOGGING) += -DWLAN_FEATURE_CONNECTIVITY_LOGGING
 ccflags-$(CONFIG_QCACLD_WLAN_CONNECTIVITY_DIAG_EVENT) += -DCONNECTIVITY_DIAG_EVENT
@@ -4452,6 +4480,7 @@ ccflags-$(CONFIG_FEATURE_HIF_DELAYED_REG_WRITE) += -DFEATURE_HIF_DELAYED_REG_WRI
 ccflags-$(CONFIG_CNSS_KIWI_V2) += -DQCA_WIFI_KIWI_V2
 ccflags-$(CONFIG_CNSS_MANGO) += -DQCA_WIFI_MANGO
 ccflags-$(CONFIG_CNSS_PEACH) += -DQCA_WIFI_PEACH
+ccflags-$(CONFIG_CNSS_FIG) += -DQCA_WIFI_FIG
 ccflags-$(CONFIG_QCA_WIFI_QCA8074) += -DQCA_WIFI_QCA8074
 ccflags-$(CONFIG_SCALE_INCLUDES) += -DSCALE_INCLUDES
 ccflags-$(CONFIG_QCA_WIFI_QCA8074_VP) += -DQCA_WIFI_QCA8074_VP
@@ -4604,6 +4633,7 @@ endif
 
 ccflags-$(CONFIG_FEATURE_WLAN_SUPPORT_USD) += -DFEATURE_WLAN_SUPPORT_USD
 ccflags-$(CONFIG_FEATURE_WLAN_SUPPORT_P2P_R2) += -DFEATURE_WLAN_SUPPORT_P2P_R2
+ccflags-$(CONFIG_FEATURE_WLAN_SUPPORT_PCC) += -DFEATURE_WLAN_SUPPORT_PCC
 
 ccflags-$(CONFIG_WLAN_SUPPORT_BCAST_TWT) += -DWLAN_SUPPORT_BCAST_TWT
 
@@ -5127,6 +5157,11 @@ ccflags-y += -DDP_RX_REFILL_THRD_THRESHOLD=$(CONFIG_DP_RX_REFILL_THRD_THRESHOLD)
 endif
 endif
 
+ccflags-$(CONFIG_WLAN_FEATURE_UL_JITTER) += -DWLAN_FEATURE_UL_JITTER
+ccflags-$(CONFIG_TX_NSS_STATS_SUPPORT) += -DTX_NSS_STATS_SUPPORT
+ccflags-$(CONFIG_DP_PEER_UNMAP_TRACK) += -DDP_PEER_UNMAP_TRACK
+ccflags-$(CONFIG_DP_TX_MON_BUF_RING_HISTORY) += -DDP_TX_MON_BUF_RING_HISTORY
+
 ccflags-$(CONFIG_DP_FTM_MODE_SKIP_WBM_RING_INIT) += -DDP_FTM_MODE_SKIP_WBM_RING_INIT
 
 ccflags-$(CONFIG_DP_FT_LOCK_HISTORY) += -DDP_FT_LOCK_HISTORY
@@ -5226,7 +5261,6 @@ ccflags-y += -Wframe-larger-than=4096
 endif
 endif
 ccflags-y += -Wmissing-prototypes
-
 ifeq ($(call cc-option-yn, -Wheader-guard), y)
 ccflags-y += -Wheader-guard
 endif

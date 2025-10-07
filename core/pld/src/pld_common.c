@@ -2402,6 +2402,9 @@ int pld_qmi_send_get(struct device *dev)
 	case PLD_BUS_TYPE_SDIO:
 	case PLD_BUS_TYPE_USB:
 	case PLD_BUS_TYPE_IPCI:
+	case PLD_BUS_TYPE_PCIE_FW_SIM:
+	case PLD_BUS_TYPE_IPCI_FW_SIM:
+	case PLD_BUS_TYPE_SNOC_FW_SIM:
 		return 0;
 	default:
 		pr_err("Invalid device type %d\n", type);
@@ -2420,6 +2423,9 @@ int pld_qmi_send_put(struct device *dev)
 	case PLD_BUS_TYPE_SDIO:
 	case PLD_BUS_TYPE_USB:
 	case PLD_BUS_TYPE_IPCI:
+	case PLD_BUS_TYPE_PCIE_FW_SIM:
+	case PLD_BUS_TYPE_IPCI_FW_SIM:
+	case PLD_BUS_TYPE_SNOC_FW_SIM:
 		return 0;
 	default:
 		pr_err("Invalid device type %d\n", type);
@@ -2482,6 +2488,10 @@ int pld_get_dump_inprogress(struct device *dev, uint8_t *val)
 		return -EINVAL;
 	case PLD_BUS_TYPE_IPCI:
 		return pld_ipci_get_dump_inprogress(dev, val);
+	case PLD_BUS_TYPE_SNOC_FW_SIM:
+	case PLD_BUS_TYPE_PCIE_FW_SIM:
+	case PLD_BUS_TYPE_IPCI_FW_SIM:
+		return 0;
 	default:
 		pr_err("Invalid device type %d\n", bus_type);
 		return -EINVAL;
@@ -2856,11 +2866,35 @@ void pld_set_tsf_sync_period(struct device *dev, u32 val)
 	}
 }
 
-int pld_get_tsf_gpio(struct device *dev)
+int pld_register_tsf_sync_qtime(struct device *dev,
+				void (*handler)(void *, uint64_t),
+				void *context)
 {
 	switch (pld_get_bus_type(dev)) {
 	case PLD_BUS_TYPE_PCIE:
-		return pld_pcie_get_tsf_gpio(dev);
+		return pld_pcie_register_tsf_sync_time(dev, handler, context);
+	case PLD_BUS_TYPE_PCIE_FW_SIM:
+	case PLD_BUS_TYPE_IPCI_FW_SIM:
+	case PLD_BUS_TYPE_SNOC_FW_SIM:
+	case PLD_BUS_TYPE_SNOC:
+	case PLD_BUS_TYPE_IPCI:
+	case PLD_BUS_TYPE_SDIO:
+	case PLD_BUS_TYPE_USB:
+		break;
+	default:
+		pr_err("Invalid device type\n");
+		break;
+	}
+
+	return -EINVAL;
+}
+
+int pld_unregister_tsf_sync_qtime(struct device *dev,
+				  void *context)
+{
+	switch (pld_get_bus_type(dev)) {
+	case PLD_BUS_TYPE_PCIE:
+		return pld_pcie_unregister_tsf_sync_time(dev, context);
 	case PLD_BUS_TYPE_PCIE_FW_SIM:
 	case PLD_BUS_TYPE_IPCI_FW_SIM:
 	case PLD_BUS_TYPE_SNOC_FW_SIM:

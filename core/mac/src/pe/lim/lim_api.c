@@ -615,7 +615,8 @@ QDF_STATUS lim_ll_sap_send_ecsa_action_frame(struct wlan_objmgr_vdev *vdev,
 	lim_send_extended_chan_switch_action_frame(
 			mac_ctx, macaddr,
 			switch_mode, op_class, new_channel,
-			switch_count, session_entry);
+			switch_count, session_entry,
+			new_channel_freq);
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -683,7 +684,6 @@ bool is_mgmt_protected(uint32_t vdev_id,
 	uint16_t aid;
 	tpDphHashNode sta_ds;
 	struct pe_session *session;
-	bool protected = false;
 	struct mac_context *mac_ctx = cds_get_context(QDF_MODULE_ID_PE);
 
 	if (!mac_ctx)
@@ -698,19 +698,24 @@ bool is_mgmt_protected(uint32_t vdev_id,
 
 	sta_ds = dph_lookup_hash_entry(mac_ctx, (uint8_t *)peer_mac_addr, &aid,
 				       &session->dph.dphHashTable);
-	if (sta_ds) {
-		/* rmfenabled will be set at the time of addbss.
-		 * but sometimes EAP auth fails and keys are not
-		 * installed then if we send any management frame
-		 * like deauth/disassoc with this bit set then
-		 * firmware crashes. so check for keys are
-		 * installed or not also before setting the bit
-		 */
-		if (sta_ds->rmfEnabled && sta_ds->is_key_installed)
-			protected = true;
+	if (!sta_ds) {
+		pe_debug(QDF_MAC_ADDR_FMT " not found sta ds",
+			 QDF_MAC_ADDR_REF(peer_mac_addr));
+		return false;
 	}
 
-	return protected;
+	/* rmfenabled will be set at the time of addbss.
+	 * but sometimes EAP auth fails and keys are not
+	 * installed then if we send any management frame
+	 * like deauth/disassoc with this bit set then
+	 * firmware crashes. so check for keys are
+	 * installed or not also before setting the bit
+	 */
+	if (!sta_ds->rmfEnabled)
+		return false;
+
+	return wlan_peer_is_key_installed(mac_ctx->psoc,
+					  (uint8_t *)peer_mac_addr);
 }
 
 void lim_fill_dfs_p2p_group_params(struct pe_session *pe_session)
@@ -3245,7 +3250,8 @@ pe_roam_synch_callback(struct mac_context *mac_ctx,
 	}
 
 	if (roam_sync_ind_ptr->auth_status == ROAM_AUTH_STATUS_AUTHENTICATED)
-		curr_sta_ds->is_key_installed = true;
+		wlan_peer_set_key_install_flag(mac_ctx->psoc, bssid.bytes,
+					       true);
 
 	lim_mlo_roam_copy_partner_info_to_session(ft_session_ptr,
 						  roam_sync_ind_ptr);
@@ -3672,7 +3678,7 @@ void lim_mon_deinit_session(struct mac_context *mac_ptr,
  */
 QDF_STATUS lim_update_ext_cap_ie(struct mac_context *mac_ctx, uint8_t *ie_data,
 				 uint8_t *local_ie_buf, uint16_t *local_ie_len,
-				 struct pe_session *session)
+				 uint8_t vdev_id)
 {
 	uint32_t dot11mode;
 	bool vht_enabled = false;
@@ -3701,7 +3707,7 @@ QDF_STATUS lim_update_ext_cap_ie(struct mac_context *mac_ctx, uint8_t *ie_data,
 		vht_enabled = true;
 
 	status = populate_dot11f_ext_cap(mac_ctx, vht_enabled,
-					&driver_ext_cap, NULL);
+					&driver_ext_cap, vdev_id);
 	if (QDF_STATUS_SUCCESS != status) {
 		pe_err("Failed %d to create ext cap IE. Use default value instead",
 				status);
@@ -3721,11 +3727,7 @@ QDF_STATUS lim_update_ext_cap_ie(struct mac_context *mac_ctx, uint8_t *ie_data,
 	}
 	lim_merge_extcap_struct(&driver_ext_cap, &default_scan_ext_cap, true);
 
-	if (session)
-		populate_dot11f_twt_extended_caps(mac_ctx, session,
-						  &driver_ext_cap);
-	else
-		pe_debug("Session NULL, cannot set TWT caps");
+	populate_dot11f_twt_extended_caps(mac_ctx, vdev_id, &driver_ext_cap);
 
 	local_ie_buf[*local_ie_len + 1] = driver_ext_cap.num_bytes;
 
@@ -3931,6 +3933,7 @@ lim_create_and_fill_link_session(struct mac_context *mac_ctx,
 {
 	struct pe_session *pe_session;
 	QDF_STATUS status;
+	struct wlan_objmgr_vdev *vdev;
 
 	if (!mac_ctx)
 		return QDF_STATUS_E_INVAL;
@@ -3945,6 +3948,15 @@ lim_create_and_fill_link_session(struct mac_context *mac_ctx,
 					  pe_session, sync_ind, ie_len);
 	if (QDF_IS_STATUS_ERROR(status))
 		goto fail;
+
+	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(mac_ctx->psoc, vdev_id,
+						    WLAN_LEGACY_MAC_ID);
+	if (!vdev)
+		goto fail;
+
+	/* Update flow pool map as VDEV is not connected before */
+	policy_mgr_update_flow_pool_map(mac_ctx->psoc, vdev);
+	wlan_objmgr_vdev_release_ref(vdev, WLAN_LEGACY_MAC_ID);
 
 	return QDF_STATUS_SUCCESS;
 
@@ -4107,6 +4119,10 @@ void lim_update_omn_ie_ch_width(struct wlan_objmgr_vdev *vdev,
 		return;
 	}
 
+	if (ch_width >= CH_WIDTH_INVALID) {
+		pe_debug("Invalid ch width %d", ch_width);
+		return;
+	}
 	mlme_priv->connect_info.assoc_chan_info.cur_ch_width = ch_width;
 	wlan_mlme_update_ch_width_from_ap(mlme_priv, true);
 }
@@ -4247,7 +4263,7 @@ lim_validate_probe_rsp_link_info(struct pe_session *session_entry,
 	return status;
 }
 
-static void
+void
 lim_clear_ml_partner_info(struct pe_session *session_entry, int8_t idx)
 {
 	uint8_t start_idx, end_idx;
@@ -4280,7 +4296,7 @@ lim_clear_ml_partner_info(struct pe_session *session_entry, int8_t idx)
 	}
 }
 
-static void lim_remove_invalid_partner_links(struct pe_session *session_entry)
+void lim_remove_invalid_partner_links(struct pe_session *session_entry)
 {
 	uint8_t valid_links = 0, idx;
 	struct mlo_partner_info *partner_info;
@@ -4363,7 +4379,8 @@ QDF_STATUS lim_update_mlo_mgr_info(struct mac_context *mac_ctx,
 
 	cache_entry =
 		wlan_scan_entry_by_bssid_and_security(pdev, link_addr,
-						      wlan_vdev_get_id(vdev));
+						      wlan_vdev_get_id(vdev),
+						      freq);
 	if (!cache_entry)
 		return QDF_STATUS_E_FAILURE;
 

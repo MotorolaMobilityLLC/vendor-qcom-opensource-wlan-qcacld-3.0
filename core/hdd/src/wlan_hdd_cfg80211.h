@@ -324,9 +324,14 @@ typedef enum {
 #define WIFI_FEATURE_SET_TX_POWER_LIMIT 0x4000000
 /* Support changing MAC address without iface reset(down and up) */
 #define WIFI_FEATURE_DYNAMIC_SET_MAC    0x10000000
+/* Support P2P MAC randomization */
+#define WIFI_FEATURE_P2P_RAND_MAC	0x80000000
 #define WIFI_FEATURE_SET_LATENCY_MODE   0x40000000 /* Set latency mode */
 /* Support for configuring roaming mode */
 #define WIFI_FEATURE_ROAMING_MODE_CONTROL 0x800000000
+
+/* Support for configuring VOIP */
+#define WIFI_FEATURE_SET_VOIP_MODE	 0x1000000000
 
 #define WIFI_FEATURE_CACHED_SCAN_RESULTS 0x2000000000
 /* Support MLO SoftAp */
@@ -1330,6 +1335,20 @@ int wlan_hdd_cfg80211_set_action_oui(struct wiphy *wiphy,
 {
 	return -EOPNOTSUPP;
 }
+#endif
 
+#ifdef WLAN_FEATURE_MLO_SAP_LINK_REMOVAL
+/** wlan_hdd_link_removal_is_in_progress() - check link is removing or not
+ * @adapter: adapter pointer
+ *
+ * Return: true if link removal in progress, otherwise false
+ */
+bool wlan_hdd_link_removal_is_in_progress(struct hdd_adapter *adapter);
+#else
+static inline
+bool wlan_hdd_link_removal_is_in_progress(struct hdd_adapter *adapter)
+{
+	return false;
+}
 #endif
 #endif

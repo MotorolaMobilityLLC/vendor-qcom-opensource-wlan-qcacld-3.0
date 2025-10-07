@@ -1000,7 +1000,9 @@ QDF_STATUS lim_send_channel_switch_mgmt_frame(struct mac_context *, tSirMacAddr,
 
 QDF_STATUS lim_send_extended_chan_switch_action_frame(struct mac_context *mac_ctx,
 	tSirMacAddr peer, uint8_t mode, uint8_t new_op_class,
-	uint8_t new_channel, uint8_t count, struct pe_session *session_entry);
+	uint8_t new_channel, uint8_t count, struct pe_session *session_entry,
+	uint16_t new_channel_freq);
+
 QDF_STATUS lim_p2p_oper_chan_change_confirm_action_frame(
 	struct mac_context *mac_ctx, tSirMacAddr peer,
 	struct pe_session *session_entry);
@@ -1154,6 +1156,23 @@ static inline void lim_update_tdls_set_state_for_fw(struct pe_session
 
 static inline void lim_update_tdls_2g_bw(struct pe_session *session)
 {
+}
+
+static inline QDF_STATUS lim_process_tdls_add_sta_rsp(struct mac_context *mac,
+						      void *msg,
+						      struct pe_session *pe_session)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline QDF_STATUS lim_send_sme_tdls_add_sta_rsp(struct mac_context *mac,
+						       uint8_t vdev_id,
+						       tSirMacAddr peer_mac,
+						       uint8_t update,
+						       tDphHashNode *sta,
+						       uint8_t status)
+{
+	return QDF_STATUS_SUCCESS;
 }
 #endif
 
@@ -2025,4 +2044,21 @@ lim_notify_channel_switch_started(struct mac_context *mac_ctx,
  */
 tSirMacHTChannelWidth
 lim_convert_channel_width_enum(enum phy_ch_width ch_width);
+
+#ifdef WLAN_FEATURE_MLO_SAP_LINK_REMOVAL
+/**
+ *lim_send_link_removal_req() - send link removal request
+ *@mac_ctx:  Pointer to mac context
+ *@vdev_id: vdev id
+ *
+ *Return: None
+ */
+void lim_send_link_removal_req(struct mac_context *mac_ctx, uint8_t vdev_id);
+#else
+static inline
+void lim_send_link_removal_req(struct mac_context *mac_ctx, uint8_t vdev_id)
+{
+}
+#endif
+
 #endif /* __LIM_TYPES_H */

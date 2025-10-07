@@ -2180,6 +2180,11 @@ QDF_STATUS lim_switch_primary_channel(struct mac_context *mac,
 	pe_session->ch_center_freq_seg0 = 0;
 	pe_session->ch_center_freq_seg1 = 0;
 	pe_session->ch_width = CH_WIDTH_20MHZ;
+	pe_session->htSecondaryChannelOffset = 0;
+	pe_session->htSupportedChannelWidthSet =
+		WNI_CFG_CHANNEL_BONDING_MODE_DISABLE;
+	pe_session->htRecommendedTxWidthSet =
+		pe_session->htSupportedChannelWidthSet;
 	lim_set_puncture_from_chan_switch_to_session(pe_session);
 	pe_session->limRFBand = lim_get_rf_band(pe_session->curr_req_chan_freq);
 
@@ -5272,49 +5277,35 @@ void lim_get_short_slot_from_phy_mode(struct mac_context *mac, struct pe_session
 	*pShortSlotEnabled = val;
 }
 
-/**
- *
- * \brief This function is called by various LIM modules to correctly set
- * the Protected bit in the Frame Control Field of the 802.11 frame MAC header
- *
- *
- * \param  mac Pointer to Global MAC structure
- *
- * \param pe_session Pointer to session corresponding to the connection
- *
- * \param peer Peer address of the STA to which the frame is to be sent
- *
- * \param pMacHdr Pointer to the frame MAC header
- *
- * \return nothing
- *
- *
- */
 void
 lim_set_protected_bit(struct mac_context *mac,
 		      struct pe_session *pe_session,
-		      tSirMacAddr peer, tpSirMacMgmtHdr pMacHdr)
+		      tSirMacAddr peer_mac, tpSirMacMgmtHdr pMacHdr)
 {
 	uint16_t aid;
 	tpDphHashNode sta;
 
-	sta = dph_lookup_hash_entry(mac, peer, &aid,
+	sta = dph_lookup_hash_entry(mac, peer_mac, &aid,
 				    &pe_session->dph.dphHashTable);
-	if (sta) {
-		/* rmfenabled will be set at the time of addbss.
-		 * but sometimes EAP auth fails and keys are not
-		 * installed then if we send any management frame
-		 * like deauth/disassoc with this bit set then
-		 * firmware crashes. so check for keys are
-		 * installed or not also before setting the bit
-		 */
-		if (sta->rmfEnabled && sta->is_key_installed)
-			pMacHdr->fc.wep = 1;
-
-		pe_debug("wep:%d rmf:%d is_key_set:%d", pMacHdr->fc.wep,
-			 sta->rmfEnabled, sta->is_key_installed);
+	if (!sta) {
+		pe_debug(QDF_MAC_ADDR_FMT " not found sta ds",
+			 QDF_MAC_ADDR_REF(peer_mac));
+		return;
 	}
-} /*** end lim_set_protected_bit() ***/
+
+	/* rmfenabled will be set at the time of addbss.
+	 * but sometimes EAP auth fails and keys are not
+	 * installed then if we send any management frame
+	 * like deauth/disassoc with this bit set then
+	 * firmware crashes. so check for keys are
+	 * installed or not also before setting the bit
+	 */
+	if (!sta->rmfEnabled)
+		return;
+
+	if (wlan_peer_is_key_installed(mac->psoc, peer_mac))
+		pMacHdr->fc.wep = 1;
+}
 
 void lim_set_ht_caps(struct mac_context *p_mac, uint8_t *p_ie_start,
 		     uint32_t num_bytes)
@@ -6350,7 +6341,7 @@ QDF_STATUS lim_send_ext_cap_ie(struct mac_context *mac_ctx,
 		vht_enabled = true;
 
 	status = populate_dot11f_ext_cap(mac_ctx, vht_enabled, &ext_cap_data,
-					 NULL);
+					 vdev_id);
 	if (QDF_STATUS_SUCCESS != status) {
 		pe_err("Failed to populate ext cap IE");
 		return QDF_STATUS_E_FAILURE;
@@ -6588,11 +6579,10 @@ QDF_STATUS lim_strip_extcap_update_struct(struct mac_context *mac_ctx,
  * Return: None
  */
 void lim_merge_extcap_struct(tDot11fIEExtCap *dst,
-			     tDot11fIEExtCap *src,
-			     bool add)
+		 tDot11fIEExtCap *src,
+		 bool add)
 {
-	uint8_t *tempdst = (uint8_t *)dst->bytes;
-	uint8_t *tempsrc = (uint8_t *)src->bytes;
+	uint8_t i;
 	uint8_t structlen = member_size(tDot11fIEExtCap, bytes);
 
 	/* Return if @src not present */
@@ -6607,20 +6597,21 @@ void lim_merge_extcap_struct(tDot11fIEExtCap *dst,
 	if (!dst->present && !add)
 		return;
 
-	/* Merge the capabilities info in other cases */
-	while (tempdst && tempsrc && structlen--) {
-		if (add)
-			*tempdst |= *tempsrc;
-		else
-			*tempdst &= *tempsrc;
-		tempdst++;
-		tempsrc++;
+	for (i = 0; i < structlen; i++) {
+		if (add) {
+			dst->bytes[i] |= src->bytes[i];
+		} else {
+			if (i < src->num_bytes)
+				dst->bytes[i] &= src->bytes[i];
+			else
+				dst->bytes[i] = 0;  // Clear extra bytes
+		}
 	}
+
 	dst->num_bytes = lim_compute_ext_cap_ie_length(dst);
-	if (dst->num_bytes == 0) {
-		dst->present = 0;
-	} else {
-		dst->present = 1;
+	dst->present = (dst->num_bytes == 0) ? 0 : 1;
+
+	if (dst->present) {
 		pe_debug("destination extended capabilities length: %d",
 			 dst->num_bytes);
 		QDF_TRACE_HEX_DUMP(QDF_MODULE_ID_PE, QDF_TRACE_LEVEL_DEBUG,
@@ -7742,6 +7733,23 @@ void lim_copy_join_req_he_cap(struct pe_session *session)
 		session->he_config.chan_width_6 = 0;
 	}
 	lim_print_he_channel_widths(&session->he_config);
+
+	/*
+	 * 802.11 ax -2021 Table 9-322a Subfields of the HE
+	 * MAC Capabilities Information field
+	 * Minimum Fragment Size: Reserved if the Dynamic
+	 * Fragmentation Support subfield is 0.
+	 * Maximum Number Of Fragmented MSDUs/A-MSDUs
+	 * Exponent: Reserved if the Dynamic
+	 * Fragmentation Support subfield is 0.
+	 */
+	if (!session->he_config.fragmentation) {
+		pe_nofl_debug("Reset: max_num_frag_msdu_amsdu_exp %d, min_frag_size %d",
+			      session->he_config.max_num_frag_msdu_amsdu_exp,
+			      session->he_config.min_frag_size);
+		session->he_config.max_num_frag_msdu_amsdu_exp = 0;
+		session->he_config.min_frag_size = 0;
+	}
 }
 
 void lim_log_he_cap(struct mac_context *mac, tDot11fIEhe_cap *he_cap)
@@ -7993,7 +8001,7 @@ void lim_update_session_he_capable_chan_switch(struct mac_context *mac,
 }
 
 void lim_set_he_caps(struct mac_context *mac, uint8_t *ie_start,
-		     uint32_t num_bytes, uint8_t band)
+		     uint32_t num_bytes, uint8_t band, uint8_t vdev_id)
 {
 	const uint8_t *ie = NULL;
 	tDot11fIEhe_cap dot11_cap;
@@ -8003,8 +8011,8 @@ void lim_set_he_caps(struct mac_context *mac, uint8_t *ie_start,
 	if (band == CDS_BAND_2GHZ)
 		is_band_2g = true;
 
-	populate_dot11f_he_caps_by_band(mac, is_band_2g, &dot11_cap,
-					NULL);
+	populate_dot11f_he_caps_by_band(mac, is_band_2g, &dot11_cap, vdev_id);
+
 	lim_log_he_cap(mac, &dot11_cap);
 	ie = wlan_get_ext_ie_ptr_from_ext_id(HE_CAP_OUI_TYPE,
 			HE_CAP_OUI_SIZE, ie_start, num_bytes);
@@ -8212,7 +8220,7 @@ QDF_STATUS lim_send_he_caps_ie(struct mac_context *mac_ctx,
 	he_caps[1] = SIR_MAC_HE_CAP_MIN_LEN;
 	qdf_mem_copy(&he_caps[2], HE_CAP_OUI_TYPE, HE_CAP_OUI_SIZE);
 	lim_set_he_caps(mac_ctx, he_caps, he_cap_total_len,
-			CDS_BAND_5GHZ);
+			CDS_BAND_5GHZ, vdev_id);
 	he_cap = (struct he_capability_info *) (&he_caps[2 + HE_CAP_OUI_SIZE]);
 
 	nan_beamforming_supported =
@@ -8281,7 +8289,7 @@ QDF_STATUS lim_send_he_caps_ie(struct mac_context *mac_ctx,
 	he_caps[1] = SIR_MAC_HE_CAP_MIN_LEN;
 	qdf_mem_copy(&he_caps[2], HE_CAP_OUI_TYPE, HE_CAP_OUI_SIZE);
 	lim_set_he_caps(mac_ctx, he_caps, he_cap_total_len,
-			CDS_BAND_2GHZ);
+			CDS_BAND_2GHZ, vdev_id);
 	he_cap = (struct he_capability_info *)(&he_caps[2 + HE_CAP_OUI_SIZE]);
 
 	/*
@@ -9178,6 +9186,8 @@ void lim_decide_eht_op(struct mac_context *mac_ctx, uint32_t *mlme_eht_ops,
 	session->puncture_bitmap = ori_puncture_bitmap;
 
 	wma_update_vdev_eht_ops(mlme_eht_ops, &session->eht_op);
+
+	session->eht_op.mcs15_disable = true;
 }
 
 void lim_update_stads_eht_capable(tpDphHashNode sta_ds, tpSirAssocReq assoc_req)
@@ -9331,7 +9341,8 @@ void lim_set_eht_caps(struct mac_context *mac,
 	populate_dot11f_eht_caps_by_band(mac, is_band_2g, &dot11_cap, NULL);
 	lim_revise_eht_caps_per_band(mac, band, &dot11_cap);
 	populate_dot11f_he_caps_by_band(mac, is_band_2g, &dot11_he_cap,
-					NULL);
+					vdev_id);
+
 	lim_log_eht_cap(mac, &dot11_cap);
 
 	if (is_band_2g) {
@@ -11461,6 +11472,14 @@ void lim_overwrite_sta_puncture(struct pe_session *session,
 				struct ch_params *ch_param)
 {
 	uint16_t new_punc = 0;
+
+	if (LIM_IS_AP_ROLE(session) && !session->ch_switch_in_progress) {
+		pe_debug("session puncture orig 0x%x, update from reg domain 0x%x",
+			 session->puncture_bitmap,
+			 ch_param->reg_punc_bitmap);
+
+		session->puncture_bitmap = ch_param->reg_punc_bitmap;
+	}
 
 	wlan_reg_extract_puncture_by_bw(session->ch_width,
 					session->puncture_bitmap,

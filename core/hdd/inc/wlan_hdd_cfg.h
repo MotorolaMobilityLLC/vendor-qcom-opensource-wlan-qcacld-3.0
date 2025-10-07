@@ -209,7 +209,6 @@ struct hdd_config {
 #ifdef FEATURE_RUNTIME_PM
 	unsigned long cpu_cxpc_threshold;
 #endif
-	bool exclude_selftx_from_cca_busy;
 #ifdef WLAN_FEATURE_11BE_MLO
 	/* ml link state cache expiry time*/
 	qdf_time_t link_state_cache_expiry_time;
@@ -231,8 +230,6 @@ QDF_STATUS hdd_set_sme_config(struct hdd_context *hdd_ctx);
 QDF_STATUS hdd_set_policy_mgr_user_cfg(struct hdd_context *hdd_ctx);
 QDF_STATUS hdd_set_sme_chan_list(struct hdd_context *hdd_ctx);
 bool hdd_update_config_cfg(struct hdd_context *hdd_ctx);
-void hdd_cfg_get_global_config(struct hdd_context *hdd_ctx, char *buf,
-			       int buflen);
 
 eCsrPhyMode hdd_cfg_xlate_to_csr_phy_mode(enum hdd_dot11_mode dot11Mode);
 
@@ -530,4 +527,43 @@ int hdd_update_channel_width(struct wlan_hdd_link_info *link_info,
  */
 enum phy_ch_width
 hdd_convert_chwidth_to_phy_chwidth(enum eSirMacHTChannelWidth chwidth);
+
+#ifdef FORCE_WAKE
+/**
+ * hdd_set_hif_init_phase() - Enable/disable the
+ * init_phase flag
+ * @hif_ctx: hif opaque handle
+ * @init_phase: init phase flag
+ *
+ * Return: None
+ */
+void hdd_set_hif_init_phase(struct hif_opaque_softc *hif_ctx,
+			    bool init_phase);
+#else
+static inline
+void hdd_set_hif_init_phase(struct hif_opaque_softc *hif_ctx,
+			    bool init_phase)
+{
+}
+#endif /* FORCE_WAKE */
+
+#ifdef WLAN_FEATURE_11BE_MLO
+/**
+ * hdd_get_mlo_link_freq() - Retrieve the link frequency for a given link
+ * @vdev: Pointer to the objmgr vdev object
+ * @link_id: ID of the MLO link
+ * @link_freq: Pointer to store the retrieved link frequency
+ *
+ * Return: 0 on success, negative error code on failure
+ */
+int hdd_get_mlo_link_freq(struct wlan_objmgr_vdev *vdev, uint8_t link_id,
+			  uint16_t *link_freq);
+#else
+static inline int
+hdd_get_mlo_link_freq(struct wlan_objmgr_vdev *vdev, uint8_t link_id,
+		      uint16_t *link_freq)
+{
+	return -EINVAL;
+}
+#endif
 #endif /* end #if !defined(HDD_CONFIG_H__) */

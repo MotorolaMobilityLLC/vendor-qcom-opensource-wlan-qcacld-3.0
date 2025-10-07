@@ -93,6 +93,7 @@
 #include "wlan_dp_ucfg_api.h"
 #include "son_api.h"
 #include "wlan_hdd_tx_powerboost.h"
+#include "wlan_hdd_ioctl.h"
 
 /* Preprocessor definitions and constants */
 #ifdef QCA_WIFI_EMULATION
@@ -558,6 +559,13 @@ void hdd_enable_ns_offload(struct hdd_adapter *adapter,
 		goto free_req;
 	}
 
+	ucfg_pmo_set_ns_offload_enable_dynamic(vdev, trigger, true);
+
+	if (!ucfg_pmo_get_ns_offload_enable_dynamic(vdev)) {
+		hdd_debug("NS offload is dynamically disabled");
+		goto free_req;
+	}
+
 	if (ucfg_pmo_get_arp_ns_offload_dynamic_disable(vdev)) {
 		hdd_debug("Dynamic arp ns offload disabled");
 		ucfg_pmo_flush_ns_offload_req(vdev);
@@ -629,6 +637,12 @@ void hdd_disable_ns_offload(struct hdd_adapter *adapter,
 		goto out;
 	}
 
+	if (!ucfg_pmo_get_ns_offload_enable_dynamic(vdev)) {
+		hdd_debug("NS offload is already dynamically disabled");
+		goto out;
+	}
+
+	ucfg_pmo_set_ns_offload_enable_dynamic(vdev, trigger, false);
 	status = ucfg_pmo_disable_ns_offload_in_fwr(vdev, trigger);
 	if (status != QDF_STATUS_SUCCESS)
 		hdd_err("Failed to disable NS Offload");
@@ -1116,7 +1130,7 @@ hdd_dhcp_v4_done_ind(mac_handle_t mac_handle,
 	hdd_debug("invoking sme_dhcp_stop_ind");
 	/* send dhcp prot stop ind when ip address is obtained */
 	sme_dhcp_done_ind(mac_handle, adapter->deflink->vdev_id);
-	if (hdd_cm_is_vdev_associated(adapter)) {
+	if (hdd_cm_is_vdev_associated(adapter->deflink)) {
 		hdd_debug("associated, sending stop ind");
 		sme_dhcp_stop_ind(mac_handle,
 				  adapter->device_mode,
@@ -1150,6 +1164,7 @@ static void __wlan_hdd_ipv4_changed(struct net_device *net_dev)
 	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(net_dev);
 	struct hdd_context *hdd_ctx;
 	int errno;
+	struct wlan_hdd_link_info *link_info;
 
 	hdd_enter_dev(net_dev);
 
@@ -1165,6 +1180,13 @@ static void __wlan_hdd_ipv4_changed(struct net_device *net_dev)
 	if (adapter->device_mode == QDF_STA_MODE ||
 	    adapter->device_mode == QDF_P2P_CLIENT_MODE) {
 		hdd_dhcp_v4_done_ind(hdd_ctx->mac_handle, adapter);
+
+		if (adapter->dhcp_config_setsuspend) {
+			link_info = hdd_get_link_info_by_vdev(hdd_ctx,
+						adapter->deflink->vdev_id);
+			hdd_handle_apf_mode_on_idle(hdd_ctx, link_info, 1);
+			adapter->dhcp_config_setsuspend = false;
+		}
 
 		if (!ucfg_pmo_is_arp_offload_enabled(hdd_ctx->psoc)) {
 			hdd_debug("Offload not enabled");
@@ -2998,6 +3020,59 @@ static int wlan_hdd_set_ps(struct wlan_hdd_link_info *link_info,
 	return status;
 }
 
+QDF_STATUS
+hdd_update_send_idle_roam_bitmap(struct wlan_hdd_link_info *link_info,
+				 struct hdd_context *hdd_ctx,
+				 bool enable, uint8_t bit)
+{
+	QDF_STATUS status = QDF_STATUS_SUCCESS;
+	bool ps_bit_set, suspend_bit_set;
+
+	if (enable)
+		qdf_set_bit(bit, link_info->link_idle_roam_bitmap);
+	else
+		qdf_clear_bit(bit, link_info->link_idle_roam_bitmap);
+
+	ps_bit_set = qdf_test_bit(IDLE_ROAM_POWER_SAVE_CMD,
+				  link_info->link_idle_roam_bitmap);
+	suspend_bit_set = qdf_test_bit(IDLE_ROAM_SETSUSPEND_CMD,
+				       link_info->link_idle_roam_bitmap);
+
+	if ((ps_bit_set && suspend_bit_set) &&
+	    !qdf_test_bit(IDLE_ROAM_ENABLED,
+	    link_info->link_idle_roam_bitmap)) {
+		hdd_debug("Both PS and Suspend set, sending enable to FW");
+		status =
+			ucfg_pmo_tgt_psoc_send_idle_roam_suspend_mode(hdd_ctx->psoc,
+								      enable);
+		if (QDF_IS_STATUS_ERROR(status))
+			hdd_err("Failed to send enable idle roam suspend mode to FW, status: %d",
+				status);
+		else
+			qdf_set_bit(IDLE_ROAM_ENABLED,
+				    link_info->link_idle_roam_bitmap);
+	} else if ((!ps_bit_set || !suspend_bit_set) &&
+		   qdf_test_bit(IDLE_ROAM_ENABLED,
+				link_info->link_idle_roam_bitmap)) {
+		hdd_debug("PS :%d and Suspend: %d, sending disable to FW",
+			  ps_bit_set, suspend_bit_set);
+		status =
+			ucfg_pmo_tgt_psoc_send_idle_roam_suspend_mode(hdd_ctx->psoc,
+								      enable);
+		if (QDF_IS_STATUS_ERROR(status))
+			hdd_err("Failed to send enable idle roam suspend mode to FW, status: %d",
+				status);
+		else
+			qdf_clear_bit(IDLE_ROAM_ENABLED,
+				      link_info->link_idle_roam_bitmap);
+	} else {
+		hdd_debug("idle_roam_bmap state: PS=%d, Suspend=%d — no FW update",
+			  ps_bit_set, suspend_bit_set);
+	}
+
+	return status;
+}
+
 #if defined(WLAN_FEATURE_11BE_MLO) && defined(CFG80211_11BE_BASIC)
 #ifdef WLAN_HDD_MULTI_VDEV_SINGLE_NDEV
 int wlan_hdd_set_mlo_ps(struct hdd_adapter *adapter,
@@ -3126,8 +3201,11 @@ static int __wlan_hdd_cfg80211_set_power_mgmt(struct wiphy *wiphy,
 
 	status = wlan_hdd_set_ps(link_info, adapter->mac_addr.bytes,
 				 allow_power_save, timeout);
-
 exit:
+	hdd_update_send_idle_roam_bitmap(link_info, hdd_ctx,
+					 allow_power_save,
+					 IDLE_ROAM_POWER_SAVE_CMD);
+
 	/* Cache the powersave state for success case */
 	if (!status)
 		adapter->allow_power_save = allow_power_save;

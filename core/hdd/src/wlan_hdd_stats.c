@@ -1248,6 +1248,38 @@ static bool put_wifi_interface_info(struct wifi_interface_info *stats,
 }
 
 /**
+ * put_host_link_stats() - put host link stats
+ * @stats: Pointer to stats context
+ * @vendor_event: Pointer to vendor event
+ *
+ * Return: false on putting attributes failure, true otherwise
+ */
+static bool put_host_link_stats(struct wifi_host_link_stats *stats,
+				 struct sk_buff *vendor_event)
+{
+	if (!stats->valid)
+		return true;
+
+	if (nla_put_u32(vendor_event,
+			QCA_WLAN_VENDOR_ATTR_LL_STATS_TX_RETRY_MSDU_CNT,
+			stats->msdu_tx_retry) ||
+	    nla_put_u32(vendor_event,
+			QCA_WLAN_VENDOR_ATTR_LL_STATS_TX_SUCC_MSDU_CNT,
+			stats->msdu_tx_succ) ||
+	    nla_put_u32(vendor_event,
+			QCA_WLAN_VENDOR_ATTR_LL_STATS_TX_FW_DROP_MSDU_CNT,
+			stats->msdu_tx_fw_drop) ||
+	    nla_put_u32(vendor_event,
+			QCA_WLAN_VENDOR_ATTR_LL_STATS_TX_DRIVER_DROP_MSDU_CNT,
+			stats->msdu_tx_driver_drop)) {
+		hdd_err("host link stats put fail");
+		return false;
+	}
+
+	return true;
+}
+
+/**
  * put_wifi_iface_stats() - put wifi interface stats
  * @if_stat: Pointer to interface stats context
  * @num_peers: Number of peers
@@ -1334,6 +1366,9 @@ static bool put_wifi_iface_stats(struct wifi_interface_stats *if_stat,
 		return false;
 	}
 
+	if (!put_host_link_stats(&if_stat->host_link_stats, vendor_event))
+		return false;
+
 	wmm_info = nla_nest_start(vendor_event,
 				  QCA_WLAN_VENDOR_ATTR_LL_STATS_WMM_INFO);
 	if (!wmm_info)
@@ -1388,6 +1423,79 @@ static tSirWifiInterfaceMode hdd_map_device_to_ll_iface_mode(int device_mode)
 		/* Return Interface Mode as STA for all the unsupported modes */
 		return WIFI_INTERFACE_STA;
 	}
+}
+
+/**
+ * hdd_get_host_link_stats() - Get host side per link statistics
+ * @link_info: Link info pointerin adapter
+ * @stats: host side per link statistics
+ * Return: void
+ */
+void hdd_get_host_link_stats(struct wlan_hdd_link_info *link_info,
+			     struct wifi_host_link_stats *stats)
+{
+	QDF_STATUS status;
+	struct cds_vdev_dp_stats dp_stats;
+	ol_txrx_soc_handle soc;
+	uint8_t *peer_mac;
+	struct cdp_peer_stats *peer_stats;
+	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(link_info->adapter);
+
+	soc = cds_get_context(QDF_MODULE_ID_SOC);
+	if (!soc) {
+		stats->valid = false;
+		return;
+	}
+
+	if (!hdd_cm_is_vdev_connected(link_info)) {
+		stats->valid = false;
+		return;
+	}
+
+	peer_mac = link_info->session.station.conn_info.bssid.bytes;
+
+	peer_stats = qdf_mem_malloc(sizeof(*peer_stats));
+	if (!peer_stats) {
+		stats->valid = false;
+		hdd_err("Failed to allocated memory for peer_stats");
+		return;
+	}
+
+	if (!wlan_hdd_is_per_link_stats_supported(hdd_ctx)) {
+		status = cdp_host_get_peer_stats(soc, link_info->vdev_id,
+						 peer_mac, peer_stats);
+	} else {
+		status = ucfg_dp_get_per_link_peer_stats(soc,
+						link_info->vdev_id,
+						peer_mac, peer_stats,
+						CDP_WILD_PEER_TYPE,
+						DP_STAT_NUM_SINGLE_LINK);
+	}
+
+	if (QDF_IS_STATUS_ERROR(status)) {
+		stats->valid = false;
+		qdf_mem_free(peer_stats);
+		return;
+	}
+
+	stats->valid = true;
+	stats->msdu_tx_succ = peer_stats->tx.tx_success.num;
+	stats->msdu_tx_retry = peer_stats->tx.retries;
+	stats->msdu_tx_fw_drop = peer_stats->tx.tx_failed;
+
+	qdf_mem_free(peer_stats);
+
+	if (cds_dp_get_vdev_stats(link_info->vdev_id, &dp_stats))
+		stats->msdu_tx_driver_drop = dp_stats.tx_dropped;
+	else
+		stats->msdu_tx_driver_drop = 0;
+
+	hdd_debug("vdev id %d peer mac " QDF_MAC_ADDR_FMT
+		  " tx_succ %d tx_retry %d tx_fw_drop %d tx_driver_drop %d",
+		  link_info->vdev_id,
+		  QDF_MAC_ADDR_REF(peer_mac),
+		  stats->msdu_tx_succ, stats->msdu_tx_retry,
+		  stats->msdu_tx_fw_drop, stats->msdu_tx_driver_drop);
 }
 
 bool hdd_get_interface_info(struct wlan_hdd_link_info *link_info,
@@ -1543,15 +1651,28 @@ wlan_hdd_update_iface_stats_info(struct wlan_hdd_link_info *link_info,
 				 bool update_stats)
 {
 	wmi_iface_link_stats *hdd_stats, *stats;
+	struct wifi_host_link_stats *host_link_stats;
 
-	hdd_stats = &link_info->ll_iface_stats.link_stats;
-	stats = &if_stat->link_stats;
+	host_link_stats = &link_info->ll_iface_stats.host_link_stats;
+	if (host_link_stats->valid) {
+		if_stat->host_link_stats.valid = true;
+		if_stat->host_link_stats.msdu_tx_succ +=
+			host_link_stats->msdu_tx_succ;
+		if_stat->host_link_stats.msdu_tx_retry +=
+			host_link_stats->msdu_tx_retry;
+		if_stat->host_link_stats.msdu_tx_fw_drop +=
+			host_link_stats->msdu_tx_fw_drop;
+		if_stat->host_link_stats.msdu_tx_driver_drop +=
+			host_link_stats->msdu_tx_driver_drop;
+	}
 
 	if (!update_stats) {
 		wlan_hdd_update_wmm_ac_stats(link_info, if_stat, update_stats);
 		return;
 	}
 
+	hdd_stats = &link_info->ll_iface_stats.link_stats;
+	stats = &if_stat->link_stats;
 	stats->beacon_rx = hdd_stats->beacon_rx;
 	stats->mgmt_rx = hdd_stats->mgmt_rx;
 	stats->mgmt_action_rx = hdd_stats->mgmt_action_rx;
@@ -2087,8 +2208,8 @@ wlan_hdd_send_mlo_ll_iface_stats_to_user(struct hdd_adapter *adapter)
 		if (info.link_id == WLAN_INVALID_LINK_ID)
 			continue;
 
-		rssi_data = link_info->ll_iface_stats.link_stats.rssi_data;
-
+		stats = &link_info->ll_iface_stats;
+		rssi_data = stats->link_stats.rssi_data;
 		if ((link_info->adapter->device_mode == QDF_P2P_GO_MODE ||
 		     link_info->adapter->device_mode == QDF_SAP_MODE) &&
 		    rssi <= rssi_data) {
@@ -2113,12 +2234,13 @@ wlan_hdd_send_mlo_ll_iface_stats_to_user(struct hdd_adapter *adapter)
 			update_stats = false;
 		}
 
-		iface_info = &link_info->ll_iface_stats.info;
+		iface_info = &stats->info;
 		if (!hdd_get_interface_info(link_info, iface_info)) {
 			hdd_err("get iface info failed for link %u", info.link_id);
 			goto err;
 		}
 
+		hdd_get_host_link_stats(link_info, &stats->host_link_stats);
 		wlan_hdd_update_iface_stats_info(link_info, &cumulative_if_stat,
 						 update_stats);
 	}
@@ -2159,6 +2281,8 @@ wlan_hdd_send_mlo_ll_iface_stats_to_user(struct hdd_adapter *adapter)
 
 		stats = &link_info->ll_iface_stats;
 		per_link_peers = stats->link_stats.num_peers;
+
+		hdd_get_host_link_stats(link_info, &stats->host_link_stats);
 
 		if (!wlan_hdd_put_mlo_link_iface_info(&info, skb))
 			goto err;
@@ -2370,6 +2494,8 @@ hdd_link_layer_process_iface_stats(struct wlan_hdd_link_info *link_info,
 		wlan_cfg80211_vendor_free_skb(skb);
 		return;
 	}
+
+	hdd_get_host_link_stats(link_info, &if_stat->host_link_stats);
 
 	if (!put_wifi_iface_stats(if_stat, num_peers, skb, link_info)) {
 		hdd_err("put_wifi_iface_stats fail");

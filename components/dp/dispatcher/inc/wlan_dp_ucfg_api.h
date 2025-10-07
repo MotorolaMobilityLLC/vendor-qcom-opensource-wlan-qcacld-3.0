@@ -346,6 +346,14 @@ QDF_STATUS ucfg_dp_rx_ol_init(struct wlan_objmgr_psoc *psoc,
 			      bool is_wifi3_0_target);
 
 /**
+ * ucfg_dp_get_def_link() - Get DP default link
+ * @vdev: vdev mapped to STA DP interface
+ *
+ * Return: dp default link vdev id
+ */
+uint8_t ucfg_dp_get_def_link(struct wlan_objmgr_vdev *vdev);
+
+/**
  * ucfg_dp_start_xmit() - Transmit packet on STA interface
  * @nbuf: n/w buffer to transmitted
  * @vdev: vdev mapped to STA DP interface
@@ -1340,57 +1348,23 @@ void ucfg_dp_stc_print_active_traffic_map(struct wlan_objmgr_psoc *psoc);
 
 #ifdef DP_TRAFFIC_END_INDICATION
 /**
- * ucfg_dp_traffic_end_indication_get() - Get data end indication info
- * @vdev: vdev handle
- * @info: variable to hold stored data end indication info
- *
- * Return: QDF_STATUS
- */
-QDF_STATUS
-ucfg_dp_traffic_end_indication_get(struct wlan_objmgr_vdev *vdev,
-				   struct dp_traffic_end_indication *info);
-/**
  * ucfg_dp_traffic_end_indication_set() - Store data end indication info
  * @vdev: vdev handle
- * @info: variable holding new data end indication info
+ * @enabled: TWT end indication enabled flag
  *
  * Return: QDF_STATUS
  */
 QDF_STATUS
 ucfg_dp_traffic_end_indication_set(struct wlan_objmgr_vdev *vdev,
-				   struct dp_traffic_end_indication info);
-/**
- * ucfg_dp_traffic_end_indication_update_dscp() - update dscp value to default
- * @psoc: psoc handle
- * @vdev_id: vdev id
- * @dscp: dscp value to be updated
- *
- * Return: void
- */
-void
-ucfg_dp_traffic_end_indication_update_dscp(struct wlan_objmgr_psoc *psoc,
-					   uint8_t vdev_id,
-					   unsigned char *dscp);
+				   bool enabled);
 #else
 static inline QDF_STATUS
-ucfg_dp_traffic_end_indication_get(struct wlan_objmgr_vdev *vdev,
-				   struct dp_traffic_end_indication *info)
-{
-	return QDF_STATUS_SUCCESS;
-}
-
-static inline QDF_STATUS
 ucfg_dp_traffic_end_indication_set(struct wlan_objmgr_vdev *vdev,
-				   struct dp_traffic_end_indication info)
+				   bool enabled)
 {
 	return QDF_STATUS_SUCCESS;
 }
 
-static inline void
-ucfg_dp_traffic_end_indication_update_dscp(struct wlan_objmgr_psoc *psoc,
-					   uint8_t vdev_id,
-					   unsigned char *dscp)
-{}
 #endif
 
 /*
@@ -1623,6 +1597,15 @@ ucfg_dp_direct_link_handle_lpass_ssr_notif(struct wlan_objmgr_psoc *psoc)
 QDF_STATUS ucfg_dp_bus_suspend(ol_txrx_soc_handle soc, uint8_t pdev_id);
 
 /**
+ * ucfg_dp_fisa_suspend() - FISA suspend DP handler
+ * @soc: CDP SoC handle
+ * @pdev_id: DP PDEV ID
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS ucfg_dp_fisa_suspend(ol_txrx_soc_handle soc, uint8_t pdev_id);
+
+/**
  * ucfg_dp_bus_resume() - BUS resume DP handler
  * @soc: CDP SoC handle
  * @pdev_id: DP PDEV ID
@@ -1714,6 +1697,23 @@ QDF_STATUS ucfg_dp_txrx_deinit(ol_txrx_soc_handle soc);
  */
 QDF_STATUS ucfg_dp_txrx_ext_dump_stats(ol_txrx_soc_handle soc,
 				       uint8_t stats_id);
+
+/**
+ * ucfg_dp_haps_dump_stats() - print haps stats
+ * @psoc: pointer to psoc object
+ *
+ * Return: QDF_STATUS_SUCCESS on success, error qdf status on failure
+ */
+QDF_STATUS ucfg_dp_haps_dump_stats(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * ucfg_dp_haps_clear_stats() - clear haps stats
+ * @psoc: pointer to psoc object
+ *
+ * Return: none
+ */
+void ucfg_dp_haps_clear_stats(struct wlan_objmgr_psoc *psoc);
+
 /**
  * ucfg_dp_txrx_set_cpu_mask() - set CPU mask for RX threads
  * @soc: ol_txrx_soc_handle object

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -23,15 +23,6 @@
 /*
  * QCSAP ioctls.
  */
-
-/*
- * Channel List Info
- */
-
-struct channel_list_info {
-	uint8_t num_channels;
-	uint8_t channels[NUM_CHANNELS];
-};
 
 #ifdef __linux__
 /*
@@ -57,7 +48,6 @@ struct channel_list_info {
 
 /* Private ioctls and their sub-ioctls */
 #define QCSAP_PRIV_GET_CHAR_SET_NONE   (SIOCIWFIRSTPRIV + 13)
-#define QCSAP_GET_STATS 1
 #define QCSAP_LIST_FW_PROFILE 2
 
 /* (SIOCIWFIRSTPRIV + 14) is unused */
@@ -92,8 +82,6 @@ struct channel_list_info {
 
 #define WE_P2P_NOA_CMD  2
 
-#define QCSAP_IOCTL_MODIFY_ACL          (SIOCIWFIRSTPRIV + 18)
-#define QCSAP_IOCTL_GET_CHANNEL_LIST    (SIOCIWFIRSTPRIV + 19)
 #define QCSAP_IOCTL_SET_TX_POWER        (SIOCIWFIRSTPRIV + 20)
 #define QCSAP_IOCTL_GET_STA_INFO        (SIOCIWFIRSTPRIV + 21)
 #define QCSAP_IOCTL_SET_MAX_TX_POWER    (SIOCIWFIRSTPRIV + 22)
@@ -102,7 +90,6 @@ struct channel_list_info {
 #define QCSAP_IOCTL_SET_TWO_INT_GET_NONE (SIOCIWFIRSTPRIV + 28)
 /* QCSAP_IOCTL_SET_TWO_INT_GET_NONE sub commands */
 #define QCSAP_IOCTL_SET_FW_CRASH_INJECT 1
-#define QCSAP_IOCTL_DUMP_DP_TRACE_LEVEL 2
 #define QCSAP_ENABLE_FW_PROFILE          3
 #define QCSAP_SET_FW_PROFILE_HIST_INTVL  4
 /* Private sub-ioctl for initiating WoW suspend without Apps suspend */
@@ -111,7 +98,6 @@ struct channel_list_info {
 #define QCSAP_SET_BA_AGEING_TIMEOUT 7
 
 #define QCSAP_IOCTL_PRIV_GET_RSSI       (SIOCIWFIRSTPRIV + 29)
-#define QCSAP_IOCTL_PRIV_GET_SOFTAP_LINK_SPEED (SIOCIWFIRSTPRIV + 31)
 #define QCSAP_IOCTL_GET_BA_AGEING_TIMEOUT (SIOCIWFIRSTPRIV + 32)
 
 #define QCSAP_IOCTL_MAX_STR_LEN 1024
@@ -179,14 +165,6 @@ enum {
 	QCSAP_PARAM_SET_TXRX_FW_STATS,
 	QCSAP_PARAM_SET_MCC_CHANNEL_LATENCY,
 	QCSAP_PARAM_SET_MCC_CHANNEL_QUOTA,
-	QCSAP_DBGLOG_LOG_LEVEL,
-	QCSAP_DBGLOG_VAP_ENABLE,
-	QCSAP_DBGLOG_VAP_DISABLE,
-	QCSAP_DBGLOG_MODULE_ENABLE,
-	QCSAP_DBGLOG_MODULE_DISABLE,
-	QCSAP_DBGLOG_MOD_LOG_LEVEL,
-	QCSAP_DBGLOG_TYPE,
-	QCSAP_DBGLOG_REPORT_ENABLE,
 	QCASAP_TXRX_FWSTATS_RESET,
 	QCSAP_PARAM_RTSCTS,
 	QCASAP_SET_11N_RATE,
@@ -201,7 +179,6 @@ enum {
 	QCSAP_GTX_MARGIN,
 	QCSAP_GTX_STEP,
 	QCSAP_GTX_MINTPC,
-	QCSAP_GTX_BWMASK,
 	QCASAP_SET_TM_LEVEL,
 	QCASAP_SET_DFS_IGNORE_CAC,
 	QCASAP_GET_DFS_NOL,
@@ -213,26 +190,19 @@ enum {
 	QCASAP_TX_CHAINMASK_CMD,
 	QCASAP_RX_CHAINMASK_CMD,
 	QCASAP_NSS_CMD,
-	QCSAP_IPA_UC_STAT,
 	QCASAP_SET_PHYMODE,
-	QCASAP_GET_TEMP_CMD,
 	QCASAP_DUMP_STATS,
 	QCASAP_CLEAR_STATS,
 	QCASAP_SET_RADAR_DBG,
 	QCSAP_GET_FW_PROFILE_DATA,
 	QCSAP_START_FW_PROFILING,
-	QCSAP_CAP_TSF,
 	QCSAP_GET_TSF,
 	QCSAP_PARAM_CONC_SYSTEM_PREF,
-	QCASAP_PARAM_LDPC,
 	QCASAP_PARAM_TX_STBC,
-	QCASAP_PARAM_RX_STBC,
-	QCSAP_PARAM_CHAN_WIDTH,
 	QCSAP_PARAM_SET_TXRX_STATS,
 	QCASAP_SET_11AX_RATE,
 	QCASAP_SET_PEER_RATE, /* Not Supported */
 	QCASAP_PARAM_DCM,
-	QCASAP_PARAM_RANGE_EXT,
 	QCSAP_SET_DEFAULT_AMPDU,
 	QCSAP_ENABLE_RTS_BURSTING,
 	QCASAP_SET_HE_BSS_COLOR,

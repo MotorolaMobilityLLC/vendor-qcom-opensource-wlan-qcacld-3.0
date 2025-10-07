@@ -8,6 +8,10 @@ config QCA_CLD_WLAN
 
 if QCA_CLD_WLAN != n
 
+config QDF_WAKELOCK_DEBUG
+	bool "Enable QDF wake lock debug infra"
+	default n
+
 config 160MHZ_SUPPORT
 	bool "Enable 160MHZ_SUPPORT"
 	default n
@@ -143,6 +147,10 @@ config CNSS_FIG
 	bool "Enable CNSS_FIG"
 	default n
 
+config CNSS_FIG_V2
+	bool "Enable CNSS_FIG_V2"
+	default n
+
 config INCLUDE_HAL_KIWI
 	bool "Enable INCLUDE_HAL_KIWI"
 	default n
@@ -273,7 +281,7 @@ config DP_MEM_PRE_ALLOC
 	default n
 
 config DBR_HOLD_LARGE_MEM
-	bool "Enable DP_MEM_PRE_ALLOC"
+	bool "Enable DBR_HOLD_LARGE_MEM"
 	default n
 
 config DUMP_REO_QUEUE_INFO_IN_DDR
@@ -2203,8 +2211,8 @@ config CFG80211_EXT_FEATURE_SECURE_NAN
 	default n
 
 config CNSS_OUT_OF_TREE
-        bool "enable CNSS_OUT_OF_TREE"
-        default n
+    bool "enable CNSS_OUT_OF_TREE"
+    default n
 
 config CFG80211_MLD_AP_STA_CONNECT_UPSTREAM_SUPPORT
 	bool "enable CFG80211_MLD_AP_STA_CONNECT_UPSTREAM_SUPPORT"
@@ -2212,10 +2220,6 @@ config CFG80211_MLD_AP_STA_CONNECT_UPSTREAM_SUPPORT
 
 config DP_MULTIPASS_SUPPORT
 	bool "enable CONFIG_DP_MULTIPASS_SUPPORT"
-	default n
-
-config WLAN_FEATURE_LL_LT_SAP
-	bool "enable CONFIG_WLAN_FEATURE_LL_LT_SAP"
 	default n
 
 config WLAN_DP_VDEV_NO_SELF_PEER
@@ -2388,6 +2392,15 @@ config CE_CMN_REG_CFG_QMI
 
 	choose y to enable the support.
 
+config RECORD_DP_CE_EVTS
+	bool "Enable RECORD_DP_CE_EVTS"
+	default n
+	help
+	This option enables support for recording data path owned
+	copy engine history events.
+
+	choose y to enable the support.
+
 config WLAN_DP_PROFILE_SUPPORT
 	bool "Enable WLAN_DP_PROFILE_SUPPORT"
 	default n
@@ -2475,24 +2488,24 @@ config IPA_WDI3_PENDING_BUFF_REPORT
         default n
 
 config DP_RX_MSDU_DONE_FAIL_HISTORY
-        bool "Enable DP_RX_MSDU_DONE_FAIL_HISTORY"
-        default n
+    bool "Enable DP_RX_MSDU_DONE_FAIL_HISTORY"
+    default n
 
 config DP_RX_PEEK_MSDU_DONE_WAR
-        bool "Enable DP_RX_PEEK_MSDU_DONE_WAR"
-        default n
+    bool "Enable DP_RX_PEEK_MSDU_DONE_WAR"
+    default n
 
 config WLAN_ALLOCATE_GLOBAL_BUFFERS_DYNAMICALLY
 	bool "Enable WLAN_ALLOCATE_GLOBAL_BUFFERS_DYNAMICALLY"
 	default n
 
 config WLAN_AUX_SUPPORT
-        bool "Enable WLAN_AUX_SUPPORT"
-        default n
+    bool "Enable WLAN_AUX_SUPPORT"
+    default n
 
 config WLAN_MCC_MIN_CHANNEL_QUOTA
-        int "Enable WLAN_MCC_MIN_CHANNEL_QUOTA"
-        default 20
+    int "Enable WLAN_MCC_MIN_CHANNEL_QUOTA"
+    default 20
 
 config WLAN_DP_FEATURE_STC
 	bool "Enable WLAN_DP_FEATURE_STC"
@@ -2512,6 +2525,10 @@ config FEATURE_WLAN_SUPPORT_USD
 
 config FEATURE_WLAN_SUPPORT_P2P_R2
 	bool "enable FEATURE_WLAN_SUPPORT_P2P_R2"
+	default n
+
+config FEATURE_WLAN_SUPPORT_PCC
+	bool "enable FEATURE_WLAN_SUPPORT_PCC"
 	default n
 
 config WLAN_SUPPORT_BCAST_TWT
@@ -2656,28 +2673,28 @@ config ROME_IF
 	default pci
 
 config CHIP_VERSION
-        int "Enable CHIP_VERSION"
+    int "Enable CHIP_VERSION"
 	default 1
 
 config DP_RX_BUFFER_POOL_ALLOC_THRES
-        int "Enable DP_RX_BUFFER_POOL_ALLOC_THRES"
-        default 5
+    int "Enable DP_RX_BUFFER_POOL_ALLOC_THRES"
+    default 5
 
 config DP_RX_BUFFER_POOL_SIZE
-        int "Enable DP_RX_BUFFER_POOL_SIZE"
-        default 128
+    int "Enable DP_RX_BUFFER_POOL_SIZE"
+    default 128
 
 config DP_RX_REFILL_BUFF_POOL_SIZE
-        int "Enable DP_RX_REFILL_BUFF_POOL_SIZE"
-        default 2048
+    int "Enable DP_RX_REFILL_BUFF_POOL_SIZE"
+    default 2048
 
 config DP_RX_REFILL_THRD_THRESHOLD
-        int "Enable DP_RX_REFILL_THRD_THRESHOLD"
-        default 512
+    int "Enable DP_RX_REFILL_THRD_THRESHOLD"
+    default 512
 
 config WLAN_UMAC_MLO_MAX_DEV
-        int "Enable WLAN_UMAC_MLO_MAX_DEV"
-        default 3
+    int "Enable WLAN_UMAC_MLO_MAX_DEV"
+    default 3
 endif
 
 if CNSS_QCA6750
@@ -2686,24 +2703,24 @@ config ROME_IF
 	default ipci
 
 config DP_LEGACY_MODE_CSM_DEFAULT_DISABLE
-        int "Enable CONFIG_DP_LEGACY_MODE_CSM_DEFAULT_DISABLE"
+    int "Enable CONFIG_DP_LEGACY_MODE_CSM_DEFAULT_DISABLE"
 	default 1
 
 config DP_RX_BUFFER_POOL_ALLOC_THRES
-        int "Enable DP_RX_BUFFER_POOL_ALLOC_THRES"
-        default 5
+    int "Enable DP_RX_BUFFER_POOL_ALLOC_THRES"
+    default 5
 
 config DP_RX_BUFFER_POOL_SIZE
-        int "Enable DP_RX_BUFFER_POOL_SIZE"
-        default 128
+    int "Enable DP_RX_BUFFER_POOL_SIZE"
+    default 128
 
 config DP_RX_REFILL_BUFF_POOL_SIZE
-        int "Enable DP_RX_REFILL_BUFF_POOL_SIZE"
-        default 2048
+    int "Enable DP_RX_REFILL_BUFF_POOL_SIZE"
+    default 2048
 
 config DP_RX_REFILL_THRD_THRESHOLD
-        int "Enable DP_RX_REFILL_THRD_THRESHOLD"
-        default 512
+    int "Enable DP_RX_REFILL_THRD_THRESHOLD"
+    default 512
 endif
 
 config ADRASTEA_RRI_ON_DDR
@@ -2785,42 +2802,42 @@ config ROME_IF
 	default ipci
 
 config DP_LEGACY_MODE_CSM_DEFAULT_DISABLE
-        int "Enable CONFIG_DP_LEGACY_MODE_CSM_DEFAULT_DISABLE"
+    int "Enable CONFIG_DP_LEGACY_MODE_CSM_DEFAULT_DISABLE"
 	default 1
 
 config CFG_BMISS_OFFLOAD_MAX_VDEV
-        int "Enable CFG_BMISS_OFFLOAD_MAX_VDEV"
+    int "Enable CFG_BMISS_OFFLOAD_MAX_VDEV"
 	default 4
 
 config CFG_MAX_STA_VDEVS
-        int "Enable CFG_MAX_STA_VDEVS"
+    int "Enable CFG_MAX_STA_VDEVS"
 	default 4
 
 config DP_RX_BUFFER_POOL_ALLOC_THRES
-        int "Enable DP_RX_BUFFER_POOL_ALLOC_THRES"
-        default 5
+    int "Enable DP_RX_BUFFER_POOL_ALLOC_THRES"
+    default 5
 
 config DP_RX_BUFFER_POOL_SIZE
-        int "Enable DP_RX_BUFFER_POOL_SIZE"
-        default 128
+    int "Enable DP_RX_BUFFER_POOL_SIZE"
+    default 128
 
 config DP_RX_REFILL_BUFF_POOL_SIZE
-        int "Enable DP_RX_REFILL_BUFF_POOL_SIZE"
-        default 2048
+    int "Enable DP_RX_REFILL_BUFF_POOL_SIZE"
+    default 2048
 
 config DP_RX_REFILL_THRD_THRESHOLD
-        int "Enable DP_RX_REFILL_THRD_THRESHOLD"
-        default 512
+    int "Enable DP_RX_REFILL_THRD_THRESHOLD"
+    default 512
 
 config WLAN_UMAC_MLO_MAX_DEV
-        int "Enable WLAN_UMAC_MLO_MAX_DEV"
-        default 3
+    int "Enable WLAN_UMAC_MLO_MAX_DEV"
+    default 3
 endif
 
 if QCA6490_HEADERS_DEF
 config CHIP_VERSION
-        int "Enable CHIP_VERSION"
-        default 1
+    int "Enable CHIP_VERSION"
+    default 1
 endif
 
 config CNSS_WCN7760
@@ -2893,6 +2910,95 @@ config AUTO_PLATFORM
 
 config QCN7605_PCIE_SHADOW_REG_SUPPORT
 	bool "ENable pcie shadow register for genoa"
+	default n
+
+config IPA3
+    bool "Enable IPA3"
+    default n
+
+config IPA_WDI_UNIFIED_API
+    bool "ipa wdi unified API"
+    default n
+
+config FEATURE_IPA_PIPE_CHANGE_WDI1
+    bool "ipa pipe change wdi1"
+    default n
+
+config ENABLE_VALLOC_REPLACE_MALLOC
+    bool "replace malloc with valloc"
+    default n
+
+config INTRA_BSS_FWD_OFFLOAD
+    bool "intra bss fwd offload"
+    default n
+
+config AR6320_SUPPORT
+    bool "support AR6320"
+    default n
+
+config DYNAMIC_SINGLE_CHIP
+    string "dynamic single chip name"
+    default ""
+
+config DFS_FCC_TYPE4_DURATION_CHECK
+    bool "check DFS FCC TYPE4 duration"
+    default n
+
+config PKT_LOG
+    bool "enable/disable pkt log"
+    default n
+
+config WLAN_FEATURE_BMI
+    bool "feature BMI"
+    default n
+
+config ALLOC_CONTIGUOUS_MULTI_PAGE
+    bool "alloc contiguous multi page"
+    default n
+
+config LEGACY_IPA_OFFLOAD
+    bool "Flag for ROME and GENOA IPA"
+    default n
+
+config DP_IPA_OFFLOAD
+    bool "Flag to enable IPA for chips go dp path"
+    default n
+
+config AR6320_TX_THROTTLE
+    bool "Flag for ROME tx throttle"
+    default n
+
+config AR6320_LL_DP_SUPPORT
+    bool "Flag for ROME LL DP"
+    default n
+
+config AR6320_MONITOR_MODE
+    bool "Flag for ROME MONITOR MODE"
+    default n
+
+config SUPPORT_P2P_BY_ONE_INTF_WLAN
+	bool "support p2p by one interface"
+	default n
+
+config WLAN_IPA_TX_FLOW_CONTROL
+	bool "enable IPA tx flow control"
+	default n
+
+config QCACLD_FEATURE_COEX_CONFIG
+	bool "bt coex config"
+	default n
+
+config IPA_P2P_SUPPORT
+	bool "support p2p when IPA is enabled"
+	default n
+
+config WLAN_BU_DEBUG
+	bool "Enable WLAN DEBUG LOG BUFFER"
+	default n
+
+config MLO_SAP_LINK_REMOVAL
+	bool "Enable MLO SAP LINK REMOVAL"
+	depends on WLAN_FEATURE_MULTI_LINK_SAP
 	default n
 
 endif # QCA_CLD_WLAN

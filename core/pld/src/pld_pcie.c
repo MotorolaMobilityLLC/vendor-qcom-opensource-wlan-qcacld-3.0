@@ -303,7 +303,6 @@ static void pld_pcie_uevent(struct pci_dev *pdev,
 		data.uevent = PLD_FW_RECOVERY_START;
 		break;
 	case CNSS_FW_DOWN:
-	case CNSS_SYS_REBOOT:
 		data.uevent = PLD_FW_DOWN;
 		break;
 	default:
@@ -893,12 +892,26 @@ int pld_pcie_wlan_disable(struct device *dev, enum pld_driver_mode mode)
 }
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0))
-int pld_pcie_get_tsf_gpio(struct device *dev)
+int pld_pcie_register_tsf_sync_time(struct device *dev,
+				    wlan_tsf_handler_t handler,
+				    void *context)
 {
-	return cnss_get_wlan_tsf_gpio(dev);
+	return cnss_register_tsf_captured_handler(dev, handler, context);
+}
+
+int pld_pcie_unregister_tsf_sync_time(struct device *dev, void *context)
+{
+	return cnss_unregister_tsf_captured_handler(dev, context);
 }
 #else
-int pld_pcie_get_tsf_gpio(struct device *dev)
+int pld_pcie_register_tsf_sync_time(struct device *dev,
+				    void (*handler)(void *, uint64_t),
+				    void *context)
+{
+	return -EINVAL;
+}
+
+int pld_pcie_unregister_tsf_sync_time(struct device *dev, void *context)
 {
 	return -EINVAL;
 }

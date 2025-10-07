@@ -89,6 +89,11 @@ bool __ll_lt_sap_is_bs_req_valid(struct wlan_bearer_switch_request *bs_req,
 		return false;
 	}
 
+	if (bs_req->req_type == WLAN_BS_REQ_INVALID) {
+		ll_sap_err("Invalid request type %d", bs_req->req_type);
+		return false;
+	}
+
 	if (bs_req->source >= BEARER_SWITCH_REQ_MAX) {
 		ll_sap_nofl_err("Invalid source %d in BS_SM request",
 				bs_req->source);
@@ -517,16 +522,17 @@ ll_lt_sap_invoke_bs_requester_cbks(struct bearer_switch_info *bs_ctx,
 				   QDF_STATUS status)
 {
 	struct wlan_objmgr_psoc *psoc;
-	uint8_t i;
+	uint8_t i, j;
+	struct wlan_bearer_switch_request req[MAX_BEARER_SWITCH_REQUESTERS];
 
 	psoc = wlan_vdev_get_psoc(bs_ctx->vdev);
-
 	if (!psoc) {
 		ll_sap_err("BS_SM invalid psoc");
 		return;
 	}
 
-	for (i = 0; i < MAX_BEARER_SWITCH_REQUESTERS; i++) {
+	qdf_mem_zero(req, sizeof(req));
+	for (i = 0, j = 0; i < MAX_BEARER_SWITCH_REQUESTERS; i++) {
 		if (!bs_ctx->requests[i].requester_cb)
 			continue;
 
@@ -537,25 +543,30 @@ ll_lt_sap_invoke_bs_requester_cbks(struct bearer_switch_info *bs_ctx,
 		if (bs_ctx->requests[i].req_type == WLAN_BS_REQ_TO_WLAN)
 			continue;
 
-		if ((bs_ctx->requests[i].source == BEARER_SWITCH_REQ_FW) &&
-		    (status == QDF_STATUS_E_TIMEOUT))
-			ll_lt_sap_deliver_audio_transport_switch_resp_to_fw(
-						psoc,
-						bs_ctx->requests[i].req_type,
-						WLAN_BS_STATUS_TIMEOUT);
-		else
-			bs_ctx->requests[i].requester_cb(
-						psoc,
-						bs_ctx->requests[i].vdev_id,
-						bs_ctx->requests[i].request_id,
-						status,
-						bs_ctx->requests[i].arg_value,
-						bs_ctx->requests[i].arg);
+		/*
+		 * Copy locally to make sure that callback dont add new req
+		 * Causing race in add and delete in req.
+		 */
+		req[j++] = bs_ctx->requests[i];
 		bs_ctx->requests[i].requester_cb = NULL;
 		bs_ctx->requests[i].arg = NULL;
 		bs_ctx->requests[i].arg_value = 0;
 	}
 	ll_lt_sap_reorder_bs_req(bs_ctx);
+
+	/* Call the callbacks */
+	for (i = 0; i < j; i++) {
+		if ((req[i].source == BEARER_SWITCH_REQ_FW) &&
+		    (status == QDF_STATUS_E_TIMEOUT))
+			ll_lt_sap_deliver_audio_transport_switch_resp_to_fw(
+						psoc,
+						req[i].req_type,
+						WLAN_BS_STATUS_TIMEOUT);
+		else
+			req[i].requester_cb(psoc, req[i].vdev_id,
+					 req[i].request_id, status,
+					 req[i].arg_value, req[i].arg);
+	}
 }
 
 /*
@@ -673,7 +684,7 @@ ll_lt_sap_handle_bs_request_on_stop_ap(
 }
 
 /**
- * ll_lt_sap_continue_bs_to_wlan() - Callback which will be invoked on bearer
+ * bs_wlan_request_timeout_cb() - Callback which will be invoked on bearer
  * switch wlan req timeout
  * @user_data: Bearer switch context
  *
@@ -683,13 +694,38 @@ ll_lt_sap_handle_bs_request_on_stop_ap(
  * Return: None
  */
 static void
-ll_lt_sap_continue_bs_to_wlan(void *user_data)
+bs_wlan_request_timeout_cb(void *user_data)
 {
 	struct bearer_switch_info *bs_ctx = user_data;
 	struct wlan_bearer_switch_request *bs_req = NULL;
 	QDF_STATUS status;
+	bool cu_greater_than_th;
+	uint8_t vdev_id = wlan_vdev_get_id(bs_ctx->vdev);
+	struct wlan_objmgr_psoc *psoc;
+	uint32_t unused_cu;
 
-	if (qdf_atomic_read(&bs_ctx->total_ref_count)) {
+	psoc = wlan_vdev_get_psoc(bs_ctx->vdev);
+	if (!psoc) {
+		ll_sap_err("vdev %d PSOC is NULL", vdev_id);
+		return;
+	}
+
+	unused_cu = ll_sap_get_cur_freq_unused_cu(psoc, vdev_id);
+
+	ll_sap_debug("vdev %d: BS_SM bs_wlan_request_timer Timeout, CU %d",
+		     vdev_id, unused_cu);
+
+	cu_greater_than_th =
+			wlan_ll_sap_is_cur_cu_greater_than_th(psoc, vdev_id);
+
+	/*
+	 * If some module has requested for non wlan or cu is greter than
+	 * threshold during the timer, avoid moving bearer to wlan.
+	 */
+	if (qdf_atomic_read(&bs_ctx->total_ref_count) || cu_greater_than_th) {
+		ll_sap_info("vdev %d: Flush wlan req, as nonwlan ref count is %d or cu is %d",
+			    vdev_id, qdf_atomic_read(&bs_ctx->total_ref_count),
+			    unused_cu);
 		/*
 		 * Remove switch to wlan request from the cache list if
 		 * it was cached
@@ -817,7 +853,7 @@ ll_lt_sap_handle_bs_to_wlan_in_non_wlan_state(
 		ll_sap_err(BS_PREFIX_FMT "Failed to start timer",
 			   BS_PREFIX_REF(wlan_vdev_get_id(bs_ctx->vdev),
 					 bs_req->request_id));
-		ll_lt_sap_continue_bs_to_wlan(bs_ctx);
+		bs_wlan_request_timeout_cb(bs_ctx);
 	}
 
 invoke_requester_cb:
@@ -1226,10 +1262,9 @@ ll_lt_sap_handle_bs_to_non_wlan_in_wlan_state(
  * @bs_ctx: Bearer switch context
  * @bs_req: Bearer switch request
  *
- * This scenario is not possible as if already switch to wlan is
- * requested it means total_ref_count is already zero, so no other
- * module should request for the bearer to switch to wlan. Hence drop
- * this request.
+ * This scenario is possible if already switch to wlan is
+ * requested and FW initiated switch to non wlan followed by switch to wlan.
+ * In such case release the ref count if ref taken by the requester
  *
  * Return: None
  */
@@ -1238,6 +1273,7 @@ ll_lt_sap_handle_bs_to_wlan_in_wlan_req_state(
 				struct bearer_switch_info *bs_ctx,
 				struct wlan_bearer_switch_request *bs_req)
 {
+	ll_lt_sap_bs_decreament_ref_count(bs_ctx, bs_req);
 }
 
 /**
@@ -1807,7 +1843,7 @@ static void bs_timers_init(struct bearer_switch_info *bs_ctx)
 	qdf_mc_timer_init(&bs_ctx->bs_request_timer, QDF_TIMER_TYPE_SW,
 			  bs_req_timeout_cb, bs_ctx);
 	qdf_mc_timer_init(&bs_ctx->bs_wlan_request_timer, QDF_TIMER_TYPE_SW,
-			  ll_lt_sap_continue_bs_to_wlan, bs_ctx);
+			  bs_wlan_request_timeout_cb, bs_ctx);
 }
 
 /**
