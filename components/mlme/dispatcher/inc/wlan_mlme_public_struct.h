@@ -917,6 +917,7 @@ struct wlan_mlme_powersave {
  * @as_cap: Antenna sharing capability info
  * @disable_ldpc_with_txbf_ap: Disable ldpc capability
  * @vht_mcs_10_11_supp: VHT MCS 10 & 11 support
+ * @tgt_vht_mcs_10_11_supp: Target VHT MCS 10 & 11 support
  * @extended_nss_bw_supp:
  * @vht_extended_nss_bw_cap:
  * @max_nsts_total:
@@ -965,6 +966,7 @@ struct mlme_vht_capabilities_info {
 	uint8_t as_cap;
 	bool disable_ldpc_with_txbf_ap;
 	bool vht_mcs_10_11_supp;
+	bool tgt_vht_mcs_10_11_supp;
 	uint8_t extended_nss_bw_supp;
 	uint8_t vht_extended_nss_bw_cap;
 	uint8_t max_nsts_total;
@@ -1171,6 +1173,7 @@ struct mlme_tgt_caps {
  * @supported_mcs_set: supported MCS set
  * @basic_mcs_set: basic MCS set
  * @current_mcs_set: current MCS set
+ * @cck_rx_tx_support_mode: cck rx tx support enable modes
  */
 struct wlan_mlme_rates {
 	uint8_t cfp_period;
@@ -1184,6 +1187,7 @@ struct wlan_mlme_rates {
 	struct mlme_cfg_str supported_mcs_set;
 	struct mlme_cfg_str basic_mcs_set;
 	struct mlme_cfg_str current_mcs_set;
+	uint32_t cck_rx_tx_support_mode;
 };
 
 
@@ -1527,6 +1531,11 @@ struct wlan_mlme_aux_dev_caps {
  * @wlan_mlme_aux0_dev_caps: capability for aux0
  * @bt_profile_con: Bluetooth connection profile
  * @relaxed_lpi_conn_policy: Relaxed LPI connection policy flag
+ * @sap_perf_tuning_enable: Enable/Disable SAP performance tuning.
+ * @sap_perf_data_threshold: data_threshold in Kbps corresponds to the total
+ * TX/RX bytes.
+ * @sap_traffic_monitoring_time_s: Duration of traffic monitoring
+ * in unit of sec
  */
 struct wlan_mlme_generic {
 	uint32_t band_capability;
@@ -1601,6 +1610,11 @@ struct wlan_mlme_generic {
 		wlan_mlme_aux0_dev_caps[WLAN_MLME_HW_MODE_MAX];
 	bool bt_profile_con;
 	bool relaxed_lpi_conn_policy;
+#if defined(SAP_PERF_TUNING)
+	bool sap_perf_tuning_enable;
+	uint32_t sap_perf_data_threshold;
+	uint32_t sap_traffic_monitoring_time_s;
+#endif
 };
 
 /**
@@ -1814,6 +1828,9 @@ enum dot11p_mode {
  * @restart_sap_on_dyn_nss_chains_cfg: restart SAP on dynamic NSS chains
  * update
  * @fast_chain_selection:	     enable fast chain selection config to FW
+ * @prefer_curr_hw_mode_nss: true if STA/P2P-CLI should prefer the
+ * current HW-mode NSS over the maximum supported NSS when selecting the
+ * effective NSS
  * @better_chain_rssi_threshold:     rssi threshold for better chain selection
  */
 struct wlan_mlme_nss_chains {
@@ -1829,6 +1846,7 @@ struct wlan_mlme_nss_chains {
 	bool enable_dynamic_nss_chains_cfg;
 	bool restart_sap_on_dyn_nss_chains_cfg;
 	bool fast_chain_selection;
+	bool prefer_curr_hw_mode_nss;
 	uint32_t better_chain_rssi_threshold;
 };
 
@@ -2077,6 +2095,7 @@ struct fw_scan_channels {
  * @roam_bg_scan_bad_rssi_threshold:RSSI threshold for background roam
  * @roam_bg_scan_client_bitmap: Bitmap used to identify the scan clients
  * @roam_bg_scan_bad_rssi_offset_2g:RSSI threshold offset for 2G to 5G roam
+ * @bg_roam_scan_flag: bg_roam_scan Enable/Disable
  * @roam_data_rssi_threshold_triggers: triggers of bad data RSSI threshold to
  *                                     roam
  * @roam_data_rssi_threshold: Bad data RSSI threshold to roam
@@ -2224,6 +2243,7 @@ struct wlan_mlme_lfr_cfg {
 	uint32_t roam_bg_scan_bad_rssi_threshold;
 	uint32_t roam_bg_scan_client_bitmap;
 	uint32_t roam_bg_scan_bad_rssi_offset_2g;
+	bool bg_roam_scan_flag;
 	uint32_t roam_data_rssi_threshold_triggers;
 	int32_t roam_data_rssi_threshold;
 	uint32_t rx_data_inactivity_time;
@@ -2851,6 +2871,10 @@ enum mlme_reg_srd_master_modes {
  * @coex_unsafe_chan_reg_disable: To disable reg channels for received coex
  * unsafe channels list
  * @enable_c2c_support: Enable C2C support flag
+ * @sta_indoor_ch_peer_scc : Support STA connected indoor channel for
+ * peer-to-peer connections and from SCC.
+ * @sta_dfs_ch_peer_scc: Support STA connected DFS channel for
+ * peer-to-peer connections and form SCC.
  */
 struct wlan_mlme_reg {
 	uint32_t self_gen_frm_pwr;
@@ -2885,6 +2909,8 @@ struct wlan_mlme_reg {
 #ifdef CONFIG_BAND_6GHZ
 	bool enable_c2c_support;
 #endif
+	bool sta_indoor_ch_peer_scc;
+	bool sta_dfs_ch_peer_scc;
 };
 
 #define IOT_AGGR_INFO_MAX_NUM 32
@@ -2918,6 +2944,8 @@ struct wlan_mlme_iot {
 /**
  * struct wlan_mlme_cfg - MLME config items
  * @chainmask_cfg: VHT chainmask related cfg items
+ * @fw_chain_cfg: FW per band chains config extracted from mac-phy caps
+ * and intersected with host caps
  * @edca_params: edca related CFG items
  * @gen: Generic CFG items
  * @ht_caps: HT related CFG Items
@@ -2971,6 +2999,7 @@ struct wlan_mlme_iot {
  */
 struct wlan_mlme_cfg {
 	struct wlan_mlme_chainmask chainmask_cfg;
+	struct wlan_mlme_chain_cfg fw_chain_cfg;
 	struct wlan_mlme_edca_params edca_params;
 	struct wlan_mlme_generic gen;
 	struct wlan_mlme_ht_caps ht_caps;

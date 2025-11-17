@@ -72,6 +72,7 @@ const char *get_e_roam_cmd_status_str(eRoamCmdStatus val)
 		CASE_RETURN_STR(eCSR_ROAM_SAE_COMPUTE);
 		CASE_RETURN_STR(eCSR_ROAM_CHANNEL_INFO_EVENT_IND);
 		CASE_RETURN_STR(eCSR_ROAM_CHANNEL_SWITCH_STARTED_IND);
+		CASE_RETURN_STR(eCSR_ROAM_DFS_NOL_REMOVE);
 	default:
 		return "unknown";
 	}
@@ -751,7 +752,6 @@ uint16_t csr_check_concurrent_channel_overlap(struct mac_context *mac_ctx,
 								sap_ch_freq)) {
 			break;
 		}
-
 		if (ml_sap_vdev)
 			intf_ch_freq = 0;
 	}
@@ -898,18 +898,6 @@ bool csr_is_wmm_supported(struct mac_context *mac)
 		return false;
 	else
 		return true;
-}
-
-/* This function will allocate memory for the parsed IEs to the caller.
- * Caller must free the memory after it is done with the data only if
- * this function succeeds
- */
-QDF_STATUS csr_get_parsed_bss_description_ies(struct mac_context *mac_ctx,
-					      struct bss_description *bss_desc,
-					      tDot11fBeaconIEs **ppIEStruct)
-{
-	return wlan_get_parsed_bss_description_ies(mac_ctx, bss_desc,
-						   ppIEStruct);
 }
 
 uint32_t csr_get_frag_thresh(struct mac_context *mac_ctx)

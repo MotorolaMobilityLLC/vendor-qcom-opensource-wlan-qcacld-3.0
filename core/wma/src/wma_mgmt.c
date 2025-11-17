@@ -1009,7 +1009,7 @@ static void wma_mask_tx_ht_rate(tp_wma_handle wma, uint8_t *mcs_set)
 		wma_debug("set mcs_limit %x", mcs_limit);
 
 		mcs_limit &= CFG_DATA_MASK;
-		for (i = 0, j = 0; i < MAX_SUPPORTED_RATES;) {
+		for (i = 0, j = 0; i < VALID_MCS_SIZE_BITS;) {
 			if (j < mcs_limit / 8) {
 				rate_pos[j] = 0xff;
 				j++;
@@ -1788,7 +1788,7 @@ QDF_STATUS wma_send_peer_assoc(tp_wma_handle wma,
 	max_rates = sizeof(peer_ht_rates.rates) /
 		    sizeof(peer_ht_rates.rates[0]);
 	rate_pos = (uint8_t *) peer_ht_rates.rates;
-	for (i = 0; i < VALID_MCS_SIZE; i++) {
+	for (i = 0; i < VALID_MCS_SIZE_BITS; i++) {
 		if (params->supportedRates.supportedMCSSet[i / 8] &
 		    (1 << (i % 8))) {
 			rate_pos[peer_ht_rates.num_rates++] = i;
@@ -1998,23 +1998,6 @@ QDF_STATUS wma_send_peer_assoc(tp_wma_handle wma,
 		cmd->rx_mcs_set = params->supportedRates.vhtRxMCSMap;
 		cmd->tx_max_rate = params->supportedRates.vhtTxHighestDataRate;
 		cmd->tx_mcs_set = params->supportedRates.vhtTxMCSMap;
-		/*
-		 *  tx_mcs_set is intersection of self tx NSS and peer rx mcs map
-		 */
-		if (params->vhtSupportedRxNss) {
-			cmd->peer_nss = params->vhtSupportedRxNss;
-		} else {
-			uint8_t j;
-
-			cmd->peer_nss = NSS_1x1_MODE;
-			for (j = WLAN_MAX_VDEV_NSS; j >= NSS_2x2_MODE;
-			     j--) {
-				if (VHT_MCS_IS_NSS_ENABLED(cmd->tx_mcs_set, j)) {
-					cmd->peer_nss = j;
-					break;
-				}
-			}
-		}
 
 		if (params->vht_mcs_10_11_supp) {
 			WMI_SET_BITS(cmd->tx_mcs_set, 16, cmd->peer_nss,
@@ -2078,6 +2061,8 @@ QDF_STATUS wma_send_peer_assoc(tp_wma_handle wma,
 	cmd->peer_max_tx_nss =
 		params->bcn_tx_nss ? params->bcn_tx_nss : cmd->peer_nss;
 
+	cmd->peer_cck_rx_support_5ghz = params->peer_cck_rx_support_5ghz;
+	cmd->peer_cck_tx_support_5ghz = params->peer_cck_tx_support_5ghz;
 	/*
 	 * For STA/P2P CLI mode get the Vdev AKM.
 	 * For SAP mode, since the associating client can choose one

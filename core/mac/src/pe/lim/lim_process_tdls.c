@@ -901,8 +901,8 @@ static void populate_dot11f_tdls_ht_vht_cap(struct mac_context *mac,
 			if (pe_session->ch_width == CH_WIDTH_20MHZ)
 				htCap->supportedChannelWidthSet = 0;
 
-		if (NSS_1x1_MODE == nss)
-			htCap->supportedMCSSet[1] = 0;
+		wlan_mlme_set_ht_mcsset_for_nss(mac->psoc, htCap, NULL,
+						nss, nss);
 		/*
 		 * Advertise ht capability and max supported channel bandwidth
 		 * when populating HT IE in TDLS Setup Request/Setup Response/
@@ -1191,25 +1191,16 @@ static void lim_tdls_populate_he_operations(struct mac_context *mac,
 					    struct pe_session *pe_session,
 					    tDot11fIEhe_op *he_op)
 {
-	struct wlan_mlme_he_caps *he_cap_info;
-	uint16_t mcs_set = 0;
+	struct wlan_mlme_he_caps *he_cap_info = &mac->mlme_cfg->he_caps;
 
-	he_cap_info = &mac->mlme_cfg->he_caps;
 	he_op->co_located_bss = 0;
 	he_op->bss_color = pe_session->he_bss_color_change.new_color;
 	if (!he_op->bss_color)
 		he_op->bss_col_disabled = 1;
 
-	mcs_set = (uint16_t)he_cap_info->he_ops_basic_mcs_nss;
-	if (pe_session->nss == NSS_1x1_MODE)
-		mcs_set |= 0xFFFC;
-	else
-		mcs_set |= 0xFFF0;
-
-	*((uint16_t *)he_op->basic_mcs_nss) = mcs_set;
-	populate_dot11f_he_operation(mac,
-				     pe_session,
-				     he_op);
+	*((uint16_t *)he_op->basic_mcs_nss) =
+			(uint16_t)he_cap_info->he_ops_basic_mcs_nss;
+	populate_dot11f_he_operation(mac, pe_session, he_op);
 }
 
 static void lim_tdls_fill_setup_cnf_he_op(struct mac_context *mac,
@@ -1273,7 +1264,7 @@ static void lim_tdls_fill_he_wideband_offchannel_mcs(struct mac_context *mac_ctx
 			&rates->tx_he_mcs_map_160,
 			*((uint16_t *)peer_he_caps->rx_he_mcs_map_160),
 			*((uint16_t *)peer_he_caps->tx_he_mcs_map_160),
-			nss,
+			nss, nss,
 			*((uint16_t *)mac_ctx->mlme_cfg->he_caps.dot11_he_cap.
 				rx_he_mcs_map_160),
 			*((uint16_t *)mac_ctx->mlme_cfg->he_caps.dot11_he_cap.
@@ -1285,7 +1276,7 @@ static void lim_tdls_fill_he_wideband_offchannel_mcs(struct mac_context *mac_ctx
 			&rates->tx_he_mcs_map_160,
 			rx_he_mcs_map_160,
 			tx_he_mcs_map_160,
-			nss,
+			nss, nss,
 			*((uint16_t *)mac_ctx->mlme_cfg->he_caps.dot11_he_cap.
 				rx_he_mcs_map_160),
 			*((uint16_t *)mac_ctx->mlme_cfg->he_caps.dot11_he_cap.
@@ -1300,6 +1291,7 @@ static void lim_tdls_fill_he_wideband_offchannel_mcs(struct mac_context *mac_ctx
 			&rates->tx_he_mcs_map_80_80,
 			*((uint16_t *)peer_he_caps->rx_he_mcs_map_80_80),
 			*((uint16_t *)peer_he_caps->tx_he_mcs_map_80_80), nss,
+			nss,
 			*((uint16_t *)mac_ctx->mlme_cfg->he_caps.dot11_he_cap.
 					rx_he_mcs_map_80_80),
 			*((uint16_t *)mac_ctx->mlme_cfg->he_caps.dot11_he_cap.
@@ -1316,7 +1308,7 @@ static void lim_tdls_populate_he_matching_rate_set(struct mac_context *mac_ctx,
 						   struct pe_session *session)
 {
 	lim_populate_he_mcs_set(mac_ctx, &stads->supportedRates,
-				&stads->he_config, session, nss);
+				&stads->he_config, session, nss, nss);
 
 	lim_tdls_fill_he_wideband_offchannel_mcs(mac_ctx, stads, nss, session);
 }
@@ -3331,6 +3323,8 @@ lim_tdls_populate_eht_mcs(struct mac_context *mac_ctx, tpDphHashNode stads,
 	lim_populate_eht_mcs_set(mac_ctx, &stads->supportedRates,
 				 &stads->eht_config, session_entry,
 				 session_entry->ch_width,
+				 session_entry->cap_tx_nss,
+				 session_entry->cap_rx_nss,
 				 wlan_reg_is_24ghz_ch_freq(session_entry->curr_op_freq));
 }
 #else
@@ -3434,6 +3428,8 @@ lim_tdls_populate_matching_rate_set(struct mac_context *mac_ctx,
 	    (stads->mlmStaContext.htCapability))
 #endif
 	{
+		uint8_t self_rx_nss, self_tx_nss, peer_rx_nss, peer_tx_nss;
+
 		val_len = SIZE_OF_SUPPORTED_MCS_SET;
 		if (wlan_mlme_get_cfg_str(
 			mcsSet,
@@ -3444,11 +3440,20 @@ lim_tdls_populate_matching_rate_set(struct mac_context *mac_ctx,
 			return QDF_STATUS_E_FAILURE;
 		}
 
-		if (NSS_1x1_MODE == nss)
-			mcsSet[1] = 0;
-		for (i = 0; i < val_len; i++)
+		lim_extract_ht_caps_txrx_nss(mcsSet, &self_tx_nss,
+					     &self_rx_nss);
+		lim_extract_ht_caps_txrx_nss(supp_mcs_set, &peer_tx_nss,
+					     &peer_rx_nss);
+		for (i = 0; i < VALID_MCS_SIZE_BYTES; i++)
 			stads->supportedRates.supportedMCSSet[i] =
 				mcsSet[i] & supp_mcs_set[i];
+
+		self_tx_nss = QDF_MIN(nss, QDF_MIN(self_tx_nss, peer_rx_nss));
+		self_rx_nss = QDF_MIN(nss, QDF_MIN(self_rx_nss, peer_tx_nss));
+
+		wlan_mlme_set_ht_mcsset_for_nss(mac_ctx->psoc, NULL,
+						stads->supportedRates.supportedMCSSet,
+						nss, nss);
 
 		pe_debug("MCS Rate Set Bitmap from CFG and DPH");
 		for (i = 0; i < SIR_MAC_MAX_SUPPORTED_MCS_SET; i++) {
@@ -3457,7 +3462,7 @@ lim_tdls_populate_matching_rate_set(struct mac_context *mac_ctx,
 		}
 	}
 	lim_populate_vht_mcs_set(mac_ctx, &stads->supportedRates, vht_caps,
-				 session_entry, nss, NULL);
+				 session_entry, nss, nss, NULL);
 
 	lim_tdls_populate_eht_mcs(mac_ctx, stads, session_entry);
 
@@ -4001,11 +4006,11 @@ QDF_STATUS lim_process_sme_tdls_mgmt_send_req(struct mac_context *mac_ctx,
 	/* check if we are in proper state to work as TDLS client */
 	if (!LIM_IS_STA_ROLE(session_entry)) {
 		pe_err("send mgmt received in wrong system Role: %d",
-		       GET_LIM_SYSTEM_ROLE(session_entry));
+		       GET_LIM_BSS_TYPE(session_entry));
 		goto lim_tdls_send_mgmt_error;
 	}
 
-	if (lim_is_roam_synch_in_progress(mac_ctx->psoc, session_entry)) {
+	if (wlan_cm_is_vdev_roam_sync_inprogress(session_entry->vdev)) {
 		pe_err("roaming in progress, reject mgmt! for session %d",
 		       send_req->session_id);
 		result_code = eSIR_SME_REFUSED;
@@ -4163,11 +4168,11 @@ QDF_STATUS lim_process_sme_tdls_add_sta_req(struct mac_context *mac,
 	/* check if we are in proper state to work as TDLS client */
 	if (!LIM_IS_STA_ROLE(pe_session)) {
 		pe_err("send mgmt received in wrong system Role: %d",
-			  GET_LIM_SYSTEM_ROLE(pe_session));
+			  GET_LIM_BSS_TYPE(pe_session));
 		goto lim_tdls_add_sta_error;
 	}
 
-	if (lim_is_roam_synch_in_progress(mac->psoc, pe_session)) {
+	if (wlan_cm_is_vdev_roam_sync_inprogress(pe_session->vdev)) {
 		pe_err("roaming in progress, reject add sta! for session %d",
 		       add_sta_req->session_id);
 		goto lim_tdls_add_sta_error;
@@ -4236,11 +4241,11 @@ QDF_STATUS lim_process_sme_tdls_del_sta_req(struct mac_context *mac,
 	/* check if we are in proper state to work as TDLS client */
 	if (!LIM_IS_STA_ROLE(pe_session)) {
 		pe_err("Del sta received in wrong system Role %d",
-		       GET_LIM_SYSTEM_ROLE(pe_session));
+		       GET_LIM_BSS_TYPE(pe_session));
 		goto lim_tdls_del_sta_error;
 	}
 
-	if (lim_is_roam_synch_in_progress(mac->psoc, pe_session)) {
+	if (wlan_cm_is_vdev_roam_sync_inprogress(pe_session->vdev)) {
 		pe_err("roaming in progress, reject del sta! for session %d",
 		       del_sta_req->session_id);
 		lim_send_sme_tdls_del_sta_rsp(mac, del_sta_req->session_id,
@@ -4309,8 +4314,7 @@ static void lim_check_aid_and_delete_peer(struct mac_context *p_mac,
 			pe_err("Deleting "QDF_MAC_ADDR_FMT,
 			       QDF_MAC_ADDR_REF(stads->staAddr));
 
-			if (!lim_is_roam_synch_in_progress(p_mac->psoc,
-							   session_entry))
+			if (!wlan_cm_is_vdev_roam_sync_inprogress(session_entry->vdev))
 				lim_send_deauth_mgmt_frame(
 					p_mac,
 					REASON_DEAUTH_NETWORK_LEAVING,
@@ -4389,7 +4393,7 @@ QDF_STATUS lim_delete_tdls_peers(struct mac_context *mac_ctx,
 	tgt_tdls_delete_all_peers_indication(mac_ctx->psoc,
 					     session_entry->vdev_id);
 
-	if (lim_is_roam_synch_in_progress(mac_ctx->psoc, session_entry))
+	if (wlan_cm_is_vdev_roam_sync_inprogress(session_entry->vdev))
 		return QDF_STATUS_SUCCESS;
 
 	/*

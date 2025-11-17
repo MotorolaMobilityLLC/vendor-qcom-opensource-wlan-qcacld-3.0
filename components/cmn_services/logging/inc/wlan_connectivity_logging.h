@@ -543,6 +543,13 @@ enum wlan_diag_disconnect_reason {
  * to STA not able to move to the channel mentioned by the AP in CSA.
  * @WLAN_DIAG_DISCONNECT_REASON_USER_TRIGGERED: User triggered
  * disconnection
+ * @WLAN_DIAG_DISCONNECT_REASON_KEY_FAIL_TO_INSTALL: key fail to install reason
+ * code
+ * @WLAN_DIAG_DISCONNECT_REASON_FW_TRIGGERED_LINK_SWITCH: Link Switch from
+ * active to standby link
+ * @WLAN_DIAG_DISCONNECT_REASON_HOST_TRIGGERED_LINK_DELETE: Dynamic link
+ * removal
+ * @WLAN_DIAG_DISCONNECT_REASON_OCI_MISMATCH: Reason OCI Mismatch happens
  */
 enum wlan_diag_disconnect_reason_internal  {
 	WLAN_DIAG_DISCONNECT_REASON_UNSPECIFIED = 0,
@@ -562,6 +569,10 @@ enum wlan_diag_disconnect_reason_internal  {
 	WLAN_DIAG_DISCONNECT_REASON_BEACON_MISS_FAILURE = 14,
 	WLAN_DIAG_DISCONNECT_REASON_CHANNEL_SWITCH_FAILURE = 15,
 	WLAN_DIAG_DISCONNECT_REASON_USER_TRIGGERED = 16,
+	WLAN_DIAG_DISCONNECT_REASON_KEY_FAIL_TO_INSTALL = 17,
+	WLAN_DIAG_DISCONNECT_REASON_FW_TRIGGERED_LINK_SWITCH = 18,
+	WLAN_DIAG_DISCONNECT_REASON_HOST_TRIGGERED_LINK_DELETE = 19,
+	WLAN_DIAG_DISCONNECT_REASON_OCI_MISMATCH = 20
 };
 
 /**
@@ -1138,6 +1149,17 @@ struct wlan_diag_packet_info {
 	uint32_t sub_reason:8;
 	uint32_t reserved:24;
 } qdf_packed;
+
+/**
+ * struct wlan_diag_packet - Packets info
+ * @pkt_info: Data packets related info
+ * @instance_id: instance id of wlan_diag_packet_info
+ *
+ */
+struct wlan_diag_packet {
+	struct wlan_diag_packet_info pkt_info;
+	uint8_t instance_id;
+};
 
 #define DIAG_CONN_VERSION 1
 

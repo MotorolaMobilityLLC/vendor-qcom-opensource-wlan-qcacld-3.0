@@ -641,7 +641,7 @@ void wma_set_vdev_intrabss_fwd(tp_wma_handle wma_handle,
  */
 void wma_delete_bss_ho_fail(tp_wma_handle wma, uint8_t vdev_id);
 
-uint32_t wma_get_bcn_rate_code(uint16_t rate);
+enum mlme_bcn_tx_rate_code wma_get_bcn_rate_code(uint16_t rate);
 
 /*
  * wma_mgmt.c functions declarations
@@ -1064,7 +1064,8 @@ int wma_link_status_event_handler(void *handle, uint8_t *cmd_param_info,
  *
  * Return: 0 for success
  */
-int wma_rso_cmd_status_event_handler(uint8_t vdev_id, uint32_t notif);
+int wma_rso_cmd_status_event_handler(uint8_t vdev_id,
+				     enum cm_roam_notif notif);
 
 QDF_STATUS wma_send_link_speed(uint32_t link_speed);
 
@@ -1326,6 +1327,17 @@ QDF_STATUS wma_process_ch_avoid_update_req(tp_wma_handle wma_handle,
 #ifdef FEATURE_WLAN_TDLS
 int wma_update_tdls_peer_state(WMA_HANDLE handle,
 			       struct tdls_peer_update_state *peer_state);
+
+/*
+ * wma_update_tdls_off_chan_mode() - Process the message from TDLS to send
+ * off-channel mode to firmware
+ * @handle: ol scn handle
+ * @ch_params: off-channel params
+ *
+ * Return: 0 for success or error code
+ */
+int wma_update_tdls_off_chan_mode(WMA_HANDLE handle,
+				  struct tdls_channel_switch_params *ch_params);
 #endif
 
 void wma_set_vdev_mgmt_rate(tp_wma_handle wma, uint8_t vdev_id);

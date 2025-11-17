@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -53,17 +53,6 @@
 #endif
 
 /* enums exported by LIM are as follows */
-
-/*System role definition */
-typedef enum eLimSystemRole {
-	eLIM_UNKNOWN_ROLE,
-	eLIM_AP_ROLE,
-	eLIM_STA_ROLE,
-	eLIM_P2P_DEVICE_ROLE,
-	eLIM_P2P_DEVICE_GO,
-	eLIM_P2P_DEVICE_CLIENT,
-	eLIM_NDI_ROLE
-} tLimSystemRole;
 
 /*
  * SME state definition accessible across all Sirius modules.
@@ -163,12 +152,6 @@ typedef struct sLimMlmAuthReq {
 
 typedef struct sLimMlmJoinReq {
 	uint8_t sessionId;
-	struct bss_description bssDescription;
-	/*
-	 * WARNING: Pls make bssDescription as last variable in struct
-	 * tLimMlmJoinReq as it has ieFields followed after this bss
-	 * description. Adding a variable after this corrupts the ieFields
-	 */
 } tLimMlmJoinReq, *tpLimMlmJoinReq;
 
 /* Forward declarations */

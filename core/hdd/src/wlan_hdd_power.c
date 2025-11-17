@@ -1184,6 +1184,9 @@ static void __wlan_hdd_ipv4_changed(struct net_device *net_dev)
 		if (adapter->dhcp_config_setsuspend) {
 			link_info = hdd_get_link_info_by_vdev(hdd_ctx,
 						adapter->deflink->vdev_id);
+			if (!link_info)
+				goto exit;
+
 			hdd_handle_apf_mode_on_idle(hdd_ctx, link_info, 1);
 			adapter->dhcp_config_setsuspend = false;
 		}
@@ -1937,16 +1940,19 @@ static void hdd_ssr_restart_sap(struct hdd_context *hdd_ctx)
 	struct hdd_adapter *adapter, *next_adapter = NULL;
 	struct wlan_hdd_link_info *link_info;
 	bool ignore_cac_updated = false;
-	bool restart_due_to_cac_pending = false;
+	bool restart_due_to_cac_pending;
+	bool re_iterate = false;
 
 	hdd_enter();
+
+restart_post_cac_links:
+	restart_due_to_cac_pending = false;
 
 	hdd_for_each_adapter_dev_held_safe(hdd_ctx, adapter, next_adapter,
 					   NET_DEV_HOLD_SSR_RESTART_SAP) {
 		if (adapter->device_mode != QDF_SAP_MODE)
 			goto next_adapter;
-restart_post_cac_links:
-		restart_due_to_cac_pending = false;
+
 		hdd_adapter_for_each_active_link_info(adapter, link_info) {
 			if (!qdf_atomic_test_bit(
 						SOFTAP_INIT_DONE,
@@ -1961,7 +1967,8 @@ restart_post_cac_links:
 				hdd_restore_ignore_cac(hdd_ctx);
 				ignore_cac_updated = true;
 			}
-			if (hdd_ssr_restart_sap_cac_link(adapter, link_info)) {
+			if (!re_iterate &&
+			    hdd_ssr_restart_sap_cac_link(adapter, link_info)) {
 				restart_due_to_cac_pending = true;
 				continue;
 			}
@@ -1974,11 +1981,13 @@ restart_post_cac_links:
 			wlan_hdd_start_sap(link_info, true);
 			hdd_apctx_set_ap_suspend(hdd_ctx, link_info);
 		}
-		if (restart_due_to_cac_pending)
-			goto restart_post_cac_links;
 next_adapter:
 		hdd_adapter_dev_put_debug(adapter,
 					  NET_DEV_HOLD_SSR_RESTART_SAP);
+	}
+	if (restart_due_to_cac_pending) {
+		re_iterate = true;
+		goto restart_post_cac_links;
 	}
 
 	hdd_exit();
@@ -3020,59 +3029,6 @@ static int wlan_hdd_set_ps(struct wlan_hdd_link_info *link_info,
 	return status;
 }
 
-QDF_STATUS
-hdd_update_send_idle_roam_bitmap(struct wlan_hdd_link_info *link_info,
-				 struct hdd_context *hdd_ctx,
-				 bool enable, uint8_t bit)
-{
-	QDF_STATUS status = QDF_STATUS_SUCCESS;
-	bool ps_bit_set, suspend_bit_set;
-
-	if (enable)
-		qdf_set_bit(bit, link_info->link_idle_roam_bitmap);
-	else
-		qdf_clear_bit(bit, link_info->link_idle_roam_bitmap);
-
-	ps_bit_set = qdf_test_bit(IDLE_ROAM_POWER_SAVE_CMD,
-				  link_info->link_idle_roam_bitmap);
-	suspend_bit_set = qdf_test_bit(IDLE_ROAM_SETSUSPEND_CMD,
-				       link_info->link_idle_roam_bitmap);
-
-	if ((ps_bit_set && suspend_bit_set) &&
-	    !qdf_test_bit(IDLE_ROAM_ENABLED,
-	    link_info->link_idle_roam_bitmap)) {
-		hdd_debug("Both PS and Suspend set, sending enable to FW");
-		status =
-			ucfg_pmo_tgt_psoc_send_idle_roam_suspend_mode(hdd_ctx->psoc,
-								      enable);
-		if (QDF_IS_STATUS_ERROR(status))
-			hdd_err("Failed to send enable idle roam suspend mode to FW, status: %d",
-				status);
-		else
-			qdf_set_bit(IDLE_ROAM_ENABLED,
-				    link_info->link_idle_roam_bitmap);
-	} else if ((!ps_bit_set || !suspend_bit_set) &&
-		   qdf_test_bit(IDLE_ROAM_ENABLED,
-				link_info->link_idle_roam_bitmap)) {
-		hdd_debug("PS :%d and Suspend: %d, sending disable to FW",
-			  ps_bit_set, suspend_bit_set);
-		status =
-			ucfg_pmo_tgt_psoc_send_idle_roam_suspend_mode(hdd_ctx->psoc,
-								      enable);
-		if (QDF_IS_STATUS_ERROR(status))
-			hdd_err("Failed to send enable idle roam suspend mode to FW, status: %d",
-				status);
-		else
-			qdf_clear_bit(IDLE_ROAM_ENABLED,
-				      link_info->link_idle_roam_bitmap);
-	} else {
-		hdd_debug("idle_roam_bmap state: PS=%d, Suspend=%d — no FW update",
-			  ps_bit_set, suspend_bit_set);
-	}
-
-	return status;
-}
-
 #if defined(WLAN_FEATURE_11BE_MLO) && defined(CFG80211_11BE_BASIC)
 #ifdef WLAN_HDD_MULTI_VDEV_SINGLE_NDEV
 int wlan_hdd_set_mlo_ps(struct hdd_adapter *adapter,
@@ -3201,11 +3157,8 @@ static int __wlan_hdd_cfg80211_set_power_mgmt(struct wiphy *wiphy,
 
 	status = wlan_hdd_set_ps(link_info, adapter->mac_addr.bytes,
 				 allow_power_save, timeout);
-exit:
-	hdd_update_send_idle_roam_bitmap(link_info, hdd_ctx,
-					 allow_power_save,
-					 IDLE_ROAM_POWER_SAVE_CMD);
 
+exit:
 	/* Cache the powersave state for success case */
 	if (!status)
 		adapter->allow_power_save = allow_power_save;

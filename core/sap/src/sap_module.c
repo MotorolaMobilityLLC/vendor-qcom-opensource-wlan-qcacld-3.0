@@ -853,6 +853,7 @@ enum phy_ch_width wlan_sap_get_concurrent_bw(struct wlan_objmgr_pdev *pdev,
 	uint8_t sta_sap_scc_on_dfs_chnl;
 	uint8_t sta_count = 0;
 	bool is_hw_dbs_capable = false;
+	qdf_freq_t ll_sap_freq = 0;
 
 	if (WLAN_REG_IS_24GHZ_CH_FREQ(con_ch_freq))
 		return channel_width;
@@ -871,6 +872,8 @@ enum phy_ch_width wlan_sap_get_concurrent_bw(struct wlan_objmgr_pdev *pdev,
 							    &sta_vdev_id,
 							    con_ch_freq,
 							    &sta_ch_width);
+	ll_sap_freq = policy_mgr_get_ll_lt_sap_freq(psoc);
+
 	if (scc_sta_present) {
 		sta_chan_width = policy_mgr_get_ch_width(sta_ch_width);
 		sap_debug("sta_chan_width:%d, channel_width:%d",
@@ -881,6 +884,11 @@ enum phy_ch_width wlan_sap_get_concurrent_bw(struct wlan_objmgr_pdev *pdev,
 		else if (WLAN_REG_IS_5GHZ_CH_FREQ(con_ch_freq) &&
 			 wlan_reg_is_freq_indoor(pdev, con_ch_freq))
 			is_con_sta_indoor = true;
+	} else if (ll_sap_freq && WLAN_REG_IS_5GHZ_CH_FREQ(con_ch_freq) &&
+		   channel_width == CH_WIDTH_160MHZ) {
+		sap_debug("LL SAP present on freq %d, limit SAP/GO channel to 80 Mhz to avoid DFS MCC",
+			  ll_sap_freq);
+		return CH_WIDTH_80MHZ;
 	}
 
 	policy_mgr_get_sta_sap_scc_on_dfs_chnl(psoc, &sta_sap_scc_on_dfs_chnl);
@@ -2346,6 +2354,14 @@ wlansap_fill_channel_change_request(struct sap_context *sap_ctx,
 				   &sap_ctx->ch_params);
 	mlme_set_cac_required(sap_ctx->vdev,
 			      !!req->cac_duration_ms);
+
+	/* Use remaining CAC time if available for punctured radar scenarios */
+	if (req->cac_duration_ms && sap_ctx->dfs_cac_remaining_time > 0) {
+		req->cac_duration_ms = sap_ctx->dfs_cac_remaining_time;
+		sap_debug("Using remaining CAC time: %d ms", req->cac_duration_ms);
+		/* Reset after use */
+		sap_ctx->dfs_cac_remaining_time = 0;
+	}
 
 	/* Update the rates in sap_bss_cfg for subsequent channel switch */
 	if (dot11_cfg.opr_rates.numRates) {
@@ -5014,3 +5030,19 @@ QDF_STATUS wlansap_get_user_config_acs_ch_list(uint8_t vdev_id,
 
 	return QDF_STATUS_SUCCESS;
 }
+
+enum sap_csa_reason_code
+wlansap_get_sap_csa_reason(struct mac_context *mac, uint8_t vdev_id)
+{
+	struct sap_context *sap_ctx;
+
+	sap_ctx = mac->sap.sapCtxList[vdev_id].sap_context;
+	if (sap_ctx) {
+		sap_debug("vdev %d CSA reason %d %s",
+			  vdev_id, sap_ctx->csa_reason,
+			  sap_get_csa_reason_str(sap_ctx->csa_reason));
+		return sap_ctx->csa_reason;
+	}
+	return CSA_REASON_UNKNOWN;
+}
+

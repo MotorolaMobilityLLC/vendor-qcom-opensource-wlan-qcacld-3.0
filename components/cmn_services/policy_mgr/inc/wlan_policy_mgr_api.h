@@ -428,6 +428,7 @@ policy_mgr_get_dfs_master_dynamic_enabled(struct wlan_objmgr_psoc *psoc,
  * or not on AP interface when STA+SAP(GO) concurrency
  * @psoc: pointer to psoc
  * @always_update_target: force update the setting to target
+ * @mode: opmode
  * @des_chan: New SAP(GO) channel to be started
  *
  * This API is used to check AP dfs master functionality enabled or not when
@@ -449,6 +450,7 @@ policy_mgr_get_dfs_master_dynamic_enabled(struct wlan_objmgr_psoc *psoc,
 bool
 policy_mgr_update_dfs_master_dynamic_enabled(struct wlan_objmgr_psoc *psoc,
 					     bool always_update_target,
+					     enum QDF_OPMODE mode,
 					     struct wlan_channel *des_chan);
 
 /**
@@ -2432,8 +2434,9 @@ struct policy_mgr_hdd_cbacks {
 			struct wlan_objmgr_psoc *psoc,
 			uint8_t vdev_id, uint32_t chan_freq,
 			struct ch_params *ch_params);
-	uint32_t (*wlan_get_sap_acs_band)(struct wlan_objmgr_psoc *psoc,
-					  uint8_t vdev_id, uint32_t *acs_band);
+	QDF_STATUS (*wlan_get_sap_acs_band)(struct wlan_objmgr_psoc *psoc,
+					    uint8_t vdev_id,
+					    uint32_t *acs_band);
 	QDF_STATUS (*wlan_check_cc_intf_cb)(struct wlan_objmgr_psoc *psoc,
 					    uint8_t vdev_id,
 					    uint32_t *ch_freq);
@@ -3500,6 +3503,15 @@ QDF_STATUS policy_mgr_register_dp_cb(struct wlan_objmgr_psoc *psoc,
 		struct policy_mgr_dp_cbacks *dp_cbacks);
 
 /**
+ * policy_mgr_is_hw_smm_capable() - Check if HW is SMM capable
+ * @psoc: PSOC object information
+ * Checks if the HW is SMM capable
+ *
+ * Return: true if the HW is SMM capable
+ */
+bool policy_mgr_is_hw_smm_capable(struct wlan_objmgr_psoc *psoc);
+
+/**
  * policy_mgr_find_if_fw_supports_dbs() - to find if FW/HW supports DBS
  * @psoc: PSOC object information
  *
@@ -4220,6 +4232,41 @@ QDF_STATUS policy_mgr_is_chan_ok_for_dnbs(struct wlan_objmgr_psoc *psoc,
 					  uint32_t ch_freq, bool *ok);
 
 /**
+ * policy_mgr_fetch_min_nss_across_hw_modes() - Fetch minimum NSS across
+ * HW modes
+ * @psoc: PSOC object information
+ * @tx_nss: Pointer to store minimum TX NSS
+ * @rx_nss: Pointer to store minimum RX NSS
+ *
+ * This function fetches the minimum number of spatial streams (NSS) supported
+ * across all hardware modes for both transmit and receive chains.
+ *
+ * Return: QDF_STATUS_SUCCESS if successful, QDF_STATUS_E_NULL_VALUE otherwise
+ */
+QDF_STATUS
+policy_mgr_fetch_min_nss_across_hw_modes(struct wlan_objmgr_psoc *psoc,
+					 uint8_t *tx_nss, uint8_t *rx_nss);
+
+/**
+ * policy_mgr_curr_hwmode_fetch_chains_for_freq() - API to fetch max
+ * supported chains of current hw mode.
+ * @psoc: Pointer to psoc object manager
+ * @freq: Frequency to find the chains for
+ * @tx_chains: Pointer to save the retrieved Tx chains
+ * @rx_chains: Pointer to save the retrieved Rx chains
+ *
+ * Fetch the current hw mode mac phy capabilities and based on the @freq
+ * return the chains supported by that mac on current hw mode.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+policy_mgr_curr_hwmode_fetch_chains_for_freq(struct wlan_objmgr_psoc *psoc,
+					     qdf_freq_t freq,
+					     uint8_t *tx_chains,
+					     uint8_t *rx_chains);
+
+/**
  * policy_mgr_get_hw_dbs_nss() - Computes DBS NSS
  * @psoc: PSOC object information
  * @nss_dbs: NSS info of both MAC0 and MAC1
@@ -4636,22 +4683,6 @@ bool policy_mgr_is_sap_override_dfs_required(struct wlan_objmgr_pdev *pdev,
 bool policy_mgr_is_sta_sap_scc_allowed_on_dfs_chan(
 		struct wlan_objmgr_psoc *psoc);
 
-/**
- * policy_mgr_is_multi_sap_allowed_on_same_band() - check if multi sap allowed
- * on same band
- * @pdev: id of objmgr pdev
- * @mode: operating mode of interface to be checked
- * @ch_freq: channel freq
- * @vdev_id: vdev id
- * This function is used to check if multi sap can be started on the same band
- *
- * Return: true if multi sap is allowed on same band, otherwise false
- */
-bool policy_mgr_is_multi_sap_allowed_on_same_band(
-					struct wlan_objmgr_pdev *pdev,
-					enum policy_mgr_con_mode mode,
-					qdf_freq_t ch_freq,
-					uint8_t vdev_id);
 /**
  * policy_mgr_is_owe_connection_present() - TO check if owe conn present
  * @pdev: pdev handle
@@ -6499,4 +6530,140 @@ uint8_t policy_mgr_fetch_scc_vdev_id(struct wlan_objmgr_psoc *psoc,
 bool
 policy_mgr_is_conc_sap_ready_for_mcc_to_scc_trans(
 	struct wlan_objmgr_psoc *psoc);
+
+/**
+ * policy_mgr_set_sta_sap_scc_on_indoor_channel() - Set value for
+ * sta_sap_scc_on_indoor_channel.
+ *
+ * @psoc: pointer to psoc
+ * @value: value to be filled.
+ */
+QDF_STATUS
+policy_mgr_set_sta_sap_scc_on_indoor_channel(struct wlan_objmgr_psoc *psoc,
+					     bool value);
+/**
+ * policy_mgr_get_cfg_sta_indoor_ch_peer_scc() - To query current
+ * cfg_sta_indoor_ch_peer_scc value.
+ * @psoc: pointer to psoc
+ * @cfg_sta_indoor_ch_peer_scc: value to be filled
+ *
+ * Query the value of cfg_sta_indoor_ch_peer_scc
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+policy_mgr_get_cfg_sta_indoor_ch_peer_scc(struct wlan_objmgr_psoc *psoc,
+					  bool *cfg_sta_indoor_ch_peer_scc);
+
+/**
+ * policy_mgr_set_cfg_sta_indoor_ch_peer_scc() - To enable/disable value of
+ * sta indoor channel peer scc.
+ *
+ * @psoc: pointer to psoc
+ * @cfg_sta_indoor_ch_peer_scc: value to be set
+ *
+ * Sets the value of enable_sta_indoor_ch_scc.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+policy_mgr_set_cfg_sta_indoor_ch_peer_scc(struct wlan_objmgr_psoc *psoc,
+					  bool cfg_sta_indoor_ch_peer_scc);
+
+/**
+ * policy_mgr_enforce_high_priority_entry - Sanitizes a PCL to ensure only
+ * one high-priority entry for a specific frequency exists
+ * @pcl: Pointer to the original weighed PCL.
+ * @count: Pointer to the number of elements in the PCL.
+ * @freq: The frequency to sanitize.
+ * @weight: The only weight that should remain for the given freq.
+ *
+ * This function iterates through the PCL once. It ensures that for the given
+ * frequency, only the first occurrence with the weight passed is
+ * kept. All other entries for that same frequency (with different weight) or
+ * subsequent duplicate are discarded.
+ *
+ * Return: None.
+ */
+void policy_mgr_enforce_high_priority_entry(struct weighed_pcl *pcl,
+					    uint32_t *count,
+					    uint32_t freq,
+					    uint32_t weight);
+#ifdef WLAN_FEATURE_11BE_MLO
+/*
+ * policy_mgr_get_sta_connected_frequencies - This API returns list of all
+ * STA frequencies non-ML and ML(active/disabled/standby links).
+ *
+ * @psoc: pointer to psoc.
+ * @comb_freq_list: pointer to freq list.
+ * @num_comb_freq_list: number of entries in freq list.
+ *
+ * Return: None.
+ */
+void policy_mgr_get_sta_connected_frequencies(struct wlan_objmgr_psoc *psoc,
+					      uint32_t *comb_freq_list,
+					      uint32_t *num_comb_freq_list);
+#else
+static inline
+void policy_mgr_get_sta_connected_frequencies(struct wlan_objmgr_psoc *psoc,
+					      uint32_t *comb_freq_list,
+					      uint32_t *num_comb_freq_list)
+{
+}
+#endif
+
+/**
+ * policy_mgr_modify_pcl_sta_p2p_indoor_dfs_scc() - Modify PCL for STA and P2P
+ * indoor/dfs channel SCC.
+ *
+ * This API is used to modify the PCL to include the STA-connected indoor/dfs
+ * channel frequency with highest weight, and filter out all other indoor/dfs
+ * channel frequencies.
+ *
+ * @psoc: psoc pointer
+ * @pcl: Original PCL
+ * @num_pcl: Number of entries in @pcl
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+policy_mgr_modify_pcl_sta_p2p_indoor_dfs_scc(struct wlan_objmgr_psoc *psoc,
+					     struct weighed_pcl *pcl,
+					     uint32_t *num_pcl);
+
+/**
+ * policy_mgr_set_move_sap_go_1st_on_dfs_sta_csa() - Set value for
+ * move_sap_go_1st_on_dfs_sta_csa.
+ *
+ * @psoc: pointer to psoc
+ * @value: value to be set.
+ */
+QDF_STATUS
+policy_mgr_set_move_sap_go_1st_on_dfs_sta_csa(struct wlan_objmgr_psoc *psoc,
+					      bool value);
+
+/**
+ * policy_mgr_get_cfg_sta_dfs_ch_peer_scc() - To query the current
+ * cfg_sta_dfs_ch_peer_scc value.
+ *
+ * @psoc: psoc pointer
+ * @cfg_sta_dfs_ch_peer_scc: value to be filled
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+policy_mgr_get_cfg_sta_dfs_ch_peer_scc(struct wlan_objmgr_psoc *psoc,
+				       bool *cfg_sta_dfs_ch_peer_scc);
+
+/**
+ * policy_mgr_set_cfg_sta_dfs_ch_peer_scc() - Set STA and P2P SCC on DFS channel
+ * value
+ * @psoc: psoc pointer
+ * @cfg_sta_dfs_ch_peer_scc: value to be set
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+policy_mgr_set_cfg_sta_dfs_ch_peer_scc(struct wlan_objmgr_psoc *psoc,
+				       bool cfg_sta_dfs_ch_peer_scc);
 #endif /* __WLAN_POLICY_MGR_API_H */

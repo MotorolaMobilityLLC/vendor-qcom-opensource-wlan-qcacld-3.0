@@ -705,7 +705,6 @@ MAC_LIM_OBJS := $(MAC_SRC_DIR)/pe/lim/lim_aid_mgmt.o \
 		$(MAC_SRC_DIR)/pe/lim/lim_process_probe_rsp_frame.o \
 		$(MAC_SRC_DIR)/pe/lim/lim_process_sme_req_messages.o \
 		$(MAC_SRC_DIR)/pe/lim/lim_prop_exts_utils.o \
-		$(MAC_SRC_DIR)/pe/lim/lim_scan_result_utils.o \
 		$(MAC_SRC_DIR)/pe/lim/lim_security_utils.o \
 		$(MAC_SRC_DIR)/pe/lim/lim_send_management_frames.o \
 		$(MAC_SRC_DIR)/pe/lim/lim_send_messages.o \
@@ -1497,7 +1496,8 @@ IPA_OBJS :=	$(IPA_DIR)/dispatcher/src/wlan_ipa_ucfg_api.o \
 		$(IPA_DIR)/core/src/wlan_ipa_main.o \
 		$(IPA_DIR)/core/src/wlan_ipa_core.o \
 		$(IPA_DIR)/core/src/wlan_ipa_stats.o \
-		$(IPA_DIR)/core/src/wlan_ipa_rm.o
+		$(IPA_DIR)/core/src/wlan_ipa_rm.o \
+		$(IPA_DIR)/core/src/wlan_ipa_logging.o
 endif
 
 $(call add-wlan-objs,ipa,$(IPA_OBJS))
@@ -2272,6 +2272,11 @@ endif
 ifeq ($(CONFIG_FEATURE_ML_LOCAL_PKT_CAPTURE), y)
 ccflags-y += -DFEATURE_ML_LOCAL_PKT_CAPTURE
 endif
+
+ifeq ($(CONFIG_BORON_MONITOR), y)
+ccflags-y += -DBORON_MONITOR
+endif
+
 endif #CONFIG_WIFI_MONITOR_SUPPORT
 endif #CONFIG_BERYLLIUM
 
@@ -3714,6 +3719,7 @@ ccflags-$(CONFIG_WLAN_DISABLE_EXPORT_SYMBOL) += -DWLAN_DISABLE_EXPORT_SYMBOL
 ccflags-$(CONFIG_WIFI_POS_CONVERGED) += -DWIFI_POS_CONVERGED
 ccflags-$(CONFIG_WLAN_TWT_CONVERGED) += -DWLAN_TWT_CONV_SUPPORTED
 ccflags-$(CONFIG_WIFI_POS_LEGACY) += -DFEATURE_OEM_DATA_SUPPORT
+ccflags-$(CONFIG_WLAN_POS_GET_BY_NAME_NOT_SUPPORT) += -DWLAN_POS_GET_BY_NAME_NOT_SUPPORT
 ccflags-$(CONFIG_FEATURE_HTC_CREDIT_HISTORY) += -DFEATURE_HTC_CREDIT_HISTORY
 ccflags-$(CONFIG_WLAN_FEATURE_P2P_DEBUG) += -DWLAN_FEATURE_P2P_DEBUG
 ccflags-$(CONFIG_WLAN_WEXT_SUPPORT_ENABLE) += -DWLAN_WEXT_SUPPORT_ENABLE
@@ -3755,6 +3761,10 @@ ccflags-y += -DCONFIG_PLD_PCIE_CNSS
 endif
 endif
 
+ifeq ($(CONFIG_IPA_SIM), y)
+ccflags-y += -DIPA_SIM
+endif
+
 ccflags-$(CONFIG_PLD_PCIE_INIT_FLAG) += -DCONFIG_PLD_PCIE_INIT
 ccflags-$(CONFIG_WLAN_FEATURE_DP_RX_THREADS) += -DFEATURE_WLAN_DP_RX_THREADS
 ccflags-$(CONFIG_WLAN_DP_LOCAL_PKT_CAPTURE) += -DWLAN_FEATURE_LOCAL_PKT_CAPTURE
@@ -3767,6 +3777,7 @@ ccflags-$(CONFIG_SHADOW_WRITE_DELAY) += -DSHADOW_WRITE_DELAY
 ccflags-$(CONFIG_WLAN_DP_LOAD_BALANCE_SUPPORT) += -DWLAN_DP_LOAD_BALANCE_SUPPORT
 ccflags-$(CONFIG_WLAN_DP_FLOW_BALANCE_SUPPORT) += -DWLAN_DP_FLOW_BALANCE_SUPPORT
 ccflags-$(CONFIG_WLAN_DP_DYNAMIC_RESOURCE_MGMT) += -DWLAN_DP_DYNAMIC_RESOURCE_MGMT
+ccflags-$(CONFIG_WLAN_DP_AFFINITY_OVERRIDE_FEATURE) += -DWLAN_DP_AFFINITY_OVERRIDE_FEATURE
 
 ccflags-$(CONFIG_PLD_USB_CNSS) += -DCONFIG_PLD_USB_CNSS
 ccflags-$(CONFIG_PLD_SDIO_CNSS2) += -DCONFIG_PLD_SDIO_CNSS2
@@ -4247,6 +4258,8 @@ endif
 ifeq ($(CONFIG_IPA_OPT_WIFI_DP), y)
 ifeq ($(CONFIG_IPA_OFFLOAD), y)
 ccflags-$(CONFIG_IPA_OPT_WIFI_DP) += -DIPA_OPT_WIFI_DP
+ccflags-$(CONFIG_IPA_OPT_WIFI_DP_CTRL) += -DIPA_OPT_WIFI_DP_CTRL
+ccflags-$(CONFIG_IPA_OPT_WIFI_DP_LOGGING) += -DIPA_OPT_WIFI_DP_LOGGING
 endif
 endif
 
@@ -5249,6 +5262,9 @@ ccflags-$(CONFIG_FEATURE_SMEM_MAILBOX) += -DCONFIG_FEATURE_SMEM_MAILBOX
 
 # CPU Boosting for roaming
 ccflags-$(CONFIG_WLAN_BOOST_CPU_FREQ_IN_ROAM) += -DWLAN_BOOST_CPU_FREQ_IN_ROAM
+
+# SAP Perf tuning param
+ccflags-$(CONFIG_SAP_PERF_TUNING) += -DSAP_PERF_TUNING
 
 # Currently, for versions of gcc which support it, the kernel Makefile
 # is disabling the maybe-uninitialized warning.  Re-enable it for the

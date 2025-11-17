@@ -579,6 +579,8 @@ struct sap_man_chan_info {
  * @psd_20mhz: PSD power(dBm/MHz) of SAP operating in 20 MHz
  * @ch_switch_info: channel switch info
  * @is_owe_conn: is owe connection
+ * @supports_nss_change: Set to true if current SAP/P2P-GO session can upgrade
+ * or downgrade NSS on HW mode change, else false
  * @acs_bandmask: Bitmap of the bands on which ACS is performed
  * @best_chan_info: best 2ghz channel
  * @man_chan_info: sap mandatory channel info
@@ -593,6 +595,7 @@ struct mlme_ap_config {
 	uint8_t psd_20mhz;
 	struct sap_ch_switch_info ch_switch_info;
 	bool is_owe_conn;
+	bool supports_nss_change;
 	uint32_t acs_bandmask;
 	struct sap_chan_info best_chan_info;
 	struct sap_man_chan_info man_chan_info;
@@ -896,6 +899,7 @@ struct enhance_roam_info {
  * @cm_roam: Roaming configuration
  * @auth_log: Cached log records for SAE authentication frame
  * related information.
+ * @instance: instance id for each wlan_log_record
  * @roam_info: enhanced roam information include trigger, scan and
  *  frame information.
  * @roam_cache_num: number of roam information cached in driver
@@ -969,8 +973,9 @@ struct mlme_legacy_priv {
 	struct wlan_log_record
 	    auth_log[MAX_ROAM_CANDIDATE_AP][WLAN_ROAM_MAX_CACHED_AUTH_FRAMES];
 #elif defined(WLAN_FEATURE_ROAM_OFFLOAD) && defined(CONNECTIVITY_DIAG_EVENT)
-	struct wlan_diag_packet_info
+	struct wlan_diag_packet
 	    auth_log[MAX_ROAM_CANDIDATE_AP][WLAN_ROAM_MAX_CACHED_AUTH_FRAMES];
+	uint8_t instance;
 #endif
 #ifdef WLAN_FEATURE_ROAM_OFFLOAD
 #ifdef WLAN_FEATURE_ROAM_INFO_STATS
@@ -1113,6 +1118,15 @@ mlme_peer_object_destroyed_notification(struct wlan_objmgr_peer *peer,
 uint8_t *mlme_get_dynamic_oce_flags(struct wlan_objmgr_vdev *vdev);
 
 /**
+ * mlme_get_ini_vdev_config() - get the vdev ini config params
+ * @vdev: vdev pointer
+ *
+ * Return: pointer to the ini vdev config structure
+ */
+struct wlan_mlme_nss_chains *mlme_get_ini_vdev_config(
+					struct wlan_objmgr_vdev *vdev);
+
+/**
  * mlme_get_dynamic_vdev_config() - get the vdev dynamic config params
  * @vdev: vdev pointer
  *
@@ -1120,6 +1134,200 @@ uint8_t *mlme_get_dynamic_oce_flags(struct wlan_objmgr_vdev *vdev);
  */
 struct wlan_mlme_nss_chains *mlme_get_dynamic_vdev_config(
 					struct wlan_objmgr_vdev *vdev);
+
+/**
+ * mlme_get_vdev_nss_by_freq_from_cfg() - Get the NSS values for a given
+ * frequency band
+ * @vdev: Pointer to vdev object
+ * @cfg: Pointer to the NSS chains config
+ * @freq: Frequency for which NSS values are required
+ * @tx_nss: Pointer to store the TX NSS value
+ * @rx_nss: Pointer to store the RX NSS value
+ *
+ * This function determines the band (2.4GHz or 5GHz) based on the given
+ * frequency and returns the corresponding TX and RX NSS values from the config.
+ *
+ * Return: QDF_STATUS_SUCCESS on success, QDF_STATUS_E_NULL_VALUE if cfg is NULL
+ */
+QDF_STATUS mlme_get_vdev_nss_by_freq_from_cfg(struct wlan_objmgr_vdev *vdev,
+					      struct wlan_mlme_nss_chains *cfg,
+					      qdf_freq_t freq, uint8_t *tx_nss,
+					      uint8_t *rx_nss);
+
+/**
+ * mlme_get_vdev_all_bands_nss_from_cfg() - Get the NSS values for all bands
+ * @vdev: Pointer to vdev object
+ * @cfg: Pointer to the NSS chains config
+ * @tx_nss_2g: Pointer to store the 2.4GHz TX NSS value
+ * @rx_nss_2g: Pointer to store the 2.4GHz RX NSS value
+ * @tx_nss_5g: Pointer to store the 5GHz TX NSS value
+ * @rx_nss_5g: Pointer to store the 5GHz RX NSS value
+ *
+ * This function retrieves the TX and RX NSS values for both 2.4GHz and 5GHz
+ * bands from the provided NSS chains configuration.
+ *
+ * Return: QDF_STATUS_SUCCESS on success, QDF_STATUS_E_NULL_VALUE if cfg is NULL
+ */
+QDF_STATUS
+mlme_get_vdev_all_bands_nss_from_cfg(struct wlan_objmgr_vdev *vdev,
+				     struct wlan_mlme_nss_chains *cfg,
+				     uint8_t *tx_nss_2g, uint8_t *rx_nss_2g,
+				     uint8_t *tx_nss_5g, uint8_t *rx_nss_5g);
+
+/**
+ * mlme_is_vdev_nss_differs_across_bands_from_cfg() - Check if NSS values
+ * differ across bands
+ * @vdev: Pointer to vdev object
+ * @cfg: Pointer to the NSS chains config
+ *
+ * This function checks if the TX and RX NSS values are different
+ * between 2.4GHz and 5GHz bands for the given vdev configuration.
+ *
+ * Return: true if NSS values differ across bands, false otherwise or on error
+ */
+bool
+mlme_is_vdev_nss_differs_across_bands_from_cfg(struct wlan_objmgr_vdev *vdev,
+					       struct wlan_mlme_nss_chains *cfg);
+
+/**
+ * mlme_get_vdev_nss_by_freq_from_ini() - Get NSS values from INI config
+ * for a frequency band
+ * @vdev: Pointer to vdev object
+ * @freq: Frequency for which NSS values are required
+ * @tx_nss: Pointer to store the TX NSS value
+ * @rx_nss: Pointer to store the RX NSS value
+ *
+ * This function retrieves the TX and RX NSS values from the INI configuration
+ * for the specified frequency.
+ *
+ * Return: QDF_STATUS_SUCCESS on success, QDF_STATUS_E_NULL_VALUE if cfg is NULL
+ */
+static inline
+QDF_STATUS mlme_get_vdev_nss_by_freq_from_ini(struct wlan_objmgr_vdev *vdev,
+					      qdf_freq_t freq, uint8_t *tx_nss,
+					      uint8_t *rx_nss)
+{
+	struct wlan_mlme_nss_chains *cfg = mlme_get_ini_vdev_config(vdev);
+
+	return mlme_get_vdev_nss_by_freq_from_cfg(vdev, cfg, freq,
+						  tx_nss, rx_nss);
+}
+
+/**
+ * mlme_get_vdev_all_bands_nss_from_ini() - Get NSS values for all bands
+ * from INI config
+ * @vdev: Pointer to vdev object
+ * @tx_nss_2g: Pointer to store the 2.4GHz TX NSS value
+ * @rx_nss_2g: Pointer to store the 2.4GHz RX NSS value
+ * @tx_nss_5g: Pointer to store the 5GHz TX NSS value
+ * @rx_nss_5g: Pointer to store the 5GHz RX NSS value
+ *
+ * This function retrieves the TX and RX NSS values for both 2.4GHz and 5GHz
+ * bands from the INI configuration.
+ *
+ * Return: QDF_STATUS_SUCCESS on success, QDF_STATUS_E_NULL_VALUE if cfg is NULL
+ */
+static inline
+QDF_STATUS mlme_get_vdev_all_bands_nss_from_ini(struct wlan_objmgr_vdev *vdev,
+						uint8_t *tx_nss_2g,
+						uint8_t *rx_nss_2g,
+						uint8_t *tx_nss_5g,
+						uint8_t *rx_nss_5g)
+{
+	struct wlan_mlme_nss_chains *cfg = mlme_get_ini_vdev_config(vdev);
+
+	return mlme_get_vdev_all_bands_nss_from_cfg(vdev, cfg,
+						    tx_nss_2g, rx_nss_2g,
+						    tx_nss_5g, rx_nss_5g);
+}
+
+/**
+ * mlme_is_vdev_nss_differs_across_bands_from_ini() - Check if NSS values differ
+ * across bands in INI config
+ * @vdev: Pointer to vdev object
+ *
+ * This function checks if the TX and RX NSS values are different between
+ * 2.4GHz and 5GHz bands in the INI configuration.
+ *
+ * Return: true if NSS values differ across bands, false otherwise or on error
+ */
+static inline bool
+mlme_is_vdev_nss_differs_across_bands_from_ini(struct wlan_objmgr_vdev *vdev)
+{
+	struct wlan_mlme_nss_chains *cfg = mlme_get_ini_vdev_config(vdev);
+
+	return mlme_is_vdev_nss_differs_across_bands_from_cfg(vdev, cfg);
+}
+
+/**
+ * mlme_get_vdev_nss_by_freq_from_dyn() - Get NSS values from dynamic config
+ * for a frequency band
+ * @vdev: Pointer to vdev object
+ * @freq: Frequency for which NSS values are required
+ * @tx_nss: Pointer to store the TX NSS value
+ * @rx_nss: Pointer to store the RX NSS value
+ *
+ * This function retrieves the TX and RX NSS values from the dynamic
+ * configuration for the specified frequency.
+ *
+ * Return: QDF_STATUS_SUCCESS on success, QDF_STATUS_E_NULL_VALUE if cfg is NULL
+ */
+static inline
+QDF_STATUS mlme_get_vdev_nss_by_freq_from_dyn(struct wlan_objmgr_vdev *vdev,
+					      qdf_freq_t freq, uint8_t *tx_nss,
+					      uint8_t *rx_nss)
+{
+	struct wlan_mlme_nss_chains *cfg = mlme_get_dynamic_vdev_config(vdev);
+
+	return mlme_get_vdev_nss_by_freq_from_cfg(vdev, cfg, freq,
+						  tx_nss, rx_nss);
+}
+
+/**
+ * mlme_get_vdev_all_bands_nss_from_dyn() - Get NSS values for all bands
+ * from dynamic config
+ * @vdev: Pointer to vdev object
+ * @tx_nss_2g: Pointer to store the 2.4GHz TX NSS value
+ * @rx_nss_2g: Pointer to store the 2.4GHz RX NSS value
+ * @tx_nss_5g: Pointer to store the 5GHz TX NSS value
+ * @rx_nss_5g: Pointer to store the 5GHz RX NSS value
+ *
+ * This function retrieves the TX and RX NSS values for both 2.4GHz and 5GHz
+ * bands from the dynamic configuration.
+ *
+ * Return: QDF_STATUS_SUCCESS on success, QDF_STATUS_E_NULL_VALUE if cfg is NULL
+ */
+static inline
+QDF_STATUS mlme_get_vdev_all_bands_nss_from_dyn(struct wlan_objmgr_vdev *vdev,
+						uint8_t *tx_nss_2g,
+						uint8_t *rx_nss_2g,
+						uint8_t *tx_nss_5g,
+						uint8_t *rx_nss_5g)
+{
+	struct wlan_mlme_nss_chains *cfg = mlme_get_dynamic_vdev_config(vdev);
+
+	return mlme_get_vdev_all_bands_nss_from_cfg(vdev, cfg,
+						    tx_nss_2g, rx_nss_2g,
+						    tx_nss_5g, rx_nss_5g);
+}
+
+/**
+ * mlme_is_vdev_nss_differs_across_bands_from_dyn() - Check if NSS values differ
+ * across bands in dynamic config
+ * @vdev: Pointer to vdev object
+ *
+ * This function checks if the TX and RX NSS values are different between
+ * 2.4GHz and 5GHz bands in the dynamic configuration.
+ *
+ * Return: true if NSS values differ across bands, false otherwise or on error
+ */
+static inline bool
+mlme_is_vdev_nss_differs_across_bands_from_dyn(struct wlan_objmgr_vdev *vdev)
+{
+	struct wlan_mlme_nss_chains *cfg = mlme_get_dynamic_vdev_config(vdev);
+
+	return mlme_is_vdev_nss_differs_across_bands_from_cfg(vdev, cfg);
+}
 
 /**
  * mlme_get_vdev_he_ops()  - Get vdev HE operations IE info
@@ -1140,15 +1348,6 @@ uint32_t mlme_get_vdev_he_ops(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id);
  */
 QDF_STATUS mlme_connected_chan_stats_request(struct wlan_objmgr_psoc *psoc,
 					     uint8_t vdev_id);
-
-/**
- * mlme_get_ini_vdev_config() - get the vdev ini config params
- * @vdev: vdev pointer
- *
- * Return: pointer to the ini vdev config structure
- */
-struct wlan_mlme_nss_chains *mlme_get_ini_vdev_config(
-					struct wlan_objmgr_vdev *vdev);
 
 /**
  * mlme_cfg_on_psoc_enable() - Populate MLME structure from CFG and INI
@@ -2063,6 +2262,98 @@ wlan_mlme_get_sta_rx_nss(struct wlan_objmgr_psoc *psoc,
 			 uint8_t *rx_nss);
 
 /**
+ * mlme_init_fw_chain_cfg() - Initialize the psoc mlme's FW chains info
+ * @psoc: Pointer to PSOC object manager.
+ * @chain_cfg: Extracted FW chains info to save
+ *
+ * Save the FW chains info contained in @chain_cfg to psoc mlme priv object.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS mlme_init_fw_chain_cfg(struct wlan_objmgr_psoc *psoc,
+				  struct wlan_mlme_chain_cfg *chain_cfg);
+
+/**
+ * mlme_update_max_fw_chains_cfg() - API updates the max supported FW chains
+ * in psoc mlme priv
+ * @psoc: Pointer to PSOC object manager
+ * @tx_chains: max supported Tx chains
+ * @rx_chains: max supported Rx chains
+ *
+ * Update the Tx/Rx chains from FW to the values pointed by @tx_chains and
+ * @rx_chains.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS mlme_update_max_fw_chains_cfg(struct wlan_objmgr_psoc *psoc,
+					 uint8_t tx_chains, uint8_t rx_chains);
+
+/**
+ * mlme_set_ht_mcsset_for_nss() - API to fill the MCS set for HT capability IE
+ * @psoc: PSOC object manager pointer
+ * @ht_caps: Pointer to whole HT caps
+ * @mcs_set: Pointer to MCS set of the HT caps
+ * @tx_nss: Value of Tx NSS to fill
+ * @rx_nss: Value of Rx NSS to fill
+ *
+ * Fill the Tx/Rx NSS in the buffer pointed by @ht_caps / @mcs_set within
+ * the HT caps limit (4SS)
+ *
+ * Return: void
+ */
+void mlme_set_ht_mcsset_for_nss(struct wlan_objmgr_psoc *psoc,
+				tDot11fIEHTCaps *ht_caps, uint8_t *mcs_set,
+				uint8_t tx_nss, uint8_t rx_nss);
+
+#ifdef WLAN_FEATURE_11BE
+/**
+ * mlme_set_eht_mcsset_for_nss - Set EHT MCS set based on NSS
+ * @eht_cap: Pointer to EHT capabilities structure
+ * @tx_nss: Transmit NSS value to be set
+ * @rx_nss: Receive NSS value to be set
+ *
+ * This function updates the EHT capabilities structure with the provided
+ * transmit and receive NSS values. It sets the maximum NSS values for
+ * different bandwidths and MCS ranges if they are present and different
+ * from the provided NSS values.
+ *
+ * Return: None
+ */
+void mlme_set_eht_mcsset_for_nss(tDot11fIEeht_cap *eht_cap,
+				 uint8_t tx_nss, uint8_t rx_nss);
+#else
+static inline void mlme_set_eht_mcsset_for_nss(tDot11fIEeht_cap *eht_cap,
+					       uint8_t tx_nss, uint8_t rx_nss)
+{
+}
+#endif
+
+#ifdef WLAN_FEATURE_11AX
+/**
+ * mlme_set_he_mcsset_for_nss() - Set HE MCS set for NSS
+ * @mlme_cfg: Pointer to PSOC MLME private comp
+ * @dst_he_cap: Pointer to destination HE capability structure
+ * @tx_nss: Transmit NSS value
+ * @rx_nss: Receive NSS value
+ *
+ * This function sets the HE MCS map for the given NSS values. It updates
+ * the destination HE capability structure with modified MCS maps that
+ * disable MCS rates for spatial streams beyond the specified NSS values.
+ *
+ * Return: None
+ */
+void mlme_set_he_mcsset_for_nss(struct wlan_mlme_cfg *mlme_cfg,
+				tDot11fIEhe_cap *dst_he_cap,
+				uint8_t tx_nss, uint8_t rx_nss);
+#else
+static inline void mlme_set_he_mcsset_for_nss(struct wlan_mlme_cfg *mlme_cfg,
+					      tDot11fIEhe_cap *dst_he_cap,
+					      uint8_t tx_nss, uint8_t rx_nss)
+{
+}
+#endif
+
+/**
  * wlan_mlme_get_cur_ch_width_update_from_ap() - API to get current channel
  * width from AP
  *
@@ -2246,13 +2537,11 @@ void wlan_mlme_set_vdev_mac_id(struct wlan_objmgr_pdev *pdev,
 
 /**
  * wlan_mlme_get_vdev_mac_id() - get mac id for the vdev
- * @pdev: pdev obj
- * @vdev_id: vdev id
+ * @vdev: vdev obj
  *
  *  Return: mac_id on which vdev is present
  */
-uint32_t wlan_mlme_get_vdev_mac_id(struct wlan_objmgr_pdev *pdev,
-				   uint8_t vdev_id);
+uint32_t wlan_mlme_get_vdev_mac_id(struct wlan_objmgr_vdev *vdev);
 
 /**
  * wlan_mlme_get_sap_psd_for_20mhz() - Get the PSD power for 20 MHz
@@ -2329,7 +2618,7 @@ mlme_set_p2p_device_seq_num(struct wlan_objmgr_vdev *vdev, uint16_t seq_num);
  */
 uint16_t mlme_get_p2p_device_seq_num(struct wlan_objmgr_vdev *vdev);
 
-#ifdef FEATURE_WLAN_SUPPORT_P2P_R2
+#if defined(FEATURE_WLAN_SUPPORT_P2P_R2) || defined(FEATURE_WLAN_SUPPORT_PCC)
 /**
  * wlan_get_wfd_mode_from_vdev_id() - Get WFD mode from VDEV ID
  * @psoc: pointer to PSOC object
@@ -2345,7 +2634,7 @@ wlan_get_wfd_mode_from_vdev_id(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id)
 {
 	return 0xFF;
 }
-#endif /* FEATURE_WLAN_SUPPORT_P2P_R2 */
+#endif /* FEATURE_WLAN_SUPPORT_P2P_R2 || FEATURE_WLAN_SUPPORT_PCC*/
 
 /**
  * wlan_is_scc_tpc_power_supp_enabled() - Is FW SCC TPC support enabled
@@ -2402,4 +2691,18 @@ uint32_t wlan_sap_get_acs_band_mask(struct wlan_objmgr_vdev *vdev);
  */
 QDF_STATUS wlan_sap_set_acs_band_mask(struct wlan_objmgr_vdev *vdev,
 				      uint32_t bitmap);
+
+#if (defined(CONNECTIVITY_DIAG_EVENT) && \
+	defined(WLAN_FEATURE_ROAM_OFFLOAD))
+/**
+ * mlme_reset_log_instance_id() - Clear log instance id
+ * @vdev: vdev pointer
+ *
+ * Return: None
+ */
+void mlme_reset_log_instance_id(struct wlan_objmgr_vdev *vdev);
+#else
+static inline void mlme_reset_log_instance_id(struct wlan_objmgr_vdev *vdev)
+{}
+#endif
 #endif

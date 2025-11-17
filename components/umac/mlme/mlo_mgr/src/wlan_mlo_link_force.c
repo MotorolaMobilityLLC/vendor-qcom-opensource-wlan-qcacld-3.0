@@ -50,18 +50,6 @@
  */
 #define MAX_LEGACY_CONCURRENCT_MODES   2
 
-static
-void ml_nlink_get_link_info(struct wlan_objmgr_psoc *psoc,
-			    struct wlan_objmgr_vdev *vdev,
-			    uint8_t flag,
-			    uint8_t ml_num_link_sz,
-			    struct ml_link_info *ml_link_info,
-			    qdf_freq_t *ml_freq_lst,
-			    uint8_t *ml_vdev_lst,
-			    uint8_t *ml_linkid_lst,
-			    uint8_t *ml_num_link,
-			    uint32_t *ml_link_bitmap);
-
 static uint32_t
 ml_nlink_set_emlsr_mode_disable_req(struct wlan_objmgr_psoc *psoc,
 				    struct wlan_objmgr_vdev *vdev,
@@ -438,7 +426,7 @@ disallow_mlo_mode_table_dbs = {
 };
 
 #define HC_MAP_DATA(_HC_2G_, _HC_5GL_, _HC_5GH_) \
-	((_HC_2G_) & 0xFF | ((_HC_5GL_) & 0xFF) << 8 | \
+	(((_HC_2G_) & 0xFF) | (((_HC_5GL_) & 0xFF) << 8) | \
 				((_HC_5GH_) & 0xFF) << 16)
 
 #define HC_MAP(_HC_, _HC_2G_, _HC_5GL_, _HC_5GH_) \
@@ -2005,6 +1993,7 @@ ml_nlink_get_standby_link_freq(struct wlan_objmgr_psoc *psoc,
 	return freq;
 }
 
+#ifdef WLAN_FEATURE_11BE_MLO
 /**
  * ml_nlink_get_link_info() - Get ML STA link info
  * @psoc: PSOC object information
@@ -2021,16 +2010,16 @@ ml_nlink_get_standby_link_freq(struct wlan_objmgr_psoc *psoc,
  *
  * Return: void
  */
-static void ml_nlink_get_link_info(struct wlan_objmgr_psoc *psoc,
-				   struct wlan_objmgr_vdev *vdev,
-				   uint8_t flag,
-				   uint8_t ml_num_link_sz,
-				   struct ml_link_info *ml_link_info,
-				   qdf_freq_t *ml_freq_lst,
-				   uint8_t *ml_vdev_lst,
-				   uint8_t *ml_linkid_lst,
-				   uint8_t *ml_num_link,
-				   uint32_t *ml_link_bitmap)
+void ml_nlink_get_link_info(struct wlan_objmgr_psoc *psoc,
+			    struct wlan_objmgr_vdev *vdev,
+			    uint8_t flag,
+			    uint8_t ml_num_link_sz,
+			    struct ml_link_info *ml_link_info,
+			    qdf_freq_t *ml_freq_lst,
+			    uint8_t *ml_vdev_lst,
+			    uint8_t *ml_linkid_lst,
+			    uint8_t *ml_num_link,
+			    uint32_t *ml_link_bitmap)
 {
 	struct wlan_mlo_dev_context *mlo_dev_ctx;
 	struct wlan_mlo_sta *sta_ctx;
@@ -2129,6 +2118,7 @@ static void ml_nlink_get_link_info(struct wlan_objmgr_psoc *psoc,
 	*ml_num_link = num_link;
 	*ml_link_bitmap = link_bitmap;
 }
+#endif
 
 static uint32_t
 ml_nlink_get_available_link_bitmap(struct wlan_objmgr_psoc *psoc,
@@ -2908,25 +2898,52 @@ ml_nlink_handle_comm_intf_non_dbs(struct wlan_objmgr_psoc *psoc,
 	uint8_t i;
 	bool force_link_required = false;
 	uint32_t mcc_to_scc_switch;
+	bool cfg_sta_indoor_ch_peer_scc = false;
+	bool cfg_sta_dfs_ch_peer_scc = false;
+	QDF_STATUS status;
 
 	ml_nlink_get_link_info(psoc, vdev, NLINK_EXCLUDE_REMOVED_LINK,
 			       QDF_ARRAY_SIZE(ml_linkid_lst),
 			       ml_link_info, ml_freq_lst, ml_vdev_lst,
 			       ml_linkid_lst, &ml_num_link,
 			       &ml_link_bitmap);
+
+	status = policy_mgr_get_cfg_sta_indoor_ch_peer_scc(psoc,
+							   &cfg_sta_indoor_ch_peer_scc);
+
+	if (QDF_IS_STATUS_ERROR(status)) {
+		policy_mgr_debug("Failed to get cfg_sta_indoor_ch_peer_scc");
+		cfg_sta_indoor_ch_peer_scc = false;
+	}
+
+	status = policy_mgr_get_cfg_sta_dfs_ch_peer_scc(psoc,
+							&cfg_sta_dfs_ch_peer_scc);
+
+	if (QDF_IS_STATUS_ERROR(status)) {
+		policy_mgr_debug("Failed to get cfg_sta_dfs_ch_peer_scc");
+		cfg_sta_dfs_ch_peer_scc = false;
+	}
+
 	if (ml_num_link < 2)
 		return;
 
 	switch (pm_mode) {
 	case PM_P2P_CLIENT_MODE:
 	case PM_P2P_GO_MODE:
+		if (cfg_sta_indoor_ch_peer_scc || cfg_sta_dfs_ch_peer_scc) {
+			force_link_required = true;
+			break;
+		}
+
+		goto force_inactive_num;
 	case PM_STA_MODE:
 		goto force_inactive_num;
 	case PM_SAP_MODE:
 		mcc_to_scc_switch = policy_mgr_get_mcc_to_scc_switch_mode(psoc);
 
 		if (mcc_to_scc_switch !=
-			QDF_MCC_TO_SCC_WITH_SAME_LOWER_BAND_MCC_WITH_HIGHER_BAND)
+			QDF_MCC_TO_SCC_WITH_SAME_LOWER_BAND_MCC_WITH_HIGHER_BAND ||
+			cfg_sta_indoor_ch_peer_scc)
 			force_link_required = true;
 		break;
 	default:
@@ -2973,6 +2990,14 @@ ml_nlink_handle_comm_intf_non_dbs(struct wlan_objmgr_psoc *psoc,
 
 	if (force_inactive_link_bitmap && force_link_required)
 		force_cmd->force_inactive_bitmap = force_inactive_link_bitmap;
+
+	/* If STA & peer SCC is enabled on STA connected indoor channel
+	 * or STA & peer SCC is enabled on STA connected DFS channel,
+	 * force active the ML link which has same freq as legacy_freq).
+	 */
+	if ((cfg_sta_indoor_ch_peer_scc || cfg_sta_dfs_ch_peer_scc) &&
+	    force_link_required)
+		force_cmd->force_active_bitmap = scc_link_bitmap;
 
 	return;
 

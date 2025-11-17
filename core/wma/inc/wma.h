@@ -903,7 +903,6 @@ struct wma_pf_sym_hist {
  * @pdevconfig: pdev related configurations
  * @wma_hold_req_queue: Queue use to serialize requests to firmware
  * @wma_hold_req_q_lock: Mutex for @wma_hold_req_queue
- * @vht_supp_mcs: VHT supported MCS
  * @is_fw_assert: is fw asserted
  * @ack_work_ctx: Context for deferred processing of TX ACK
  * @pGetRssiReq: get RSSI request
@@ -1026,7 +1025,6 @@ typedef struct {
 	pdev_cli_config_t pdevconfig;
 	qdf_list_t wma_hold_req_queue;
 	qdf_spinlock_t wma_hold_req_q_lock;
-	uint32_t vht_supp_mcs;
 	uint8_t is_fw_assert;
 	struct wma_tx_ack_work_ctx *ack_work_ctx;
 	void *pGetRssiReq;
@@ -1614,8 +1612,6 @@ QDF_STATUS wma_process_fw_test_cmd(WMA_HANDLE handle,
 
 QDF_STATUS wma_send_ht40_obss_scanind(tp_wma_handle wma,
 	struct obss_ht40_scanind *req);
-
-uint32_t wma_get_num_of_setbits_from_bitmask(uint32_t mask);
 
 #ifdef FEATURE_WLAN_APF
 /**
@@ -2800,5 +2796,24 @@ wma_get_mlo_sap_emlsr(struct wmi_unified *wmi_handle)
  */
 int wma_peer_sta_kickout(struct cdp_ctrl_objmgr_psoc *cpsoc,
 			 uint16_t pdev_id, uint8_t *macaddr);
+
+#ifdef SAP_PERF_TUNING
+/**
+ * wma_get_sap_perf_tuning_enabled() - Get sap perf tuning service capability.
+ * @wmi_handle: wmi handler
+ *
+ * The API will return if fw support sap perf tuning feature or not.
+ *
+ * Return: true if support sap perf tuning feature otherwise false.
+ */
+bool
+wma_get_sap_perf_tuning_enabled(struct wmi_unified *wmi_handle);
+#else
+static inline bool
+wma_get_sap_perf_tuning_enabled(struct wmi_unified *wmi_handle)
+{
+	return false;
+}
 #endif
 
+#endif

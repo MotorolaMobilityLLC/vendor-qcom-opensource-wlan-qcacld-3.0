@@ -601,7 +601,7 @@ int wlan_hdd_send_avoid_freq_event(struct hdd_context *hdd_ctx,
  * Return: 0 on success or failure reason
  */
 int wlan_hdd_send_hang_reason_event(struct hdd_context *hdd_ctx,
-				    uint32_t reason, uint8_t *data,
+				    enum qdf_hang_reason reason, uint8_t *data,
 				    size_t data_len);
 
 int wlan_hdd_send_avoid_freq_for_dnbs(struct hdd_context *hdd_ctx,
@@ -858,10 +858,11 @@ QDF_STATUS wlan_hdd_flush_pmksa_cache(struct wlan_hdd_link_info *link_info);
 /*
  * wlan_hdd_send_mode_change_event() - API to send hw mode change event to
  * userspace
+ * @is_hwmode_change: True if invoked to due HW mode change event, else false
  *
  * Return : 0 on success and errno on failure
  */
-int wlan_hdd_send_mode_change_event(void);
+int wlan_hdd_send_mode_change_event(bool is_hwmode_change);
 
 /**
  * wlan_hdd_restore_channels() - Restore the channels which were cached

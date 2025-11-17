@@ -3006,6 +3006,44 @@ ucfg_mlme_get_sta_rx_nss(struct wlan_objmgr_psoc *psoc,
 }
 
 /**
+ * ucfg_mlme_update_max_fw_chains_cfg() - Wrapper API to update Tx/Rx chains
+ * supported in psoc MLME private
+ * @psoc: Pointer to PSOC object manager
+ * @tx_chains: Supported Tx chains
+ * @rx_chains: Supported Rx chains
+ *
+ * Return: QDF_STATUS
+ */
+static inline
+QDF_STATUS ucfg_mlme_update_max_fw_chains_cfg(struct wlan_objmgr_psoc *psoc,
+					      uint8_t tx_chains,
+					      uint8_t rx_chains)
+{
+	return mlme_update_max_fw_chains_cfg(psoc, tx_chains, rx_chains);
+}
+
+/**
+ * ucfg_mlme_set_ht_mcsset_for_nss() - Set HT MCS set based on NSS
+ * @psoc: pointer to psoc object
+ * @ht_caps: pointer to HT capabilities structure
+ * @mcs_set: pointer to MCS set array
+ * @tx_nss: number of spatial streams for transmission
+ * @rx_nss: number of spatial streams for reception
+ *
+ * This function sets the HT MCS set based on the number of spatial streams
+ * for transmission and reception.
+ *
+ * Return: None
+ */
+static inline
+void ucfg_mlme_set_ht_mcsset_for_nss(struct wlan_objmgr_psoc *psoc,
+				     tDot11fIEHTCaps *ht_caps, uint8_t *mcs_set,
+				     uint8_t tx_nss, uint8_t rx_nss)
+{
+	mlme_set_ht_mcsset_for_nss(psoc, ht_caps, mcs_set, tx_nss, rx_nss);
+}
+
+/**
  * ucfg_mlme_get_cur_ch_width_update_from_ap() - UCFG API to get current
  * channel width if update is there from AP
  *
@@ -3140,10 +3178,21 @@ ucfg_mlme_get_vendor_vht_for_24ghz(struct wlan_objmgr_psoc *psoc, bool *value)
 }
 
 /**
+ * ucfg_mlme_is_tgt_vht_mcs_10_11_supported() - Check whether target supports VHT MCS 10-11
+ * @psoc: psoc context
+ *
+ * Return: true if target supports VHT MCS 10-11
+ */
+static inline bool
+ucfg_mlme_is_tgt_vht_mcs_10_11_supported(struct wlan_objmgr_psoc *psoc)
+{
+	return wlan_mlme_is_tgt_vht_mcs_10_11_supported(psoc);
+}
+
+/**
  * ucfg_mlme_update_vht_cap() - Update vht capabilities
  * @psoc: psoc context
  * @cfg: data to be set
- * @num_rf_chains: Num of RF chains supported
  *
  * Inline UCFG API to be used by HDD/OSIF callers to get the
  * ignore_peer_ht_opmode flag value
@@ -3152,10 +3201,9 @@ ucfg_mlme_get_vendor_vht_for_24ghz(struct wlan_objmgr_psoc *psoc, bool *value)
  */
 static inline
 QDF_STATUS ucfg_mlme_update_vht_cap(struct wlan_objmgr_psoc *psoc,
-				    struct wma_tgt_vht_cap *cfg,
-				    uint32_t num_rf_chains)
+				    struct wma_tgt_cfg *cfg)
 {
-	return mlme_update_vht_cap(psoc, cfg, num_rf_chains);
+	return mlme_update_vht_cap(psoc, cfg);
 }
 
 /**
@@ -3949,7 +3997,6 @@ QDF_STATUS ucfg_mlme_cfg_get_wlm_reset(struct wlan_objmgr_psoc *psoc,
  *
  * @psoc: pointer to psoc object
  * @cfg: pointer to config params from target
- * @num_rf_chains: Num of RF chains supported
  *
  * Inline UCFG API to be used by HDD/OSIF callers to update
  * he caps in mlme.
@@ -3958,9 +4005,9 @@ QDF_STATUS ucfg_mlme_cfg_get_wlm_reset(struct wlan_objmgr_psoc *psoc,
  */
 static inline QDF_STATUS
 ucfg_mlme_update_tgt_he_cap(struct wlan_objmgr_psoc *psoc,
-			    struct wma_tgt_cfg *cfg, uint8_t num_rf_chains)
+			    struct wma_tgt_cfg *cfg)
 {
-	return mlme_update_tgt_he_caps_in_cfg(psoc, cfg, num_rf_chains);
+	return mlme_update_tgt_he_caps_in_cfg(psoc, cfg);
 }
 
 /**
@@ -5874,5 +5921,54 @@ static inline
 QDF_STATUS ucfg_mlme_stop_miracast_opt(struct wlan_objmgr_psoc *psoc)
 {
 	return wlan_mlme_stop_miracast_opt(psoc);
+}
+
+/**
+ * ucfg_mlme_update_mcc_cck_support() - Update MCC CCK support
+ * @psoc: psoc
+ * Return: QDF_STATUS
+ */
+static inline QDF_STATUS
+ucfg_mlme_update_mcc_cck_support(struct wlan_objmgr_psoc *psoc)
+{
+	return wlan_mlme_update_mcc_cck_support(psoc);
+}
+
+/**
+ * ucfg_mlme_get_sta_indoor_ch_peer_scc() - Query STA connected indoor channel
+ * peer to peer connection SCC feature support value.
+ *
+ * @psoc: pointer to psoc object
+ * @value: pointer to the value which will be filled.
+ *
+ * Query if STA connected indoor channel support peer to peer connection
+ * SCC feature support value.
+ *
+ * Return: QDF_STATUS
+ */
+static inline QDF_STATUS
+ucfg_mlme_get_sta_indoor_ch_peer_scc(struct wlan_objmgr_psoc *psoc,
+				     bool *value)
+{
+	return wlan_mlme_get_sta_indoor_ch_peer_scc(psoc, value);
+}
+
+/**
+ * ucfg_mlme_get_sta_dfs_ch_peer_scc() - Query STA connected DFS channel
+ * support for P2P connection SCC feature support value.
+ *
+ * @psoc: pointer to psoc object
+ * @value: pointer to the value which will be filled for the caller
+ *
+ * Query if STA connected DFS channel support for peer to peer connection
+ * SCC feature support value.
+ *
+ * Return: QDF_STATUS
+ */
+static inline QDF_STATUS
+ucfg_mlme_get_sta_dfs_ch_peer_scc(struct wlan_objmgr_psoc *psoc,
+				  bool *value)
+{
+	return wlan_mlme_get_sta_dfs_ch_peer_scc(psoc, value);
 }
 #endif /* _WLAN_MLME_UCFG_API_H_ */

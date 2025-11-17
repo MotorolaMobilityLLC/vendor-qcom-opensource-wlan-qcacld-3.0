@@ -5688,17 +5688,10 @@ wma_update_target_ht_cap(struct target_psoc_info *tgt_hdl,
 
 	cfg->dynamic_smps = !!(ht_cap_info & WMI_HT_CAP_DYNAMIC_SMPS);
 
-	/* RF chains */
-	cfg->num_rf_chains = target_if_get_num_rf_chains(tgt_hdl);
-
-	wma_nofl_debug("ht_cap_info - %x ht_rx_stbc - %d, ht_tx_stbc - %d\n"
-		 "mpdu_density - %d ht_rx_ldpc - %d ht_sgi_20 - %d\n"
-		 "ht_sgi_40 - %d num_rf_chains - %d dynamic_smps - %d",
-		 ht_cap_info,
-		 cfg->ht_rx_stbc, cfg->ht_tx_stbc, cfg->mpdu_density,
-		 cfg->ht_rx_ldpc, cfg->ht_sgi_20, cfg->ht_sgi_40,
-		 cfg->num_rf_chains, cfg->dynamic_smps);
-
+	wma_nofl_debug("ht_cap_info - %x ht_rx_stbc - %d, ht_tx_stbc - %d\nmpdu_density - %d ht_rx_ldpc - %d ht_sgi_20 - %d\nht_sgi_40 - %d dynamic_smps - %d",
+		       ht_cap_info, cfg->ht_rx_stbc, cfg->ht_tx_stbc,
+		       cfg->mpdu_density, cfg->ht_rx_ldpc, cfg->ht_sgi_20,
+		       cfg->ht_sgi_40, cfg->dynamic_smps);
 }
 
 /**
@@ -5712,7 +5705,7 @@ static inline void
 wma_update_target_vht_cap(struct target_psoc_info *tgt_hdl,
 			  struct wma_tgt_vht_cap *cfg)
 {
-	int vht_cap_info = target_if_get_vht_cap_info(tgt_hdl);
+	uint32_t vht_cap_info = target_if_get_vht_cap_info(tgt_hdl);
 
 	if (vht_cap_info & WMI_VHT_CAP_MAX_MPDU_LEN_11454)
 		cfg->vht_max_mpdu = WMI_VHT_CAP_MAX_MPDU_LEN_11454;
@@ -5756,14 +5749,14 @@ wma_update_target_vht_cap(struct target_psoc_info *tgt_hdl,
 	cfg->vht_mu_bformee = vht_cap_info & WMI_VHT_CAP_MU_BFORMEE;
 
 	cfg->vht_txop_ps = vht_cap_info & WMI_VHT_CAP_TXOP_PS;
+	cfg->vht_supp_mcs = target_if_get_vht_supp_mcs(tgt_hdl);
 
-	wma_nofl_debug("max_mpdu %d supp_chan_width %x rx_ldpc %x\n"
-		 "short_gi_80 %x tx_stbc %x rx_stbc %x txop_ps %x\n"
-		 "su_bformee %x mu_bformee %x max_ampdu_len_exp %d",
-		 cfg->vht_max_mpdu, cfg->supp_chan_width, cfg->vht_rx_ldpc,
-		 cfg->vht_short_gi_80, cfg->vht_tx_stbc, cfg->vht_rx_stbc,
-		 cfg->vht_txop_ps, cfg->vht_su_bformee, cfg->vht_mu_bformee,
-		 cfg->vht_max_ampdu_len_exp);
+	wma_nofl_debug("max_mpdu %d supp_chan_width %x supp_mcs 0x%x rx_ldpc %x\nshort_gi_80 %x tx_stbc %x rx_stbc %x txop_ps %x\nsu_bformee %x mu_bformee %x max_ampdu_len_exp %d",
+		       cfg->vht_max_mpdu, cfg->supp_chan_width,
+		       cfg->vht_supp_mcs, cfg->vht_rx_ldpc,
+		       cfg->vht_short_gi_80, cfg->vht_tx_stbc, cfg->vht_rx_stbc,
+		       cfg->vht_txop_ps, cfg->vht_su_bformee,
+		       cfg->vht_mu_bformee, cfg->vht_max_ampdu_len_exp);
 }
 
 /**
@@ -5806,8 +5799,6 @@ static QDF_STATUS wma_update_supported_bands(
  * wma_derive_ext_ht_cap() - Derive HT caps based on given value
  * @ht_cap: given pointer to HT caps which needs to be updated
  * @value: new HT cap info provided in form of bitmask
- * @tx_chain: given tx chainmask value
- * @rx_chain: given rx chainmask value
  *
  * This function takes the value provided in form of bitmask and decodes
  * it. After decoding, what ever value it gets, it takes the union(max) or
@@ -5816,9 +5807,7 @@ static QDF_STATUS wma_update_supported_bands(
  * Return: none
  *
  */
-static void wma_derive_ext_ht_cap(
-			struct wma_tgt_ht_cap *ht_cap, uint32_t value,
-			uint32_t tx_chain, uint32_t rx_chain)
+static void wma_derive_ext_ht_cap(struct wma_tgt_ht_cap *ht_cap, uint32_t value)
 {
 	struct wma_tgt_ht_cap tmp = {0};
 
@@ -5833,9 +5822,6 @@ static void wma_derive_ext_ht_cap(
 		ht_cap->ht_sgi_20 = (!!(value & WMI_HT_CAP_HT20_SGI));
 		ht_cap->ht_sgi_40 = (!!(value & WMI_HT_CAP_HT40_SGI));
 		ht_cap->dynamic_smps = (!!(value & WMI_HT_CAP_DYNAMIC_SMPS));
-		ht_cap->num_rf_chains =
-			QDF_MAX(wma_get_num_of_setbits_from_bitmask(tx_chain),
-				wma_get_num_of_setbits_from_bitmask(rx_chain));
 	} else {
 		ht_cap->ht_rx_stbc = QDF_MIN(ht_cap->ht_rx_stbc,
 					(!!(value & WMI_HT_CAP_RX_STBC)));
@@ -5851,13 +5837,6 @@ static void wma_derive_ext_ht_cap(
 					(!!(value & WMI_HT_CAP_HT40_SGI)));
 		ht_cap->dynamic_smps = QDF_MIN(ht_cap->dynamic_smps,
 					(!!(value & WMI_HT_CAP_DYNAMIC_SMPS)));
-
-		ht_cap->num_rf_chains =
-			QDF_MAX(ht_cap->num_rf_chains,
-				QDF_MAX(wma_get_num_of_setbits_from_bitmask(
-								tx_chain),
-					wma_get_num_of_setbits_from_bitmask(
-								rx_chain)));
 	}
 }
 
@@ -5904,30 +5883,20 @@ static void wma_update_target_ext_ht_cap(struct target_psoc_info *tgt_hdl,
 		ht_2g = mac_phy_cap[i].ht_cap_info_2G;
 		ht_5g = mac_phy_cap[i].ht_cap_info_5G;
 		if (ht_2g)
-			wma_derive_ext_ht_cap(&tmp_ht_cap,
-					ht_2g,
-					mac_phy_cap[i].tx_chain_mask_2G,
-					mac_phy_cap[i].rx_chain_mask_2G);
+			wma_derive_ext_ht_cap(&tmp_ht_cap, ht_2g);
 		if (ht_5g)
-			wma_derive_ext_ht_cap(&tmp_ht_cap,
-					      ht_5g,
-					      mac_phy_cap[i].tx_chain_mask_5G,
-					      mac_phy_cap[i].rx_chain_mask_5G);
+			wma_derive_ext_ht_cap(&tmp_ht_cap, ht_5g);
 	}
 
-	if (qdf_mem_cmp(&tmp_cap, &tmp_ht_cap,
-				sizeof(struct wma_tgt_ht_cap))) {
+	if (qdf_mem_cmp(&tmp_cap, &tmp_ht_cap, sizeof(struct wma_tgt_ht_cap)))
 		qdf_mem_copy(ht_cap, &tmp_ht_cap,
-				sizeof(struct wma_tgt_ht_cap));
-	}
+			     sizeof(struct wma_tgt_ht_cap));
 
-	wma_nofl_debug("[ext ht cap] ht_rx_stbc - %d, ht_tx_stbc - %d\n"
-			"mpdu_density - %d ht_rx_ldpc - %d ht_sgi_20 - %d\n"
-			"ht_sgi_40 - %d num_rf_chains - %d dynamic_smps - %d",
-			ht_cap->ht_rx_stbc, ht_cap->ht_tx_stbc,
-			ht_cap->mpdu_density, ht_cap->ht_rx_ldpc,
-			ht_cap->ht_sgi_20, ht_cap->ht_sgi_40,
-			ht_cap->num_rf_chains, ht_cap->dynamic_smps);
+	wma_nofl_debug("[ext ht cap] ht_rx_stbc - %d, ht_tx_stbc - %d\nmpdu_density - %d ht_rx_ldpc - %d ht_sgi_20 - %d\nht_sgi_40 - %d dynamic_smps - %d",
+		       ht_cap->ht_rx_stbc, ht_cap->ht_tx_stbc,
+		       ht_cap->mpdu_density, ht_cap->ht_rx_ldpc,
+		       ht_cap->ht_sgi_20, ht_cap->ht_sgi_40,
+		       ht_cap->dynamic_smps);
 }
 
 /**
@@ -6051,10 +6020,11 @@ static void wma_update_target_ext_vht_cap(struct target_psoc_info *tgt_hdl,
 					  struct wma_tgt_vht_cap *vht_cap)
 {
 	int i, num_hw_modes, total_mac_phy_cnt;
-	uint32_t vht_cap_info_2g, vht_cap_info_5g;
+	uint32_t vht_cap_info_2g, vht_cap_info_5g, mcs_map_5g, mcs_map_2g;
 	struct wma_tgt_vht_cap tmp_vht_cap = {0}, tmp_cap = {0};
 	struct wlan_psoc_host_mac_phy_caps *mac_phy_cap;
-	uint32_t vht_mcs_10_11_supp = 0;
+	bool vht_mcs_10_11_supp = false;
+	uint16_t mcs_map;
 
 	total_mac_phy_cnt = target_psoc_get_total_mac_phy_cnt(tgt_hdl);
 	num_hw_modes = target_psoc_get_num_hw_modes(tgt_hdl);
@@ -6074,41 +6044,52 @@ static void wma_update_target_ext_vht_cap(struct target_psoc_info *tgt_hdl,
 		return;
 	}
 
+	mcs_map = VHT_DISABLE_ALL_MCS_NSS;
 	for (i = 0; i < total_mac_phy_cnt; i++) {
 		vht_cap_info_2g = mac_phy_cap[i].vht_cap_info_2G;
 		vht_cap_info_5g = mac_phy_cap[i].vht_cap_info_5G;
+		mcs_map_2g = mac_phy_cap[i].vht_supp_mcs_2G;
+		mcs_map_5g = mac_phy_cap[i].vht_supp_mcs_5G;
+
 		if (vht_cap_info_2g)
-			wma_derive_ext_vht_cap(&tmp_vht_cap,
-					vht_cap_info_2g);
+			wma_derive_ext_vht_cap(&tmp_vht_cap, vht_cap_info_2g);
 		if (vht_cap_info_5g)
-			wma_derive_ext_vht_cap(&tmp_vht_cap,
-					vht_cap_info_5g);
-		if (WMI_GET_BITS(mac_phy_cap[i].vht_supp_mcs_5G, 16, 2) &&
-		    WMI_VHT_MCS_NOTIFY_EXT_SS_GET(mac_phy_cap[i].
-			    vht_supp_mcs_5G))
-			vht_mcs_10_11_supp = 1;
-		if (WMI_GET_BITS(mac_phy_cap[i].vht_supp_mcs_2G, 16, 2) &&
-		    WMI_VHT_MCS_NOTIFY_EXT_SS_GET(mac_phy_cap[i].
-			    vht_supp_mcs_2G))
-			vht_mcs_10_11_supp = 1;
+			wma_derive_ext_vht_cap(&tmp_vht_cap, vht_cap_info_5g);
+
+		if (mcs_map_5g) {
+			mcs_map = VHT_INTERSECT_MCS_MAX_ENAB(mcs_map,
+							     mcs_map_5g);
+
+			if (WMI_GET_BITS(mcs_map_5g, 16, 2) &&
+			    WMI_VHT_MCS_NOTIFY_EXT_SS_GET(mcs_map_5g))
+				vht_mcs_10_11_supp = true;
+		}
+
+		if (mcs_map_2g) {
+			mcs_map = VHT_INTERSECT_MCS_MAX_ENAB(mcs_map,
+							     mcs_map_2g);
+
+			if (WMI_GET_BITS(mcs_map_2g, 16, 2) &&
+			    WMI_VHT_MCS_NOTIFY_EXT_SS_GET(mcs_map_2g))
+				vht_mcs_10_11_supp = true;
+		}
 	}
 
 	if (qdf_mem_cmp(&tmp_cap, &tmp_vht_cap,
-				sizeof(struct wma_tgt_vht_cap))) {
-			qdf_mem_copy(vht_cap, &tmp_vht_cap,
-					sizeof(struct wma_tgt_vht_cap));
-	}
+			sizeof(struct wma_tgt_vht_cap)))
+		qdf_mem_copy(vht_cap, &tmp_vht_cap,
+			     sizeof(struct wma_tgt_vht_cap));
+
+	vht_cap->vht_supp_mcs = mcs_map;
 	vht_cap->vht_mcs_10_11_supp = vht_mcs_10_11_supp;
-	wma_nofl_debug("[ext vhtcap] max_mpdu %d supp_chan_width %x rx_ldpc %x\n"
-		"short_gi_80 %x tx_stbc %x rx_stbc %x txop_ps %x\n"
-		"su_bformee %x mu_bformee %x max_ampdu_len_exp %d\n"
-		"vht_mcs_10_11_supp %d",
-		vht_cap->vht_max_mpdu, vht_cap->supp_chan_width,
-		vht_cap->vht_rx_ldpc, vht_cap->vht_short_gi_80,
-		vht_cap->vht_tx_stbc, vht_cap->vht_rx_stbc,
-		vht_cap->vht_txop_ps, vht_cap->vht_su_bformee,
-		vht_cap->vht_mu_bformee, vht_cap->vht_max_ampdu_len_exp,
-		vht_cap->vht_mcs_10_11_supp);
+	wma_nofl_debug("[ext vhtcap] max_mpdu %d supp_chan_width %x supp_mcs 0x%x rx_ldpc %x\nshort_gi_80 %x tx_stbc %x rx_stbc %x txop_ps %x\nsu_bformee %x mu_bformee %x max_ampdu_len_exp %d\nvht_mcs_10_11_supp %d",
+		       vht_cap->vht_max_mpdu, vht_cap->supp_chan_width,
+		       vht_cap->vht_supp_mcs, vht_cap->vht_rx_ldpc,
+		       vht_cap->vht_short_gi_80, vht_cap->vht_tx_stbc,
+		       vht_cap->vht_rx_stbc, vht_cap->vht_txop_ps,
+		       vht_cap->vht_su_bformee, vht_cap->vht_mu_bformee,
+		       vht_cap->vht_max_ampdu_len_exp,
+		       vht_cap->vht_mcs_10_11_supp);
 }
 
 static void
@@ -6348,57 +6329,38 @@ static void wma_update_nan_target_caps(tp_wma_handle wma_handle,
 }
 #endif
 
-static uint8_t
-wma_convert_chainmask_to_chain(uint8_t chainmask)
+static QDF_STATUS wma_fill_chain_cfg(struct wlan_objmgr_psoc *psoc,
+				     struct wma_tgt_cfg *tgt_cfg)
 {
-	uint8_t num_chains = 0;
-
-	while (chainmask) {
-		chainmask &= (chainmask - 1);
-		num_chains++;
-	}
-
-	return num_chains;
-}
-
-static void
-wma_fill_chain_cfg(struct target_psoc_info *tgt_hdl,
-		   uint8_t phy)
-{
-	struct mac_context *mac_ctx;
-	uint8_t num_chain;
+	uint8_t num_chain, i;
+	struct wlan_mlme_chain_cfg fw_chain_cfg = {0};
+	struct target_psoc_info *tgt_hdl = psoc->tgt_if_handle;
 	struct wlan_psoc_host_mac_phy_caps *mac_phy_cap =
-						tgt_hdl->info.mac_phy_cap;
+					tgt_hdl->info.mac_phy_cap;
 
-	mac_ctx = cds_get_context(QDF_MODULE_ID_PE);
-	if (!mac_ctx) {
-		wma_err("fill chain cfg failed as mac_ctx is NULL");
-		return;
+	for (i = 0; i < tgt_hdl->info.total_mac_phy_cnt; i++) {
+		num_chain = qdf_get_hweight32(mac_phy_cap[i].tx_chain_mask_2G);
+		if (num_chain > fw_chain_cfg.max_tx_chains_2g)
+			fw_chain_cfg.max_tx_chains_2g = num_chain;
+
+		num_chain = qdf_get_hweight32(mac_phy_cap[i].tx_chain_mask_5G);
+		if (num_chain > fw_chain_cfg.max_tx_chains_5g)
+			fw_chain_cfg.max_tx_chains_5g = num_chain;
+
+		num_chain = qdf_get_hweight32(mac_phy_cap[i].rx_chain_mask_2G);
+		if (num_chain > fw_chain_cfg.max_rx_chains_2g)
+			fw_chain_cfg.max_rx_chains_2g = num_chain;
+
+		num_chain = qdf_get_hweight32(mac_phy_cap[i].rx_chain_mask_5G);
+		if (num_chain > fw_chain_cfg.max_rx_chains_5g)
+			fw_chain_cfg.max_rx_chains_5g = num_chain;
 	}
 
-	num_chain = wma_convert_chainmask_to_chain(mac_phy_cap[phy].
-						   tx_chain_mask_2G);
-
-	if (num_chain > mac_ctx->fw_chain_cfg.max_tx_chains_2g)
-		mac_ctx->fw_chain_cfg.max_tx_chains_2g = num_chain;
-
-	num_chain = wma_convert_chainmask_to_chain(mac_phy_cap[phy].
-						   tx_chain_mask_5G);
-
-	if (num_chain > mac_ctx->fw_chain_cfg.max_tx_chains_5g)
-		mac_ctx->fw_chain_cfg.max_tx_chains_5g = num_chain;
-
-	num_chain = wma_convert_chainmask_to_chain(mac_phy_cap[phy].
-						   rx_chain_mask_2G);
-
-	if (num_chain > mac_ctx->fw_chain_cfg.max_rx_chains_2g)
-		mac_ctx->fw_chain_cfg.max_rx_chains_2g = num_chain;
-
-	num_chain = wma_convert_chainmask_to_chain(mac_phy_cap[phy].
-						   rx_chain_mask_5G);
-
-	if (num_chain > mac_ctx->fw_chain_cfg.max_rx_chains_5g)
-		mac_ctx->fw_chain_cfg.max_rx_chains_5g = num_chain;
+	tgt_cfg->max_tx_chains = QDF_MAX(fw_chain_cfg.max_tx_chains_2g,
+					 fw_chain_cfg.max_tx_chains_5g);
+	tgt_cfg->max_rx_chains = QDF_MAX(fw_chain_cfg.max_rx_chains_2g,
+					 fw_chain_cfg.max_rx_chains_5g);
+	return wlan_mlme_init_fw_chain_cfg(psoc, &fw_chain_cfg);
 }
 
 static void wma_update_mlme_related_tgt_caps(struct wlan_objmgr_psoc *psoc,
@@ -6529,6 +6491,7 @@ wma_is_dbs_mandatory(struct wlan_objmgr_psoc *psoc,
  */
 static int wma_update_hdd_cfg(tp_wma_handle wma_handle)
 {
+	QDF_STATUS status;
 	struct wma_tgt_cfg tgt_cfg;
 	void *hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
 	target_resource_config *wlan_res_cfg;
@@ -6536,7 +6499,6 @@ static int wma_update_hdd_cfg(tp_wma_handle wma_handle)
 	struct wlan_psoc_host_service_ext2_param *service_ext2_param;
 	struct target_psoc_info *tgt_hdl;
 	struct wmi_unified *wmi_handle;
-	uint8_t i;
 	int ret;
 
 	wma_debug("Enter");
@@ -6582,6 +6544,13 @@ static int wma_update_hdd_cfg(tp_wma_handle wma_handle)
 		     ATH_MAC_LEN);
 
 	wma_update_target_services(wmi_handle, &tgt_cfg.services);
+	/* Take the max of chains supported by FW, which will limit nss */
+	status = wma_fill_chain_cfg(wma_handle->psoc, &tgt_cfg);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		wma_err("Failed to store FW chains config %d", status);
+		return qdf_status_to_os_return(status);
+	}
+
 	wma_update_target_ht_cap(tgt_hdl, &tgt_cfg.ht_cap);
 	wma_update_target_vht_cap(tgt_hdl, &tgt_cfg.vht_cap);
 	/*
@@ -6644,9 +6613,6 @@ static int wma_update_hdd_cfg(tp_wma_handle wma_handle)
 	wma_update_restricted_80p80_bw_support(wma_handle, &tgt_cfg);
 	wma_update_aux_dev_caps(tgt_hdl, &tgt_cfg);
 	wma_update_tx_powerboost(service_ext2_param, &tgt_cfg);
-	/* Take the max of chains supported by FW, which will limit nss */
-	for (i = 0; i < tgt_hdl->info.total_mac_phy_cnt; i++)
-		wma_fill_chain_cfg(tgt_hdl, i);
 
 	ret = wma_handle->tgt_cfg_update_cb(hdd_ctx, &tgt_cfg);
 	if (ret)
@@ -6994,8 +6960,6 @@ int wma_rx_service_ready_event(void *handle, uint8_t *cmd_param_info,
 	qdf_mem_copy(&wma_handle->reg_cap, param_buf->hal_reg_capabilities,
 				 sizeof(HAL_REG_CAPABILITIES));
 
-	wma_handle->vht_supp_mcs = ev->vht_supp_mcs;
-
 	wma_handle->new_hw_mode_index = tgt_cap_info->default_dbs_hw_mode_index;
 	policy_mgr_update_new_hw_mode_index(wma_handle->psoc,
 	tgt_cap_info->default_dbs_hw_mode_index);
@@ -7222,7 +7186,8 @@ QDF_STATUS wma_get_caps_for_phyidx_hwmode(struct wma_caps_per_phy *caps_per_phy,
 {
 	t_wma_handle *wma_handle = cds_get_context(QDF_MODULE_ID_WMA);
 	struct target_psoc_info *tgt_hdl;
-	int ht_cap_info, vht_cap_info;
+	int ht_cap_info;
+	uint32_t vht_cap_info;
 	uint8_t our_hw_mode = hw_mode, num_hw_modes, hw_mode_config_type;
 	struct wlan_psoc_host_mac_phy_caps *mac_phy_cap;
 	struct wlan_psoc_target_capability_info *tgt_cap_info;
@@ -7489,13 +7454,11 @@ static void wma_print_populate_soc_caps(struct target_psoc_info *tgt_hdl)
 	wma_debug("<====== HW mode cap printing starts ======>");
 	/* print cap of each hw mode */
 	for (i = 0; i < total_mac_phy_cnt; i++) {
-		if (&mac_phy_cap[i]) {
-			wma_nofl_debug("====>: hw mode id[%d], phy id[%d]",
-				 mac_phy_cap[i].hw_mode_id,
-				 mac_phy_cap[i].phy_id);
-			tmp = &mac_phy_cap[i];
-			wma_print_mac_phy_capabilities(tmp, i);
-		}
+		wma_nofl_debug("====>: hw mode id[%d], phy id[%d]",
+			       mac_phy_cap[i].hw_mode_id,
+			       mac_phy_cap[i].phy_id);
+		tmp = &mac_phy_cap[i];
+		wma_print_mac_phy_capabilities(tmp, i);
 	}
 	wma_debug("<====== HW mode cap printing ends ======>\n");
 }
@@ -9537,6 +9500,9 @@ static QDF_STATUS wma_mc_process_msg(struct scheduler_msg *msg)
 	case WMA_UPDATE_TDLS_PEER_STATE:
 		wma_update_tdls_peer_state(wma_handle, msg->bodyptr);
 		break;
+	case WMA_UPDATE_TDLS_OFF_CHAN:
+		wma_update_tdls_off_chan_mode(wma_handle, msg->bodyptr);
+		break;
 #endif /* FEATURE_WLAN_TDLS */
 	case WMA_ADD_PERIODIC_TX_PTRN_IND:
 		wma_process_add_periodic_tx_ptrn_ind(wma_handle,
@@ -10567,5 +10533,17 @@ wma_get_mlo_sap_emlsr(struct wmi_unified *wmi_handle)
 
 	return wmi_service_enabled(wmi_handle,
 				   wmi_service_mlo_sap_emlsr_support);
+}
+#endif
+
+#ifdef SAP_PERF_TUNING
+bool
+wma_get_sap_perf_tuning_enabled(struct wmi_unified *wmi_handle)
+{
+	if (!wmi_handle)
+		return false;
+
+	return wmi_service_enabled(wmi_handle,
+				   wmi_service_vdev_traffic_monitoring);
 }
 #endif

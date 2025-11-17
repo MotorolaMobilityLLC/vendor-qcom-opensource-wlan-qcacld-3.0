@@ -1451,6 +1451,7 @@ cm_roam_scan_offload_rssi_thresh(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 	params->bg_scan_client_bitmap = lfr_cfg->roam_bg_scan_client_bitmap;
 	params->roam_bad_rssi_thresh_offset_2g =
 			lfr_cfg->roam_bg_scan_bad_rssi_offset_2g;
+	params->bg_roam_scan_flag = lfr_cfg->bg_roam_scan_flag;
 	params->roam_data_rssi_threshold_triggers =
 		lfr_cfg->roam_data_rssi_threshold_triggers;
 	params->roam_data_rssi_threshold = lfr_cfg->roam_data_rssi_threshold;
@@ -5059,7 +5060,8 @@ cm_roam_switch_to_roam_sync(struct wlan_objmgr_pdev *pdev,
 		* In this case host should send RSO STOP with scan mode = 0
 		* to allow FW to move into RSO STOP state
 		*/
-		status = cm_roam_stop_req(psoc, vdev_id, REASON_ROAM_ABORT,
+		status = cm_roam_stop_req(psoc, vdev_id,
+					  REASON_ROAM_SYNCH_FAILED,
 					  NULL, false);
 		if (QDF_IS_STATUS_ERROR(status))
 			mlme_err("ROAM: Unable to process RSO STOP req");
@@ -5415,14 +5417,6 @@ cm_roam_state_change(struct wlan_objmgr_pdev *pdev,
 	if ((requested_state != WLAN_ROAM_DEINIT &&
 	     requested_state != WLAN_ROAM_RSO_STOPPED) && !is_up) {
 		mlme_debug("ROAM: roam state(%d) change requested in non-connected state",
-			   requested_state);
-		goto end;
-	}
-
-	if (requested_state == WLAN_ROAM_RSO_ENABLED &&
-	    (policy_mgr_is_chan_switch_in_progress(psoc) ||
-	     policy_mgr_is_conc_sap_ready_for_mcc_to_scc_trans(psoc))) {
-		mlme_debug("ROAM: roam state(%d) change requested when a concurrent SAP is in MCC or CSA is in progress",
 			   requested_state);
 		goto end;
 	}
@@ -6674,53 +6668,6 @@ static bool wlan_is_valid_frequency(uint32_t freq, uint32_t band_capability,
 
 	return true;
 }
-
-static
-void cm_roam_send_beacon_loss_event(struct wlan_objmgr_psoc *psoc,
-				    struct qdf_mac_addr bssid,
-				    uint8_t vdev_id,
-				    uint8_t trig_reason,
-				    uint8_t is_roam_success,
-				    bool is_full_scan,
-				    uint8_t roam_fail_reason)
-{
-	bool bmiss_skip_full_scan = false;
-
-	/*
-	 * When roam trigger reason is Beacon Miss, 2 roam scan
-	 * stats TLV will be received with reason as BMISS.
-	 * 1. First TLV is for partial roam scan data and
-	 * 2. Second TLV is for the full scan data when there is no candidate
-	 * found in the partial scan.
-	 * When bmiss_skip_full_scan flag is disabled, prints for 1 & 2 will be
-	 * seen.
-	 * when bmiss_skip_full_scan flag is enabled, only print for 1st TLV
-	 * will be seen.
-	 *
-	 * 1. BMISS_DISCONN event should be triggered only once for BMISS roam
-	 * trigger if roam result is failure after full scan TLV is received and
-	 * bmiss_skip_full_scan is disabled.
-	 *
-	 * 2. But if bmiss_skip_full_scan is enabled, then trigger
-	 * BMISS_DISCONN event after partial scan TLV is received
-	 *
-	 * 3. In some cases , Keepalive ACK from AP might come after the
-	 * final BMISS and FW can choose to stay connected to the current AP.
-	 * In this case, don't send discon event.
-	 */
-
-	wlan_mlme_get_bmiss_skip_full_scan_value(psoc, &bmiss_skip_full_scan);
-
-	if (trig_reason == ROAM_TRIGGER_REASON_BMISS &&
-	    !is_roam_success &&
-	    ((!bmiss_skip_full_scan && is_full_scan) ||
-	     (bmiss_skip_full_scan && !is_full_scan)) &&
-	    (roam_fail_reason ==
-	     ROAM_FAIL_REASON_NO_AP_FOUND_AND_FINAL_BMISS_SENT ||
-	     roam_fail_reason ==
-	     ROAM_FAIL_REASON_NO_CAND_AP_FOUND_AND_FINAL_BMISS_SENT))
-		cm_roam_beacon_loss_disconnect_event(psoc, bssid, vdev_id);
-}
 #endif
 
 #if defined(CONNECTIVITY_DIAG_EVENT) && \
@@ -7127,8 +7074,6 @@ void cm_roam_result_info_event(struct wlan_objmgr_psoc *psoc,
 					ROAM_FAIL_REASON_INTERNAL_ABORT ||
 			   res->fail_reason ==
 				ROAM_FAIL_REASON_UNABLE_TO_START_ROAM_HO);
-	bool is_full_scan = (scan_data->present &&
-			scan_data->type == WLAN_ROAM_SCAN_TYPE_FULL_SCAN);
 	bool is_roam_cancel =
 		(res->fail_reason == ROAM_FAIL_REASON_SCAN_CANCEL);
 
@@ -7229,11 +7174,6 @@ void cm_roam_result_info_event(struct wlan_objmgr_psoc *psoc,
 		WLAN_HOST_DIAG_EVENT_REPORT(&wlan_diag_event,
 					    EVENT_WLAN_ROAM_CANCEL);
 	}
-
-	cm_roam_send_beacon_loss_event(psoc, bssid, vdev_id,
-				       trigger->trigger_reason,
-				       wlan_diag_event.is_roam_successful,
-				       is_full_scan, res->fail_reason);
 }
 
 #endif
@@ -7912,11 +7852,12 @@ wlan_convert_bitmap_to_band(uint8_t bitmap)
 {
 	uint8_t i;
 	enum wlan_diag_wifi_band band = WLAN_INVALID_BAND;
-	unsigned long band_bitmap = bitmap;
+	qdf_bitmap(band_bitmap, WLAN_6GHZ_BAND + 1);
 
+	band_bitmap[0] = bitmap;
 	for (i = WLAN_24GHZ_BAND; i <= WLAN_6GHZ_BAND; i++) {
 		/* 2.4 GHz band will be populated at 0th bit in the bitmap*/
-		if (qdf_test_bit((i - 1), &band_bitmap)) {
+		if (qdf_atomic_test_bit((i - 1), band_bitmap)) {
 			band = i;
 			break;
 		}

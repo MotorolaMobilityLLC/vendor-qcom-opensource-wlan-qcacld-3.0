@@ -546,6 +546,7 @@ static bool def_msg_decision(struct mac_context *mac_ctx,
 		    (lim_msg->type != WMA_AGGR_QOS_RSP) &&
 		    (lim_msg->type != WMA_SET_MIMOPS_RSP) &&
 		    (lim_msg->type != WMA_ADD_TS_RSP) &&
+		    (lim_msg->type != WNI_SME_HW_MODE_CHANGE_NOTIF) &&
 		    /*
 		     * LIM won't process any defer queue commands if gLimAddtsSent is
 		     * set to TRUE. gLimAddtsSent will be set TRUE to while sending
@@ -651,7 +652,6 @@ __lim_ext_scan_forward_bcn_probe_rsp(struct mac_context *pmac, uint8_t *rx_pkt_i
 	struct scheduler_msg         mmh_msg = {0};
 	tpSirMacMgmtHdr              hdr;
 	uint32_t frame_len;
-	struct bss_description *bssdescr;
 
 	result = qdf_mem_malloc(sizeof(*result) + ie_len);
 	if (!result)
@@ -685,19 +685,6 @@ __lim_ext_scan_forward_bcn_probe_rsp(struct mac_context *pmac, uint8_t *rx_pkt_i
 	/* Copy IE fields */
 	qdf_mem_copy((uint8_t *) &result->ap.ieData,
 			body + SIR_MAC_B_PR_SSID_OFFSET, ie_len);
-
-	frame_len = sizeof(*bssdescr) + ie_len - sizeof(bssdescr->ieFields[1]);
-	bssdescr = qdf_mem_malloc(frame_len);
-	if (!bssdescr) {
-		qdf_mem_free(result);
-		return;
-	}
-
-	qdf_mem_zero(bssdescr, frame_len);
-
-	lim_collect_bss_description(pmac, bssdescr, frame, rx_pkt_info, false);
-
-	qdf_mem_free(bssdescr);
 
 	mmh_msg.type = msg_type;
 	mmh_msg.bodyptr = result;
@@ -876,7 +863,7 @@ static QDF_STATUS lim_allocate_and_get_bcn(
 	if (sir_convert_beacon_frame2_struct(mac_ctx,
 	    (uint8_t *)rx_pkt_info_l,
 	    bcn_l) != QDF_STATUS_SUCCESS) {
-		pe_err("beacon parsing failed");
+		pe_err_rl("beacon parsing failed");
 		goto free;
 	}
 
@@ -1011,16 +998,13 @@ uint32_t lim_defer_msg(struct mac_context *mac, struct scheduler_msg *pMsg)
  *
  * Return:      None.
  */
+#ifdef FEATURE_WLAN_TDLS
 static void lim_handle_unknown_a2_index_frames(struct mac_context *mac_ctx,
-	void *rx_pkt_buffer, struct pe_session *session_entry)
+					       void *rx_pkt_buffer,
+					       struct pe_session *session_entry)
 {
-#ifdef FEATURE_WLAN_TDLS
 	tpSirMacDataHdr3a mac_hdr;
-#endif
-	if (LIM_IS_P2P_DEVICE_ROLE(session_entry))
-		lim_process_action_frame_no_session(mac_ctx,
-			(uint8_t *) rx_pkt_buffer);
-#ifdef FEATURE_WLAN_TDLS
+
 	mac_hdr = WMA_GET_RX_MPDUHEADER3A(rx_pkt_buffer);
 
 	if (IEEE80211_IS_MULTICAST(mac_hdr->addr2)) {
@@ -1038,9 +1022,16 @@ static void lim_handle_unknown_a2_index_frames(struct mac_context *mac_ctx,
 		(mac_hdr->fc.type == WLAN_FC0_TYPE_MGMT) &&
 		(mac_hdr->fc.subType == SIR_MAC_MGMT_ACTION))
 		lim_process_action_frame(mac_ctx, rx_pkt_buffer, session_entry);
-#endif
 	return;
 }
+#else
+static inline
+void lim_handle_unknown_a2_index_frames(struct mac_context *mac_ctx,
+					void *rx_pkt_buffer,
+					struct pe_session *session_entry)
+{
+}
+#endif
 
 static bool
 lim_is_ignore_btm_frame(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
@@ -1898,6 +1889,7 @@ static void lim_process_messages(struct mac_context *mac_ctx,
 	case WNI_SME_CFG_ACTION_FRM_HE_TB_PPDU:
 	case eWNI_SME_VDEV_PAUSE_IND:
 	case WNI_SME_UPDATE_EDCA_PARAMS:
+	case WNI_SME_HW_MODE_CHANGE_NOTIF:
 		/* These messages are from HDD.No need to respond to HDD */
 		lim_process_normal_hdd_msg(mac_ctx, msg, false);
 		break;
@@ -1976,6 +1968,7 @@ static void lim_process_messages(struct mac_context *mac_ctx,
 	case SIR_LIM_AUTH_FAIL_TIMEOUT:
 	case SIR_LIM_AUTH_RSP_TIMEOUT:
 	case SIR_LIM_ASSOC_FAIL_TIMEOUT:
+	case SIR_LIM_DEAUTH_ACK_TIMEOUT:
 	case SIR_LIM_REASSOC_FAIL_TIMEOUT:
 	case SIR_LIM_FT_PREAUTH_RSP_TIMEOUT:
 	case SIR_LIM_DISASSOC_ACK_TIMEOUT:
@@ -2331,28 +2324,27 @@ static void lim_process_normal_hdd_msg(struct mac_context *mac_ctx,
 {
 	bool defer_msg = true;
 
-	/* Added For BT-AMP Support */
-	if ((mac_ctx->lim.gLimSystemRole == eLIM_AP_ROLE)
-		|| (mac_ctx->lim.gLimSystemRole == eLIM_UNKNOWN_ROLE)) {
-		/*
-		 * This check is required only for the AP and in 2 cases.
-		 * 1. If we are in learn mode and we receive any of these
-		 * messages, you have to come out of scan and process the
-		 * message, hence dont defer the message here. In handler,
-		 * these message could be deferred till we actually come out of
-		 * scan mode.
-		 * 2. If radar is detected, you might have to defer all of
-		 * these messages except Stop BSS request/ Switch channel
-		 * request. This decision is also made inside its handler.
-		 *
-		 * Please be careful while using the flag defer_msg. Possibly
-		 * you might end up in an infinite loop.
-		 */
-		if ((msg->type == eWNI_SME_START_BSS_REQ) ||
-			(msg->type == eWNI_SME_STOP_BSS_REQ) ||
-			(msg->type == eWNI_SME_SWITCH_CHL_IND))
-			defer_msg = false;
-	}
+	/*
+	 *  Added For BT-AMP Support
+	 *
+	 * This check is required only for the AP and in 2 cases.
+	 * 1. If we are in learn mode and we receive any of these
+	 * messages, you have to come out of scan and process the
+	 * message, hence dont defer the message here. In handler,
+	 * these message could be deferred till we actually come out of
+	 * scan mode.
+	 * 2. If radar is detected, you might have to defer all of
+	 * these messages except Stop BSS request/ Switch channel
+	 * request. This decision is also made inside its handler.
+	 *
+	 * Please be careful while using the flag defer_msg. Possibly
+	 * you might end up in an infinite loop.
+	 */
+	if (msg->type == eWNI_SME_START_BSS_REQ ||
+	    msg->type == eWNI_SME_STOP_BSS_REQ ||
+	    msg->type == eWNI_SME_SWITCH_CHL_IND ||
+	    msg->type == WNI_SME_HW_MODE_CHANGE_NOTIF)
+		defer_msg = false;
 
 	if (mac_ctx->lim.gLimAddtsSent && defer_msg) {
 		/*
@@ -2451,21 +2443,18 @@ void lim_log_session_states(struct mac_context *mac_ctx)
 {
 #ifdef WLAN_DEBUG
 	int i;
+	struct pe_session *session;
 
 	for (i = 0; i < mac_ctx->lim.maxBssId; i++) {
-		if (mac_ctx->lim.gpSession[i].valid) {
-			pe_debug("sysRole(%d) Session (%d)",
-				mac_ctx->lim.gLimSystemRole, i);
-			pe_debug("SME: Curr %s,Prev %s,MLM: Curr %s,Prev %s",
-				lim_sme_state_str(
-				mac_ctx->lim.gpSession[i].limSmeState),
-				lim_sme_state_str(
-				mac_ctx->lim.gpSession[i].limPrevSmeState),
-				lim_mlm_state_str(
-				mac_ctx->lim.gpSession[i].limMlmState),
-				lim_mlm_state_str(
-				mac_ctx->lim.gpSession[i].limPrevMlmState));
-		}
+		if (!mac_ctx->lim.gpSession[i].valid)
+			continue;
+
+		session = &mac_ctx->lim.gpSession[i];
+		pe_debug("session %d SME: Curr %s,Prev %s,MLM: Curr %s,Prev %s",
+			 i, lim_sme_state_str(session->limSmeState),
+			 lim_sme_state_str(session->limPrevSmeState),
+			 lim_mlm_state_str(session->limMlmState),
+			 lim_mlm_state_str(session->limPrevMlmState));
 	}
 #endif
 }

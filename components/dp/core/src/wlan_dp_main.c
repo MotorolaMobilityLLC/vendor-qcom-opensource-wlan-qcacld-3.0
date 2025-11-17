@@ -38,6 +38,7 @@
 #include <htc_api.h>
 #include <cdp_txrx_cmn_reg.h>
 #include <cdp_txrx_bus.h>
+#include <cdp_txrx_misc.h>
 #if defined(WLAN_DP_PROFILE_SUPPORT) || defined(FEATURE_DIRECT_LINK)
 #include "cdp_txrx_ctrl.h"
 #endif
@@ -877,6 +878,491 @@ static void dp_set_rx_mode_value(struct wlan_dp_psoc_context *dp_ctx)
 		dp_ctx->rps, dp_ctx->dynamic_rps);
 }
 
+#ifdef WLAN_DP_AFFINITY_OVERRIDE_FEATURE
+/**
+ * enum dp_affinity_type - DP affinity type
+ * @DP_RX_INTR_AFFN: RX Interrupt affinity
+ * @DP_TX_COMP_INTR_AFFN: TX completion affinity
+ * @DP_RX_THREAD_AFFN: Rx Thread affinity
+ * @DP_NAPI_RX_THREAD_AFFN: NAPI Rx Thread affinity
+ * @DP_AFFINITY_TYPE_MAX: Max count of affinity type
+ */
+enum dp_affinity_type {
+	DP_RX_INTR_AFFN,
+	DP_TX_COMP_INTR_AFFN,
+	DP_RX_THREAD_AFFN,
+	DP_NAPI_RX_THREAD_AFFN,
+	DP_AFFINITY_TYPE_MAX
+};
+
+static const uint8_t dp_affn_type_shifts[DP_AFFINITY_TYPE_MAX] = {
+	/*RX INTR shift*/
+	0,
+	/*TX completion INTR shift*/
+	8,
+	/*RX thread affinity shift*/
+	16,
+	/*NAPI RX thread affinity shift*/
+	24
+};
+
+/**
+ * dp_affn_type_to_str() - Function to get dp affinity type string
+ * @affn_type: affinity type
+ *
+ * Return: affinity type string.
+ */
+static const char *dp_affn_type_to_str(enum dp_affinity_type affn_type)
+{
+	switch (affn_type) {
+	case DP_RX_INTR_AFFN:
+		return "RX_INTR";
+	case DP_TX_COMP_INTR_AFFN:
+		return "TX_COMP_INTR";
+	case DP_RX_THREAD_AFFN:
+		return "RX_THREAD";
+	case DP_NAPI_RX_THREAD_AFFN:
+		return "NAPI_RX_THREAD";
+	default:
+		return "INVALID AFFN";
+	}
+}
+
+/**
+ * dp_affn_override_tput_lvl_to_str() - Function to get dp afffinity override
+ * throughput level string
+ * @tput_level: Throughput level
+ *
+ * Return: DP affinity override throughput level string.
+ */
+static const char *dp_affn_override_tput_lvl_to_str(
+	enum dp_affn_override_tput_level tput_level)
+{
+	switch (tput_level) {
+	case DP_AFFN_OVERRIDE_TPUT_LEVEL_IDLE:
+		return "IDLE";
+	case DP_AFFN_OVERRIDE_TPUT_LEVEL_LOW:
+		return "LOW";
+	case DP_AFFN_OVERRIDE_TPUT_LEVEL_MID:
+		return "MID";
+	case DP_AFFN_OVERRIDE_TPUT_LEVEL_HIGH:
+		return "HIGH";
+	default:
+		return "INVALID";
+	}
+}
+
+/**
+ * dp_affn_override_print_params() - Function to print dp affinity override
+ * parameters.
+ * @dp_ctx: DP context
+ *
+ * Return: None
+ */
+static inline void dp_affn_override_print_params(
+	struct wlan_dp_psoc_context *dp_ctx)
+{
+	uint8_t t_lvl, affn_type;
+
+	struct dp_affn_override_params *affn_param =
+					&dp_ctx->dp_affn_override_params;
+	uint32_t cpu_mask;
+
+	for (affn_type = 0; affn_type < DP_AFFINITY_TYPE_MAX;
+			affn_type++) {
+		dp_info("DP affinity type %s", dp_affn_type_to_str(affn_type));
+		for (t_lvl = 0; t_lvl < DP_AFFN_OVERRIDE_MAX_TPUT_LEVELS;
+			t_lvl++) {
+			dp_info("DP AFFN override tput level %s",
+				dp_affn_override_tput_lvl_to_str(t_lvl));
+			switch (affn_type) {
+			case DP_RX_INTR_AFFN:
+				cpu_mask =
+				affn_param->dp_affn_override_rx_intr_mask[
+									t_lvl];
+				dp_info("CPU MASK: 0x%x", cpu_mask);
+				break;
+			case DP_TX_COMP_INTR_AFFN:
+				cpu_mask =
+				affn_param->dp_affn_override_tx_comp_mask[
+									t_lvl];
+				dp_info("CPU MASK: 0x%x", cpu_mask);
+				break;
+			case DP_RX_THREAD_AFFN:
+				cpu_mask =
+				affn_param->dp_affn_override_rx_thread_mask[
+									t_lvl];
+				dp_info("CPU MASK: 0x%x", cpu_mask);
+				break;
+			case DP_NAPI_RX_THREAD_AFFN:
+				cpu_mask =
+				affn_param->dp_affn_override_napi_rx_thread_mask
+									[t_lvl];
+				dp_info("CPU MASK: 0x%x", cpu_mask);
+				break;
+			default:
+				dp_info("Error: Other DP affinity type\n");
+			}
+		}
+	}
+}
+
+/**
+ * dp_configure_affn_override_mask() - Function to extract and construct
+ * cpu bitmask for DP affinity override mask
+ * @dp_affn_mask: 32 bit affinity mask
+ * @shift: shift value based on affinity type
+ * @cpu_mask: pointer to cpu mask for a particular affinity
+ * @affn_type: affinity type
+ * @tput_level: throughput level
+ *
+ * Return: None
+ */
+static inline void dp_configure_affn_override_mask(
+	uint32_t dp_affn_mask,
+	uint8_t shift,
+	uint32_t *cpu_mask,
+	enum dp_affinity_type affn_type,
+	enum dp_affn_override_tput_level tput_level)
+{
+	unsigned int cpus;
+	uint32_t cpu_bitmask_new = 0;
+	uint32_t default_mask = 0;
+	int package_id;
+	uint8_t cluster_id, affinity;
+	uint32_t cpu_clusterwise_mask, start_cpu_id;
+	bool use_default = (tput_level == DP_AFFN_OVERRIDE_TPUT_LEVEL_IDLE);
+	qdf_cpu_mask *temp_cpu_mask;
+
+	if (!use_default) {
+		affinity = GET_AFFINITY(dp_affn_mask, shift);
+		cluster_id = GET_CLUSTER_CONFIG(affinity);
+		cpu_clusterwise_mask = GET_CPU_CONFIG(affinity);
+	}
+
+	qdf_for_each_possible_cpu(cpus) {
+		package_id = qdf_topology_physical_package_id(cpus);
+		if (package_id < 0)
+			continue;
+
+		/* Build default mask (little cluster) for irqs,
+		 * for dp rx threads affine to all cpus.
+		 */
+		if (affn_type == DP_RX_THREAD_AFFN)
+			default_mask |= BIT(cpus);
+		else if (package_id == CPU_CLUSTER_TYPE_LITTLE)
+			default_mask |= BIT(cpus);
+
+		if (!use_default && package_id == cluster_id) {
+			/* If cpu_clusterwise_mask is 0,
+			 * set all CPUs belonging to this cluster
+			 */
+			if (cpu_clusterwise_mask == 0) {
+				cpu_bitmask_new |= BIT(cpus);
+			} else {
+				temp_cpu_mask =
+					qdf_topology_cluster_cpumask(cpus);
+				start_cpu_id =
+					qdf_cpumask_first(temp_cpu_mask);
+
+				if ((cpu_clusterwise_mask << start_cpu_id) &
+				    BIT(cpus))
+					cpu_bitmask_new |= BIT(cpus);
+			}
+		}
+	}
+
+	/* Use default mask if mask is empty */
+	if (!cpu_bitmask_new) {
+		if (!use_default) {
+			dp_info("Invalid cluster %u for affn %s tput_lvl %s",
+				cluster_id, dp_affn_type_to_str(affn_type),
+				dp_affn_override_tput_lvl_to_str(tput_level));
+		}
+		cpu_bitmask_new = default_mask;
+	}
+
+	*cpu_mask = cpu_bitmask_new;
+}
+
+/**
+ * dp_affinity_override_params_init() - Function to init DP affinity
+ * override parameters
+ * @dp_ctx: DP psoc context
+ *
+ * Return: None
+ */
+static inline void dp_affinity_override_params_init(
+	struct wlan_dp_psoc_context *dp_ctx)
+{
+	struct wlan_dp_psoc_cfg *dp_cfg = &dp_ctx->dp_cfg;
+	uint8_t tput_lvl, affn_type;
+	uint32_t dp_affn_override_masks[
+			DP_AFFN_OVERRIDE_MAX_TPUT_LEVELS] = {
+		0,
+		dp_cfg->dp_affn_override_low_tput_mask,
+		dp_cfg->dp_affn_override_mid_tput_mask,
+		dp_cfg->dp_affn_override_high_tput_mask
+	};
+
+	struct dp_affn_override_params *dp_affn_param =
+					&dp_ctx->dp_affn_override_params;
+
+	uint32_t *cpu_mask_params[DP_AFFINITY_TYPE_MAX][
+					DP_AFFN_OVERRIDE_MAX_TPUT_LEVELS] = {
+		{
+			&dp_affn_param->dp_affn_override_rx_intr_mask[
+					DP_AFFN_OVERRIDE_TPUT_LEVEL_IDLE],
+			&dp_affn_param->dp_affn_override_rx_intr_mask[
+					DP_AFFN_OVERRIDE_TPUT_LEVEL_LOW],
+			&dp_affn_param->dp_affn_override_rx_intr_mask[
+					DP_AFFN_OVERRIDE_TPUT_LEVEL_MID],
+			&dp_affn_param->dp_affn_override_rx_intr_mask[
+					DP_AFFN_OVERRIDE_TPUT_LEVEL_HIGH]
+		},
+		{
+			&dp_affn_param->dp_affn_override_tx_comp_mask[
+					DP_AFFN_OVERRIDE_TPUT_LEVEL_IDLE],
+			&dp_affn_param->dp_affn_override_tx_comp_mask[
+					DP_AFFN_OVERRIDE_TPUT_LEVEL_LOW],
+			&dp_affn_param->dp_affn_override_tx_comp_mask[
+					DP_AFFN_OVERRIDE_TPUT_LEVEL_MID],
+			&dp_affn_param->dp_affn_override_tx_comp_mask[
+					DP_AFFN_OVERRIDE_TPUT_LEVEL_HIGH],
+		},
+		{
+			&dp_affn_param->dp_affn_override_rx_thread_mask[
+					DP_AFFN_OVERRIDE_TPUT_LEVEL_IDLE],
+			&dp_affn_param->dp_affn_override_rx_thread_mask[
+					DP_AFFN_OVERRIDE_TPUT_LEVEL_LOW],
+			&dp_affn_param->dp_affn_override_rx_thread_mask[
+					DP_AFFN_OVERRIDE_TPUT_LEVEL_MID],
+			&dp_affn_param->dp_affn_override_rx_thread_mask[
+					DP_AFFN_OVERRIDE_TPUT_LEVEL_HIGH],
+		},
+		{
+			&dp_affn_param->dp_affn_override_napi_rx_thread_mask[
+					DP_AFFN_OVERRIDE_TPUT_LEVEL_IDLE],
+			&dp_affn_param->dp_affn_override_napi_rx_thread_mask[
+					DP_AFFN_OVERRIDE_TPUT_LEVEL_LOW],
+			&dp_affn_param->dp_affn_override_napi_rx_thread_mask[
+					DP_AFFN_OVERRIDE_TPUT_LEVEL_MID],
+			&dp_affn_param->dp_affn_override_napi_rx_thread_mask[
+					DP_AFFN_OVERRIDE_TPUT_LEVEL_HIGH],
+		}
+
+	};
+	for (affn_type = 0; affn_type < DP_AFFINITY_TYPE_MAX;
+		affn_type++) {
+		for (tput_lvl = 0;
+		     tput_lvl < DP_AFFN_OVERRIDE_MAX_TPUT_LEVELS; tput_lvl++) {
+			dp_configure_affn_override_mask(
+				dp_affn_override_masks[tput_lvl],
+				dp_affn_type_shifts[affn_type],
+				cpu_mask_params[affn_type][tput_lvl],
+				affn_type, tput_lvl);
+			}
+	}
+}
+
+void dp_affn_override_init(struct wlan_objmgr_psoc *psoc)
+{
+	struct wlan_dp_psoc_context *dp_ctx = dp_psoc_get_priv(psoc);
+
+	if (wlan_dp_cfg_is_affn_override_enabled(&dp_ctx->dp_cfg)) {
+		dp_info("DP affinity override is enabled\n");
+		hif_set_affn_override_enabled(dp_ctx->hif_handle, true);
+	} else {
+		dp_info("DP affinity override is disabled\n");
+		hif_set_affn_override_enabled(dp_ctx->hif_handle, false);
+		return;
+	}
+
+	dp_affinity_override_params_init(dp_ctx);
+	dp_affn_override_print_params(dp_ctx);
+
+	dp_ctx->dp_affn_override_curr_tput_level = -1;
+	qdf_cpumask_clear(&dp_ctx->rx_thread_cpu_mask);
+}
+
+/**
+ * dp_affn_override_cfg_init() - DP affinity override cfg init
+ * @config: SoC CFG config
+ * @psoc: Objmgr PSoC handle
+ *
+ * Return: None
+ */
+static inline
+void dp_affn_override_cfg_init(
+	struct wlan_dp_psoc_cfg *config,
+	struct wlan_objmgr_psoc *psoc)
+{
+	config->dp_affn_override_enabled = cfg_get(
+						psoc,
+						CFG_DP_AFFN_OVERRIDE_ENABLE);
+
+	config->dp_affn_override_high_threshold =
+					cfg_get(
+					psoc,
+					CFG_DP_AFFN_OVERRIDE_HIGH_THRESHOLD);
+	config->dp_affn_override_mid_threshold =
+				cfg_get(
+				psoc,
+				CFG_DP_AFFN_OVERRIDE_MID_THRESHOLD);
+	config->dp_affn_override_low_threshold =
+					cfg_get(
+					psoc,
+					CFG_DP_AFFN_OVERRIDE_LOW_THRESHOLD);
+
+	config->dp_affn_override_low_tput_mask =
+					cfg_get(
+					psoc,
+					CFG_DP_AFFN_OVERRIDE_LOW_TPUT_MASK);
+	config->dp_affn_override_mid_tput_mask =
+					cfg_get(
+					psoc,
+					CFG_DP_AFFN_OVERRIDE_MEDIUM_TPUT_MASK);
+	config->dp_affn_override_high_tput_mask =
+					cfg_get(
+					psoc,
+					CFG_DP_AFFN_OVERRIDE_HIGH_TPUT_MASK);
+}
+
+/**
+ * dp_affn_override_set_rx_thread_affinity() - Wrapper Function to set affinity
+ * for dp rx threads.
+ * @dp_ctx: DP context
+ * @cpu_mask: cpu bit mask
+ *
+ * Return: None
+ */
+static inline void dp_affn_override_set_rx_thread_affinity(
+	struct wlan_dp_psoc_context *dp_ctx,
+	uint32_t cpu_mask)
+{
+	qdf_cpu_mask new_cpu_mask;
+	unsigned int cpus;
+
+	if (!cpu_mask)
+		return;
+
+	qdf_cpumask_clear(&new_cpu_mask);
+
+	qdf_for_each_possible_cpu(cpus) {
+		if (BIT(cpus) & cpu_mask)
+			qdf_cpumask_set_cpu(cpus, &new_cpu_mask);
+		}
+
+	if (!qdf_cpumask_equal(&dp_ctx->rx_thread_cpu_mask, &new_cpu_mask)) {
+		dp_debug("Affining DP RX threads to cpumask %*pbl",
+			 qdf_cpumask_pr_args(&new_cpu_mask));
+		qdf_cpumask_copy(&dp_ctx->rx_thread_cpu_mask, &new_cpu_mask);
+		dp_txrx_set_cpu_mask(dp_ctx->cdp_soc, &new_cpu_mask);
+	} else {
+		dp_info_rl("Skip affining dp rx threads same mask %*pbl",
+			   qdf_cpumask_pr_args(&new_cpu_mask));
+	}
+}
+
+/**
+ * dp_affn_override_compute_tput_level() - Function to compute tput level
+ * based on total number of packets received.
+ * @dp_ctx: Dp context
+ * @total_packets: total packets(tx+rx)
+ *
+ * Return: dp affinity override throughput level calculated based on threshold
+ */
+static inline enum dp_affn_override_tput_level dp_affn_override_compute_tput_level(
+	struct wlan_dp_psoc_context *dp_ctx,
+	uint64_t total_packets)
+{
+	enum dp_affn_override_tput_level tput_level;
+
+	if (total_packets > dp_ctx->dp_cfg.dp_affn_override_high_threshold)
+		tput_level = DP_AFFN_OVERRIDE_TPUT_LEVEL_HIGH;
+	else if (total_packets > dp_ctx->dp_cfg.dp_affn_override_mid_threshold)
+		tput_level = DP_AFFN_OVERRIDE_TPUT_LEVEL_MID;
+	else if (total_packets > dp_ctx->dp_cfg.dp_affn_override_low_threshold)
+		tput_level = DP_AFFN_OVERRIDE_TPUT_LEVEL_LOW;
+	else
+		tput_level = DP_AFFN_OVERRIDE_TPUT_LEVEL_IDLE;
+
+	return tput_level;
+}
+
+/**
+ * dp_set_affinity_override() - Function to set affinity based on throughput
+ * level.
+ * @dp_ctx: Dp context
+ * @dp_affn_override_tput_lvl: DP affinity override throughput level
+ *
+ * Return: None
+ */
+static inline void dp_set_affinity_override(
+	struct wlan_dp_psoc_context *dp_ctx,
+	enum dp_affn_override_tput_level dp_affn_override_tput_lvl)
+{
+	ol_txrx_soc_handle soc = cds_get_context(QDF_MODULE_ID_SOC);
+	struct dp_affn_override_params *affn_param =
+					&dp_ctx->dp_affn_override_params;
+
+	if (!(dp_affn_override_tput_lvl >= DP_AFFN_OVERRIDE_TPUT_LEVEL_IDLE &&
+	      dp_affn_override_tput_lvl < DP_AFFN_OVERRIDE_MAX_TPUT_LEVELS))
+		return;
+
+	uint32_t rx_intr_affn_mask =
+			affn_param->dp_affn_override_rx_intr_mask[
+					dp_affn_override_tput_lvl];
+	uint32_t tx_comp_affn_mask =
+			affn_param->dp_affn_override_tx_comp_mask[
+					dp_affn_override_tput_lvl];
+	uint32_t rx_thread_affn_mask =
+			affn_param->dp_affn_override_rx_thread_mask[
+					dp_affn_override_tput_lvl];
+	uint32_t napi_rx_thread_affn_mask =
+			affn_param->dp_affn_override_napi_rx_thread_mask[
+					dp_affn_override_tput_lvl];
+
+	/* Set RX interrupt affinity */
+	hif_set_grp_affinity_cpumaskwise(
+		dp_ctx->hif_handle, cdp_get_rx_rings_grp_bitmap(soc),
+		rx_intr_affn_mask, napi_rx_thread_affn_mask);
+	/* Set tx completion interrupt affinity */
+	hif_set_grp_affinity_cpumaskwise(
+		dp_ctx->hif_handle, cdp_get_tx_rings_grp_bitmap(soc),
+		tx_comp_affn_mask, 0);
+	/* Set RX thread affinity */
+	dp_affn_override_set_rx_thread_affinity(dp_ctx, rx_thread_affn_mask);
+}
+
+void wlan_dp_affn_override_handler(
+	struct wlan_dp_psoc_context *dp_ctx,
+	uint64_t total_packets)
+{
+	enum dp_affn_override_tput_level tput_level_calc;
+	static enum dp_affn_override_tput_level prev_tput_level =
+					DP_AFFN_OVERRIDE_TPUT_LEVEL_IDLE;
+
+	tput_level_calc = dp_affn_override_compute_tput_level(
+					dp_ctx, total_packets);
+	if (dp_ctx->dp_affn_override_curr_tput_level != tput_level_calc) {
+		dp_info("total packets: %llu, tput level: %s ",
+			total_packets,
+			dp_affn_override_tput_lvl_to_str(tput_level_calc));
+		dp_set_affinity_override(dp_ctx,
+					 tput_level_calc);
+		prev_tput_level = tput_level_calc;
+		dp_ctx->dp_affn_override_curr_tput_level = tput_level_calc;
+	}
+}
+
+#else
+static inline
+void dp_affn_override_cfg_init(
+	struct wlan_dp_psoc_cfg *config,
+	struct wlan_objmgr_psoc *psoc)
+{}
+#endif /*WLAN_DP_AFFINITY_OVERRIDE_FEATURE*/
 #ifdef FEATURE_DIRECT_LINK
 static
 void dp_direct_link_cfg_init(struct wlan_dp_psoc_cfg *config,
@@ -965,6 +1451,7 @@ static void dp_cfg_init(struct wlan_dp_psoc_context *ctx)
 	dp_nud_tracking_cfg_update(config, psoc);
 	dp_trace_cfg_update(config, psoc);
 	dp_fisa_cfg_init(config, psoc);
+	dp_affn_override_cfg_init(config, psoc);
 	dp_direct_link_cfg_init(config, psoc);
 	wlan_dp_stc_cfg_init(config, psoc);
 	dp_ndp_bw_flow_ctrl_cfg_init(config, psoc);
@@ -3151,7 +3638,6 @@ void __wlan_dp_update_def_link(struct wlan_objmgr_psoc *psoc,
 	struct wlan_dp_intf *dp_intf;
 	struct wlan_dp_link *dp_link;
 	struct wlan_dp_psoc_context *dp_ctx;
-	struct qdf_mac_addr zero_addr = QDF_MAC_ADDR_ZERO_INIT;
 
 	dp_ctx =  dp_psoc_get_priv(psoc);
 
@@ -3178,17 +3664,17 @@ void __wlan_dp_update_def_link(struct wlan_objmgr_psoc *psoc,
 	}
 
 	dp_info("Update failed dp_intf %pK(" QDF_MAC_ADDR_FMT ") from %pK("
-		QDF_MAC_ADDR_FMT ") to %pK(" QDF_MAC_ADDR_FMT ") (intf %pK("
-		QDF_MAC_ADDR_FMT ") id %d) ",
+		QDF_MAC_ADDR_FMT ") to id %d) ",
 		dp_intf, QDF_MAC_ADDR_REF(dp_intf->mac_addr.bytes),
 		dp_intf->def_link,
 		QDF_MAC_ADDR_REF(dp_intf->def_link->mac_addr.bytes),
-		dp_link, dp_link ? QDF_MAC_ADDR_REF(dp_link->mac_addr.bytes) :
-					QDF_MAC_ADDR_REF(zero_addr.bytes),
-		dp_link ? dp_link->dp_intf : NULL,
-		dp_link ? QDF_MAC_ADDR_REF(dp_link->dp_intf->mac_addr.bytes) :
-				QDF_MAC_ADDR_REF(zero_addr.bytes),
 		dp_link ? dp_link->link_id : WLAN_INVALID_LINK_ID);
+	if (dp_link)
+		dp_info("with %pK(" QDF_MAC_ADDR_FMT ") (intf %pK("
+			QDF_MAC_ADDR_FMT ")",
+			dp_link, QDF_MAC_ADDR_REF(dp_link->mac_addr.bytes),
+			dp_link->dp_intf,
+			QDF_MAC_ADDR_REF(dp_link->dp_intf->mac_addr.bytes));
 }
 
 #ifdef WLAN_FEATURE_DYNAMIC_RX_AGGREGATION

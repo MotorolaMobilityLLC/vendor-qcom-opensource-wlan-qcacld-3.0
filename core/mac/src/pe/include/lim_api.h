@@ -48,15 +48,17 @@
 #define limResetHBPktCount(pe_session)   (pe_session->LimRxedBeaconCntDuringHB = 0)
 
 /* Useful macros for fetching various states in mac->lim */
-/* gLimSystemRole */
-#define GET_LIM_SYSTEM_ROLE(pe_session)      (pe_session->limSystemRole)
-#define LIM_IS_AP_ROLE(pe_session)           (GET_LIM_SYSTEM_ROLE(pe_session) == eLIM_AP_ROLE)
-#define LIM_IS_STA_ROLE(pe_session)          (GET_LIM_SYSTEM_ROLE(pe_session) == eLIM_STA_ROLE)
-#define LIM_IS_UNKNOWN_ROLE(pe_session)      (GET_LIM_SYSTEM_ROLE(pe_session) == eLIM_UNKNOWN_ROLE)
-#define LIM_IS_P2P_DEVICE_ROLE(pe_session)   (GET_LIM_SYSTEM_ROLE(pe_session) == eLIM_P2P_DEVICE_ROLE)
-#define LIM_IS_P2P_DEVICE_GO(pe_session)     (GET_LIM_SYSTEM_ROLE(pe_session) == eLIM_P2P_DEVICE_GO)
-#define LIM_IS_NDI_ROLE(pe_session) \
-		(GET_LIM_SYSTEM_ROLE(pe_session) == eLIM_NDI_ROLE)
+#define GET_LIM_BSS_TYPE(_pe_session)      ((_pe_session)->bssType)
+#define LIM_IS_AP_ROLE(_pe_session) \
+	(GET_LIM_BSS_TYPE(_pe_session) == eSIR_INFRA_AP_MODE)
+#define LIM_IS_STA_ROLE(_pe_session) \
+	(GET_LIM_BSS_TYPE(_pe_session) == eSIR_INFRASTRUCTURE_MODE)
+#define LIM_IS_UNKNOWN_ROLE(_pe_session) \
+	(GET_LIM_BSS_TYPE(_pe_session) == eSIR_UNKNOWN_MODE)
+#define LIM_IS_NDI_ROLE(_pe_session) \
+	(GET_LIM_BSS_TYPE(_pe_session) == eSIR_NDI_MODE)
+#define LIM_IS_MONITOR_ROLE(_pe_session) \
+	(GET_LIM_BSS_TYPE(_pe_session) == eSIR_MONITOR_MODE)
 /* gLimSmeState */
 #define GET_LIM_SME_STATE(mac)                 (mac->lim.gLimSmeState)
 #define SET_LIM_SME_STATE(mac, state)          (mac->lim.gLimSmeState = state)
@@ -699,34 +701,11 @@ bool lim_enable_cts_to_self_for_exempted_iot_ap(
  *
  * Return: qdf status
  */
-QDF_STATUS
-lim_fill_pe_session(struct mac_context *mac_ctx,
-		    struct pe_session *session,
-		    struct bss_description *bss_desc,
-		    enum wlan_phymode phy_mode,
-		    enum wlan_status_code *req_fail_status_code);
-
-/**
- * lim_update_omn_ie_ch_width() - update omn_ie_ch_width in struct
- * assoc_channel_info while processing bcn/probe resp/assoc resp/re-assoc resp
- * @vdev: VDEV object manager
- * @ch_width: ch_width present in OMN IE
- *
- * Return: none
- */
-void lim_update_omn_ie_ch_width(struct wlan_objmgr_vdev *vdev,
-				enum phy_ch_width ch_width);
-
-/**
- * lim_update_bcn_op_ch_width() - update beacon channel width in struct
- * assoc_channel_info while processing bcn/probe resp
- * @vdev: VDEV object manager
- * @ch_width: ch_width present in beacon eht/he/vht op IE and ht info IE
- *
- * Return: none
- */
-void lim_update_bcn_op_ch_width(struct wlan_objmgr_vdev *vdev,
-				enum phy_ch_width ch_width);
+QDF_STATUS lim_fill_pe_session(struct mac_context *mac_ctx,
+			       struct pe_session *session,
+			       struct bss_description *bss_desc,
+			       enum wlan_phymode phy_mode,
+			       enum wlan_status_code *req_fail_status_code);
 
 /**
  * lim_is_he_dynamic_smps_enabled() - Check if Dynamic SMPS enabled in HE caps
@@ -778,11 +757,11 @@ lim_add_bcn_probe(struct wlan_objmgr_pdev *pdev, uint8_t *bcn_probe,
  *
  * Return: qdf_status
  */
-QDF_STATUS
-lim_update_mlo_mgr_info(struct mac_context *mac_ctx,
-			struct wlan_objmgr_vdev *vdev,
-			struct qdf_mac_addr *link_addr, uint8_t link_id,
-			uint16_t freq);
+QDF_STATUS lim_update_mlo_mgr_info(struct mac_context *mac_ctx,
+				   struct wlan_objmgr_vdev *vdev,
+				   struct qdf_mac_addr *link_addr,
+				   uint8_t link_id, uint16_t freq);
+
 /**
  * lim_gen_link_specific_probe_rsp() - Generate link specific prb response
  * @mac_ctx: Pointer to mac context
@@ -836,11 +815,10 @@ lim_add_bcn_probe(struct wlan_objmgr_pdev *pdev, uint8_t *bcn_probe,
 	return QDF_STATUS_E_NOSUPPORT;
 }
 
-static inline QDF_STATUS
-lim_update_mlo_mgr_info(struct mac_context *mac_ctx,
-			struct wlan_objmgr_vdev *vdev,
-			struct qdf_mac_addr *link_addr, uint8_t link_id,
-			uint16_t freq)
+static inline QDF_STATUS lim_update_mlo_mgr_info(struct mac_context *mac_ctx,
+						 struct wlan_objmgr_vdev *vdev,
+						 struct qdf_mac_addr *link_addr,
+						 uint8_t link_id, uint16_t freq)
 {
 	return QDF_STATUS_SUCCESS;
 }
@@ -1122,5 +1100,56 @@ QDF_STATUS lim_ll_sap_notify_chan_switch_started(struct wlan_objmgr_vdev *vdev)
 	return QDF_STATUS_E_NOSUPPORT;
 }
 #endif
+
+/**
+ * lim_cfg_dsmps_for_iot_ap() - Configure dynamic SMPS for IOT AP
+ * @mac_ctx: mac context
+ * @session: pe session
+ * @bss_desc: bss descriptor
+ * @is_roaming: is roaming
+ *
+ * Configure DSMPS based on allowlist and denylist.
+ *
+ * Configuration Priority:
+ * - If allowlist is configured (non-empty), use allowlist logic
+ * - If allowlist is not configured (empty), use denylist logic
+ *
+ * Allowlist Solution:
+ * ==================
+ * Initial Connection:
+ *   1. AP not in allowlist:
+ *      - Send VDEV param 0x0 to disable DSMPS
+ *
+ *   2. AP in allowlist AND in vendor RSSI OUI list:
+ *      - Send VDEV param DSMPS_EN | DSMPS_BASE_ON_RSSI_EN to enable DSMPS with
+ *      - RSSI-based control
+ *
+ *   3. AP in allowlist AND NOT in vendor RSSI OUI list:
+ *      - Send VDEV param DSMPS_EN to enable DSMPS without RSSI-based control
+ *
+ * Roaming:
+ *   - Always send VDEV param 0x0 to disable DSMPS after roaming
+ *     (regardless of AP's presence in allowlist or RSSI OUI list)
+ *
+ * Denylist Solution:
+ * ==================
+ * Initial Connection or Roaming:
+ *   1. AP in denylist:
+ *      - Send VDEV param 0x0 to disable DSMPS
+ *
+ *   2. AP not in denylist AND in vendor RSSI OUI list:
+ *      - Send VDEV param DSMPS_EN | DSMPS_BASE_ON_RSSI_EN to enable DSMPS with
+ *      - RSSI-based control
+ *
+ *   3. AP not in denylist AND NOT in vendor RSSI OUI list:
+ *      - Send VDEV param DSMPS_EN to enable DSMPS without RSSI-based control
+ *
+ * Return: None
+ */
+void
+lim_cfg_dsmps_for_iot_ap(struct mac_context *mac_ctx,
+			 struct pe_session *session,
+			 struct bss_description *bss_desc,
+			 bool is_roaming);
 /************************************************************/
 #endif /* __LIM_API_H */

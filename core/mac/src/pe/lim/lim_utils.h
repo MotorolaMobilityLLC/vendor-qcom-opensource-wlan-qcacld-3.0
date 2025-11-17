@@ -33,7 +33,6 @@
 #include "sir_debug.h"
 
 #include "lim_types.h"
-#include "lim_scan_result_utils.h"
 #include "lim_timer_utils.h"
 #include "lim_trace.h"
 #include "include/wlan_vdev_mlme.h"
@@ -55,8 +54,11 @@
 #define LIM_SPECTRUM_MANAGEMENT_BIT_MASK          0x0100
 #define LIM_RRM_BIT_MASK                          0x1000
 #define LIM_SHORT_PREAMBLE_BIT_MASK               0x0020
+#define LIM_SHORT_SLOT_TIME_MASK                  0x0400
 #define LIM_IMMEDIATE_BLOCK_ACK_MASK              0x8000
 #define LIM_MAX_REASSOC_RETRY_LIMIT            2
+
+#define LIM_QOS_AP_SUPPORTS_APSD                  0x80
 
 #define VHT_MCS_3x3_MASK    0x30
 #define VHT_MCS_2x2_MASK    0x0C
@@ -509,9 +511,45 @@ void lim_decide_sta_protection(struct mac_context *mac,
 		tpSchBeaconStruct pBeaconStruct,
 		tpUpdateBeaconParams pBeaconParams,
 		struct pe_session *pe_session);
+
+/**
+ * lim_decide_sta_protection_on_assoc() - Configure protection settings during
+ * STA association
+ * @mac: Pointer to the MAC context
+ * @pe_session: Pointer to the PE session context
+ * @bss_desc: Pointer to the BSS description containing beacon IEs
+
+ * This function determines and sets protection-related parameters for a STA
+ * during association based on the operating band (2.4 GHz or 5 GHz), PHY mode,
+ * and beacon IEs received from the AP. It updates the session's beaconParams
+ * structure to reflect coexistence requirements with legacy devices (11b, 11g),
+ * HT20 coexistence, and other protection mechanisms.
+
+ * Key decisions made include:
+ * - Whether protection is needed from 11b (llbCoexist), 11g (llgCoexist),
+ *   or HT20 (ht20Coexist)
+ * - Whether RIFS mode, non-GF device presence, and L-SIG TXOP protection
+ *   are supported
+ * - Whether OBSS non-HT STA is present (gHTObssMode)
+
+ * Assumptions:
+ * - bss_desc->bcn_ies is valid and populated with beacon IEs
+ * - pe_session is initialized and contains valid HT capability flags
+ * - mac->lim.cfgProtection contains configuration flags for protection policies
+ * - Function is invoked only when protection control is enabled
+
+ * Limitations:
+ * - Some logic (e.g., ERP protection) is not sessionized and may need
+ *   future refactoring
+ * - The function assumes that PHY mode and RF band are correctly derived
+ *   from session context
+ *
+ * This function does not return a value; it directly modifies
+ * the pe_session->beaconParams.
+ */
 void lim_decide_sta_protection_on_assoc(struct mac_context *mac,
-		tpSchBeaconStruct pBeaconStruct,
-		struct pe_session *pe_session);
+					struct pe_session *pe_session,
+					struct bss_description *bss_desc);
 
 /**
  * lim_get_cb_mode_for_freq() - Get cb mode depending on the freq
@@ -780,17 +818,6 @@ QDF_STATUS lim_post_sm_state_update(struct mac_context *mac,
 
 void lim_delete_sta_context(struct mac_context *mac, struct scheduler_msg *limMsg);
 void lim_delete_dialogue_token_list(struct mac_context *mac);
-
-/**
- * lim_get_channel_from_beacon() - extract channel number
- * from beacon and convert to channel frequency
- * @mac: Pointer to Global MAC structure
- * @pBeacon: Pointer to beacon or probe rsp
- *
- * Return: channel frequency
- */
-uint32_t lim_get_channel_from_beacon(struct mac_context *mac,
-				     tpSchBeaconStruct pBeacon);
 
 /**
  * lim_get_nw_type() - Get type of the network from
@@ -1364,7 +1391,6 @@ QDF_STATUS lim_strip_ie(struct mac_context *mac_ctx,
  * lim_intersect_ap_he_caps() - Intersect AP capability with self STA capability
  * @session: pointer to PE session
  * @add_bss: pointer to ADD BSS params
- * @beacon: pointer to beacon
  * @assoc_rsp: pointer to assoc response
  * @bss_desc: pointer to BSS description
  *
@@ -1372,7 +1398,6 @@ QDF_STATUS lim_strip_ie(struct mac_context *mac_ctx,
  */
 void lim_intersect_ap_he_caps(struct pe_session *session,
 			      struct bss_params *add_bss,
-			      tSchBeaconStruct *pBeaconStruct,
 			      tpSirAssocRsp assoc_rsp,
 			      struct bss_description *bss_desc);
 
@@ -1469,6 +1494,15 @@ void lim_copy_join_req_he_cap(struct pe_session *session);
 void lim_log_he_6g_cap(struct mac_context *mac,
 		       tDot11fIEhe_6ghz_band_cap *he_6g_cap);
 
+static inline void lim_update_session_he_config_nss(struct mac_context *mac,
+						    struct pe_session *session,
+						    uint8_t tx_nss,
+						    uint8_t rx_nss)
+{
+	wlan_mlme_set_he_mcsset_for_nss(mac->mlme_cfg, &session->he_config,
+					tx_nss, rx_nss);
+}
+
 /**
  * lim_log_he_op() - Print HE Operation
  * @mac: pointer to MAC context
@@ -1528,14 +1562,14 @@ void lim_check_and_force_he_ldpc_cap(struct pe_session *session,
  * @sta_ds: pointer to sta dph hash table entry
  * @assoc_rsp: pointer to assoc response
  * @session_entry: pointer to PE session
- * @beacon: pointer to beacon
+ * @he_cap: Pointer to he caps from beacon
  *
  * Return: None
  */
 void lim_update_stads_he_caps(struct mac_context *mac_ctx,
 			      tpDphHashNode sta_ds, tpSirAssocRsp assoc_rsp,
 			      struct pe_session *session_entry,
-			      tSchBeaconStruct *beacon);
+			      tDot11fIEhe_cap *he_cap);
 
 /**
  * lim_update_usr_he_cap() - Update HE capability based on userspace
@@ -1580,12 +1614,12 @@ static inline bool lim_is_session_he_capable(struct pe_session *session)
 /**
  * lim_update_he_bw_cap_mcs(): Update he mcs map per bandwidth
  * @session_entry: pointer to PE session
- * @beacon: pointer to beacon
+ * @bcn_ies: Pointer to beacon IEs
  *
  * Return: None
  */
 void lim_update_he_bw_cap_mcs(struct pe_session *session,
-			      tSirProbeRespBeacon *beacon);
+			      tDot11fBeaconIEs *bcn_ies);
 
 static inline bool lim_is_he_6ghz_band(struct pe_session *session)
 {
@@ -1687,13 +1721,14 @@ QDF_STATUS lim_send_he_caps_ie(struct mac_context *mac_ctx,
 /**
  * lim_populate_he_mcs_per_bw() - pouldate HE mcs set per BW (le 80, 160, 80+80)
  * @mac_ctx: Global MAC context
- * @self_rx: self rx mcs set
- * @self_tx: self tx mcs set
+ * @supp_rx_mcs: Intersected final Rx MCS
+ * @supp_tx_mcs: Intersected final Tx MCS
  * @peer_rx: peer rx mcs set
  * @peer_tx: peer tx mcs set
- * @nss: nss
- * @cfg_rx_param: rx wni param to read
- * @cfg_tx_param: tx wni param to read
+ * @tx_nss: tx_nss
+ * @rx_nss: rx_nss
+ * @rx_mcs: self rx mcs set
+ * @tx_mcs: self tx mcs set
  *
  * MCS values are interpreted as in IEEE 11ax-D1.4 spec onwards
  * +-----------------------------------------------------+
@@ -1708,8 +1743,8 @@ QDF_STATUS lim_populate_he_mcs_per_bw(struct mac_context *mac_ctx,
 				      uint16_t *supp_rx_mcs,
 				      uint16_t *supp_tx_mcs,
 				      uint16_t peer_rx, uint16_t peer_tx,
-				      uint8_t nss, uint16_t rx_mcs,
-				      uint16_t tx_mcs);
+				      uint8_t tx_nss, uint8_t rx_nss,
+				      uint16_t rx_mcs, uint16_t tx_mcs);
 
 /**
  * lim_populate_he_mcs_set() - function to populate HE mcs rate set
@@ -1717,7 +1752,8 @@ QDF_STATUS lim_populate_he_mcs_per_bw(struct mac_context *mac_ctx,
  * @rates: pointer to supported rate set
  * @peer_vht_caps: pointer to peer HE capabilities
  * @session_entry: pe session entry
- * @nss: number of spatial streams
+ * @tx_nss: number of Tx spatial streams
+ * @rx_nss: number of Rx spatial streams
  *
  * Populates HE mcs rate set based on peer and self capabilities
  *
@@ -1727,7 +1763,7 @@ QDF_STATUS lim_populate_he_mcs_set(struct mac_context *mac_ctx,
 				   struct supported_rates *rates,
 				   tDot11fIEhe_cap *peer_he_caps,
 				   struct pe_session *session_entry,
-				   uint8_t nss);
+				   uint8_t tx_nss, uint8_t rx_nss);
 
 /**
  * lim_update_stads_he_6ghz_op() - Update sta ds channel info
@@ -1795,7 +1831,6 @@ static inline void lim_update_he_6gop_assoc_resp(
 
 static inline void lim_intersect_ap_he_caps(struct pe_session *session,
 					    struct bss_params *add_bss,
-					    tSchBeaconStruct *pBeaconStruct,
 					    tpSirAssocRsp assoc_rsp,
 					    struct bss_description *bss_desc)
 {
@@ -1813,7 +1848,7 @@ static inline void lim_update_stads_he_caps(struct mac_context *mac_ctx,
 					    tpDphHashNode sta_ds,
 					    tpSirAssocRsp assoc_rsp,
 					    struct pe_session *session_entry,
-					    tSchBeaconStruct *beacon)
+					    tDot11fIEhe_cap *he_cap)
 {
 	return;
 }
@@ -1834,6 +1869,13 @@ void lim_copy_bss_he_cap(struct pe_session *session)
 }
 
 static inline void lim_copy_join_req_he_cap(struct pe_session *session)
+{
+}
+
+static inline void lim_update_session_he_config_nss(struct mac_context *mac,
+						    struct pe_session *session,
+						    uint8_t tx_nss,
+						    uint8_t rx_nss)
 {
 }
 
@@ -1860,7 +1902,7 @@ static inline bool lim_is_session_he_capable(struct pe_session *session)
 }
 
 static inline void lim_update_he_bw_cap_mcs(struct pe_session *session,
-					    tSirProbeRespBeacon *beacon)
+					    tDot11fBeaconIEs *bcn_ies)
 {
 }
 
@@ -1923,7 +1965,7 @@ QDF_STATUS lim_populate_he_mcs_set(struct mac_context *mac_ctx,
 				   struct supported_rates *rates,
 				   tDot11fIEhe_cap *peer_he_caps,
 				   struct pe_session *session_entry,
-				   uint8_t nss)
+				   uint8_t tx_nss, uint8_t rx_nss)
 {
 	return QDF_STATUS_SUCCESS;
 }
@@ -2009,6 +2051,8 @@ QDF_STATUS lim_strip_eht_cap_ie(struct mac_context *mac_ctx,
  * @peer_eht_caps: pointer to peer EHT capabilities
  * @session_entry: pe session entry
  * @ch_width: channel width of the association
+ * @tx_nss: Number of Tx NSS
+ * @rx_nss: Number of Rx NSS
  * @is_2g: Is 2g band params
  *
  * Populates EHT mcs rate set based on peer and self capabilities
@@ -2020,17 +2064,17 @@ QDF_STATUS lim_populate_eht_mcs_set(struct mac_context *mac_ctx,
 				    tDot11fIEeht_cap *peer_eht_caps,
 				    struct pe_session *session_entry,
 				    enum phy_ch_width ch_width,
-				    bool is_2g);
+				    uint8_t tx_nss, uint8_t rx_nss, bool is_2g);
 
 /**
  * lim_update_eht_bw_cap_mcs(): Update eht mcs map per bandwidth
  * @session_entry: pointer to PE session
- * @beacon: pointer to beacon
+ * @bcn_ies: Pointer to beacon IEs
  *
  * Return: None
  */
 void lim_update_eht_bw_cap_mcs(struct pe_session *session,
-			       tSirProbeRespBeacon *beacon);
+			       tDot11fBeaconIEs *bcn_ies);
 
 /**
  * lim_add_self_eht_cap() - Copy EHT capability into add sta from PE session
@@ -2093,7 +2137,7 @@ void lim_add_eht_cap(struct mac_context *mac_ctx, struct pe_session *pe_session,
  */
 void lim_intersect_ap_eht_caps(struct pe_session *session,
 			       struct bss_params *add_bss,
-			       tSchBeaconStruct *pBeaconStruct,
+			       tDot11fBeaconIEs *beacon,
 			       tpSirAssocRsp assoc_rsp);
 
 /**
@@ -2262,6 +2306,14 @@ void lim_set_eht_caps(struct mac_context *mac, uint8_t *ie_start,
 QDF_STATUS lim_send_eht_caps_ie(struct mac_context *mac_ctx,
 				enum QDF_OPMODE device_mode,
 				uint8_t vdev_id);
+
+static inline void lim_update_session_eht_config_nss(struct pe_session *session,
+						     uint8_t tx_nss,
+						     uint8_t rx_nss)
+{
+	wlan_mlme_set_eht_mcsset_for_nss(&session->eht_config, tx_nss, rx_nss);
+}
+
 /**
  * lim_log_eht_op() - Print EHT Operation
  * @mac: pointer to MAC context
@@ -2311,17 +2363,6 @@ void lim_update_stads_eht_bw_320mhz(struct pe_session *session,
  * Return: bool
  */
 bool lim_is_session_chwidth_320mhz(struct pe_session *session);
-
-/**
- * lim_update_eht_caps_mcs() - update eht caps
- *
- * @mac: Pointer to Global mac structure
- * @session: Session pointer of the interface
- *
- * Return: None
- */
-void
-lim_update_eht_caps_mcs(struct mac_context *mac, struct pe_session *session);
 
 /**
  * lim_update_des_chan_puncture() - set puncture_bitmap of des_chan
@@ -2390,13 +2431,13 @@ QDF_STATUS lim_populate_eht_mcs_set(struct mac_context *mac_ctx,
 				    tDot11fIEeht_cap *peer_eht_caps,
 				    struct pe_session *session_entry,
 				    enum phy_ch_width ch_width,
-				    bool is_2g)
+				    uint8_t tx_nss, uint8_t rx_nss, bool is_2g)
 {
 	return QDF_STATUS_SUCCESS;
 }
 
 static inline void lim_update_eht_bw_cap_mcs(struct pe_session *session,
-					     tSirProbeRespBeacon *beacon)
+					     tDot11fBeaconIEs *bcn_ies)
 {
 }
 
@@ -2425,11 +2466,11 @@ static inline void lim_add_eht_cap(struct mac_context *mac_ctx,
 {
 }
 
-static inline void
-lim_intersect_ap_eht_caps(struct pe_session *session,
-			  struct bss_params *add_bss,
-			  tSchBeaconStruct *pBeaconStruct,
-			  tpSirAssocRsp assoc_rsp)
+static inline
+void lim_intersect_ap_eht_caps(struct pe_session *session,
+			       struct bss_params *add_bss,
+			       tDot11fBeaconIEs *beacon,
+			       tpSirAssocRsp assoc_rsp)
 {
 }
 
@@ -2488,6 +2529,12 @@ lim_update_bss_eht_capable(struct mac_context *mac,
 {
 }
 
+static inline void lim_update_session_eht_config_nss(struct pe_session *session,
+						     uint8_t tx_nss,
+						     uint8_t rx_nss)
+{
+}
+
 static inline void
 lim_log_eht_cap(struct mac_context *mac, tDot11fIEeht_cap *eht_cap)
 {
@@ -2529,11 +2576,6 @@ static inline bool
 lim_is_session_chwidth_320mhz(struct pe_session *session)
 {
 	return false;
-}
-
-static inline void
-lim_update_eht_caps_mcs(struct mac_context *mac, struct pe_session *session)
-{
 }
 
 static inline void
@@ -3281,20 +3323,6 @@ void lim_parse_tpe_ie(struct mac_context *mac, struct pe_session *session,
 		      bool *has_tpe_updated);
 
 /**
- * lim_process_tpe_ie_from_beacon() - get the TPE IE from the BSS descriptor
- * @mac_ctx: mac context
- * @session: pe session
- * @bss_desc: pointer to BSS descriptor
- * @has_tpe_updated: flag set to true only if the TPE values have changed
- *
- * Return: void
- */
-void lim_process_tpe_ie_from_beacon(struct mac_context *mac,
-				    struct pe_session *session,
-				    struct bss_description *bss_desc,
-				    bool *has_tpe_updated);
-
-/**
  * lim_is_ap_power_type_6g_invalid() - Check if the AP power type for 6 GHz
  * channel is invalid
  * @session: pe session
@@ -3410,7 +3438,7 @@ uint8_t lim_get_max_rate_idx(tSirMacRateSet *rateset);
  * lim_update_nss() - Function to update NSS
  * @mac_ctx: pointer to Global Mac structure
  * @sta_ds: pointer to tpDphHashNode
- * @rx_nss: Rx NSS in operating mode notification
+ * @peer_rx_nss: Rx NSS extracted from operating mode notification
  * @session: pointer to pe_session
  *
  * function to update NSS
@@ -3418,7 +3446,7 @@ uint8_t lim_get_max_rate_idx(tSirMacRateSet *rateset);
  * Return: None
  */
 void lim_update_nss(struct mac_context *mac_ctx, tpDphHashNode sta_ds,
-		    uint8_t rx_nss, struct pe_session *session);
+		    uint8_t peer_rx_nss, struct pe_session *session);
 
 /*
  * lim_convert_phy_width_to_vht_width() - Function to convert the
@@ -3629,17 +3657,6 @@ lim_get_connected_chan_for_mode(struct wlan_objmgr_psoc *psoc,
 				enum QDF_OPMODE opmode,
 				qdf_freq_t start_freq,
 				qdf_freq_t end_freq);
-
-/**
- * @ch_width: phy channel width
- *
- * Convert the current PHY channel width to VHT speicifc BW. 320MHz is not
- * supported in VHT so return 160MHz for 320MHz input.
- *
- * Return: phy chwidth
- */
-uint8_t
-lim_convert_phy_chwidth_to_vht_chwidth(enum phy_ch_width ch_width);
 
 /**
  * lim_update_cu_flag() - Update cu flag in capability information

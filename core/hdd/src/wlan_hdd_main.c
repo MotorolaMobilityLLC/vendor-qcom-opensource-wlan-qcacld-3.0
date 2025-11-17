@@ -141,6 +141,7 @@
 #include "wlan_reg_ucfg_api.h"
 #include "wlan_hdd_afc.h"
 #include "wlan_dfs_ucfg_api.h"
+#include "wlan_dfs_utils_api.h"
 #include "wlan_hdd_rx_monitor.h"
 #include "sme_power_save_api.h"
 #include "enet.h"
@@ -168,6 +169,7 @@
 #include "qdf_func_tracker.h"
 #include "pld_common.h"
 #include "wlan_hdd_pre_cac.h"
+#include "wlan_mlme_api.h"
 
 #include "sme_api.h"
 
@@ -2355,7 +2357,7 @@ static void hdd_update_wiphy_vhtcap(struct hdd_context *hdd_ctx)
 }
 
 static void hdd_update_tgt_ht_cap(struct hdd_context *hdd_ctx,
-				  struct wma_tgt_ht_cap *cfg)
+				  struct wma_tgt_cfg *cfg)
 {
 	QDF_STATUS status;
 	qdf_size_t value_len;
@@ -2363,7 +2365,7 @@ static void hdd_update_tgt_ht_cap(struct hdd_context *hdd_ctx,
 	uint8_t mpdu_density;
 	struct mlme_ht_capabilities_info ht_cap_info;
 	uint8_t mcs_set[SIZE_OF_SUPPORTED_MCS_SET];
-	uint8_t num_chains_cap_mimo;
+	struct wma_tgt_ht_cap *ht_cfg = &cfg->ht_cap;
 
 	/* get the MPDU density */
 	status = ucfg_mlme_get_ht_mpdu_density(hdd_ctx->psoc, &mpdu_density);
@@ -2378,9 +2380,9 @@ static void hdd_update_tgt_ht_cap(struct hdd_context *hdd_ctx,
 	 * than the one supported by target,
 	 * if target value is 0, then follow user's setting.
 	 */
-	if (cfg->mpdu_density && mpdu_density > cfg->mpdu_density) {
+	if (ht_cfg->mpdu_density && mpdu_density > ht_cfg->mpdu_density) {
 		status = ucfg_mlme_set_ht_mpdu_density(hdd_ctx->psoc,
-						       cfg->mpdu_density);
+						       ht_cfg->mpdu_density);
 		if (QDF_IS_STATUS_ERROR(status))
 			hdd_err("could not set HT capability to CCM");
 	}
@@ -2393,58 +2395,38 @@ static void hdd_update_tgt_ht_cap(struct hdd_context *hdd_ctx,
 	}
 
 	/* check and update RX STBC */
-	if (ht_cap_info.rx_stbc && !cfg->ht_rx_stbc)
-		ht_cap_info.rx_stbc = cfg->ht_rx_stbc;
+	if (ht_cap_info.rx_stbc && !ht_cfg->ht_rx_stbc)
+		ht_cap_info.rx_stbc = ht_cfg->ht_rx_stbc;
 
 	/* Set the LDPC capability */
-	if (ht_cap_info.adv_coding_cap && !cfg->ht_rx_ldpc)
-		ht_cap_info.adv_coding_cap = cfg->ht_rx_ldpc;
+	if (ht_cap_info.adv_coding_cap && !ht_cfg->ht_rx_ldpc)
+		ht_cap_info.adv_coding_cap = ht_cfg->ht_rx_ldpc;
 
-	if (ht_cap_info.short_gi_20_mhz && !cfg->ht_sgi_20)
-		ht_cap_info.short_gi_20_mhz = cfg->ht_sgi_20;
+	if (ht_cap_info.short_gi_20_mhz && !ht_cfg->ht_sgi_20)
+		ht_cap_info.short_gi_20_mhz = ht_cfg->ht_sgi_20;
 
-	if (ht_cap_info.short_gi_40_mhz && !cfg->ht_sgi_40)
-		ht_cap_info.short_gi_40_mhz = cfg->ht_sgi_40;
+	if (ht_cap_info.short_gi_40_mhz && !ht_cfg->ht_sgi_40)
+		ht_cap_info.short_gi_40_mhz = ht_cfg->ht_sgi_40;
 
 	hdd_debug("gHtSMPS ini: %d, dynamic_smps fw cap: %d",
-		  ht_cap_info.mimo_power_save, cfg->dynamic_smps);
+		  ht_cap_info.mimo_power_save, ht_cfg->dynamic_smps);
 	if (ht_cap_info.mimo_power_save == HDD_SMPS_MODE_DYNAMIC) {
-		if (cfg->dynamic_smps)
+		if (ht_cfg->dynamic_smps)
 			ht_cap_info.mimo_power_save = HDD_SMPS_MODE_DYNAMIC;
 		else
 			ht_cap_info.mimo_power_save = HDD_SMPS_MODE_DISABLED;
 	}
 
-	hdd_ctx->num_rf_chains = cfg->num_rf_chains;
-	hdd_ctx->ht_tx_stbc_supported = cfg->ht_tx_stbc;
+	hdd_ctx->ht_tx_stbc_supported = ht_cfg->ht_tx_stbc;
 
-	status = ucfg_mlme_get_vht_mimo_cap(hdd_ctx->psoc,
-					    &num_chains_cap_mimo);
-	if (!QDF_IS_STATUS_SUCCESS(status))
-		hdd_err("unable to get vht_enable2x2");
-
-	if (num_chains_cap_mimo > (cfg->num_rf_chains - 1)) {
-		uint8_t updated_mimo_cap = cfg->num_rf_chains - 1;
-
-		status = ucfg_mlme_set_vht_mimo_cap(hdd_ctx->psoc,
-						    updated_mimo_cap);
-		if (QDF_IS_STATUS_ERROR(status))
-			hdd_err("unable to set vht_mimo cap");
-		else
-			hdd_debug("update vht mimo ini value %d to %d",
-				  num_chains_cap_mimo, updated_mimo_cap);
-
-		num_chains_cap_mimo = updated_mimo_cap;
-	}
-
-	if (!(cfg->ht_tx_stbc && num_chains_cap_mimo))
+	if (!(ht_cfg->ht_tx_stbc && hdd_ctx->num_rf_chains > NSS_1x1_MODE))
 		ht_cap_info.tx_stbc = 0;
 
 	status = ucfg_mlme_set_ht_cap_info(hdd_ctx->psoc, ht_cap_info);
 	if (status != QDF_STATUS_SUCCESS)
 		hdd_err("could not set HT capability to CCM");
 
-	if (!num_chains_cap_mimo)
+	if (hdd_ctx->num_rf_chains < NSS_2x2_MODE)
 		return;
 
 	hdd_debug("Read MCS rate set");
@@ -2454,23 +2436,21 @@ static void hdd_update_tgt_ht_cap(struct hdd_context *hdd_ctx,
 	if (QDF_IS_STATUS_ERROR(status))
 		return;
 
-#define WLAN_HDD_RX_MCS_ALL_NSTREAM_RATES 0xff
-	for (value = 0; value <= num_chains_cap_mimo; value++)
-		mcs_set[value] = WLAN_HDD_RX_MCS_ALL_NSTREAM_RATES;
+	for (value = 0; value < cfg->max_rx_chains; value++)
+		mcs_set[value] = 0xFF;
 
-	/* If set, the Tx MCS set is same as Rx MCS set in HT connection */
-	QDF_SET_BITS(mcs_set[WLAN_HT_CAP_TX_MCS_SET_DEFINED_POS / BITS_IN_A_BYTE],
-		     WLAN_HT_CAP_TX_MCS_SET_DEFINED_POS % BITS_IN_A_BYTE, 1, 1);
+	ucfg_mlme_set_ht_mcsset_for_nss(hdd_ctx->psoc, NULL, mcs_set,
+					cfg->max_tx_chains,
+					cfg->max_rx_chains);
 
 	status = ucfg_mlme_set_supported_mcs_set(hdd_ctx->psoc, mcs_set,
 						 value_len);
 	if (QDF_IS_STATUS_ERROR(status))
 		hdd_err("could not set MCS SET to CCM");
-#undef WLAN_HDD_RX_MCS_ALL_NSTREAM_RATES
 }
 
 static void hdd_update_tgt_vht_cap(struct hdd_context *hdd_ctx,
-				   struct wma_tgt_vht_cap *cfg)
+				   struct wma_tgt_cfg *cfg)
 {
 	QDF_STATUS status;
 	struct wiphy *wiphy = hdd_ctx->wiphy;
@@ -2478,30 +2458,25 @@ static void hdd_update_tgt_vht_cap(struct hdd_context *hdd_ctx,
 		wiphy->bands[HDD_NL80211_BAND_5GHZ];
 	uint32_t ch_width;
 	struct wma_caps_per_phy caps_per_phy = {0};
-	uint8_t num_chains_cap_mimo = WLAN_MIMO_CAP_DISABLE;
+	bool support_mimo;
 	uint32_t tx_highest_data_rate;
 	uint32_t rx_highest_data_rate;
+	struct wma_tgt_vht_cap *vht_cfg = &cfg->vht_cap;
 
 	if (!band_5g) {
 		hdd_debug("5GHz band disabled, skipping capability population");
 		return;
 	}
 
-	status = ucfg_mlme_update_vht_cap(hdd_ctx->psoc, cfg,
-					  hdd_ctx->num_rf_chains);
+	status = ucfg_mlme_update_vht_cap(hdd_ctx->psoc, cfg);
 	if (QDF_IS_STATUS_ERROR(status))
 		hdd_err("could not update vht capabilities");
 
-	status = ucfg_mlme_get_vht_mimo_cap(hdd_ctx->psoc,
-					    &num_chains_cap_mimo);
-	if (!QDF_IS_STATUS_SUCCESS(status))
-		hdd_err("unable to get vht_enable2x2");
-
 	tx_highest_data_rate =
-			VHT_GET_DATARATE_FOR_NSS_AND_GI(num_chains_cap_mimo + 1,
+			VHT_GET_DATARATE_FOR_NSS_AND_GI(cfg->max_tx_chains,
 							true);
 	rx_highest_data_rate =
-			VHT_GET_DATARATE_FOR_NSS_AND_GI(num_chains_cap_mimo + 1,
+			VHT_GET_DATARATE_FOR_NSS_AND_GI(cfg->max_rx_chains,
 							true);
 
 	status = ucfg_mlme_cfg_set_vht_rx_supp_data_rate(hdd_ctx->psoc,
@@ -2515,28 +2490,28 @@ static void hdd_update_tgt_vht_cap(struct hdd_context *hdd_ctx,
 		hdd_err("Failed to set tx_supp_data_rate");
 
 	/* Update the real highest data rate to wiphy */
-	if (cfg->vht_short_gi_80 & WMI_VHT_CAP_SGI_80MHZ) {
+	if (vht_cfg->vht_short_gi_80 & WMI_VHT_CAP_SGI_80MHZ) {
 		tx_highest_data_rate =
-			VHT_GET_DATARATE_FOR_NSS_AND_GI(num_chains_cap_mimo + 1,
+			VHT_GET_DATARATE_FOR_NSS_AND_GI(cfg->max_tx_chains,
 							false);
 		rx_highest_data_rate =
-			VHT_GET_DATARATE_FOR_NSS_AND_GI(num_chains_cap_mimo + 1,
+			VHT_GET_DATARATE_FOR_NSS_AND_GI(cfg->max_rx_chains,
 							false);
 	}
 
-	if (WMI_VHT_CAP_MAX_MPDU_LEN_11454 == cfg->vht_max_mpdu)
+	if (WMI_VHT_CAP_MAX_MPDU_LEN_11454 == vht_cfg->vht_max_mpdu)
 		band_5g->vht_cap.cap |= IEEE80211_VHT_CAP_MAX_MPDU_LENGTH_11454;
-	else if (WMI_VHT_CAP_MAX_MPDU_LEN_7935 == cfg->vht_max_mpdu)
+	else if (WMI_VHT_CAP_MAX_MPDU_LEN_7935 == vht_cfg->vht_max_mpdu)
 		band_5g->vht_cap.cap |= IEEE80211_VHT_CAP_MAX_MPDU_LENGTH_7991;
 	else
 		band_5g->vht_cap.cap |= IEEE80211_VHT_CAP_MAX_MPDU_LENGTH_3895;
 
 
-	if (cfg->supp_chan_width & (1 << eHT_CHANNEL_WIDTH_80P80MHZ)) {
+	if (vht_cfg->supp_chan_width & (1 << eHT_CHANNEL_WIDTH_80P80MHZ)) {
 		band_5g->vht_cap.cap |=
 			IEEE80211_VHT_CAP_SUPP_CHAN_WIDTH_160_80PLUS80MHZ;
 		ch_width = VHT_CAP_160_AND_80P80_SUPP;
-	} else if (cfg->supp_chan_width & (1 << eHT_CHANNEL_WIDTH_160MHZ)) {
+	} else if (vht_cfg->supp_chan_width & (1 << eHT_CHANNEL_WIDTH_160MHZ)) {
 		band_5g->vht_cap.cap |=
 			IEEE80211_VHT_CAP_SUPP_CHAN_WIDTH_160MHZ;
 		ch_width = VHT_CAP_160_SUPP;
@@ -2550,7 +2525,7 @@ static void hdd_update_tgt_vht_cap(struct hdd_context *hdd_ctx,
 	else
 		hdd_debug("supported channel width %d", ch_width);
 
-	if (cfg->vht_rx_ldpc & WMI_VHT_CAP_RX_LDPC) {
+	if (vht_cfg->vht_rx_ldpc & WMI_VHT_CAP_RX_LDPC) {
 		band_5g->vht_cap.cap |= IEEE80211_VHT_CAP_RXLDPC;
 		hdd_debug("VHT RxLDPC capability is set");
 	} else {
@@ -2567,35 +2542,36 @@ static void hdd_update_tgt_vht_cap(struct hdd_context *hdd_ctx,
 		}
 	}
 
-	if (cfg->vht_short_gi_80 & WMI_VHT_CAP_SGI_80MHZ)
+	if (vht_cfg->vht_short_gi_80 & WMI_VHT_CAP_SGI_80MHZ)
 		band_5g->vht_cap.cap |= IEEE80211_VHT_CAP_SHORT_GI_80;
-	if (cfg->vht_short_gi_160 & WMI_VHT_CAP_SGI_160MHZ)
+	if (vht_cfg->vht_short_gi_160 & WMI_VHT_CAP_SGI_160MHZ)
 		band_5g->vht_cap.cap |= IEEE80211_VHT_CAP_SHORT_GI_160;
 
-	if (num_chains_cap_mimo && (cfg->vht_tx_stbc & WMI_VHT_CAP_TX_STBC))
+	support_mimo = hdd_ctx->num_rf_chains > NSS_1x1_MODE ? true : false;
+	if (support_mimo && (vht_cfg->vht_tx_stbc & WMI_VHT_CAP_TX_STBC))
 		band_5g->vht_cap.cap |= IEEE80211_VHT_CAP_TXSTBC;
 
-	if (cfg->vht_rx_stbc & WMI_VHT_CAP_RX_STBC_1SS)
+	if (vht_cfg->vht_rx_stbc & WMI_VHT_CAP_RX_STBC_1SS)
 		band_5g->vht_cap.cap |= IEEE80211_VHT_CAP_RXSTBC_1;
-	if (num_chains_cap_mimo && (cfg->vht_rx_stbc & WMI_VHT_CAP_RX_STBC_2SS))
+	if (support_mimo && (vht_cfg->vht_rx_stbc & WMI_VHT_CAP_RX_STBC_2SS))
 		band_5g->vht_cap.cap |= IEEE80211_VHT_CAP_RXSTBC_2;
-	if (cfg->vht_rx_stbc & WMI_VHT_CAP_RX_STBC_3SS)
+	if (vht_cfg->vht_rx_stbc & WMI_VHT_CAP_RX_STBC_3SS)
 		band_5g->vht_cap.cap |= IEEE80211_VHT_CAP_RXSTBC_3;
 
 	band_5g->vht_cap.cap |=
-		(cfg->vht_max_ampdu_len_exp <<
+		(vht_cfg->vht_max_ampdu_len_exp <<
 		 IEEE80211_VHT_CAP_MAX_A_MPDU_LENGTH_EXPONENT_SHIFT);
 
-	if (cfg->vht_su_bformer & WMI_VHT_CAP_SU_BFORMER)
+	if (vht_cfg->vht_su_bformer & WMI_VHT_CAP_SU_BFORMER)
 		band_5g->vht_cap.cap |= IEEE80211_VHT_CAP_SU_BEAMFORMER_CAPABLE;
-	if (cfg->vht_su_bformee & WMI_VHT_CAP_SU_BFORMEE)
+	if (vht_cfg->vht_su_bformee & WMI_VHT_CAP_SU_BFORMEE)
 		band_5g->vht_cap.cap |= IEEE80211_VHT_CAP_SU_BEAMFORMEE_CAPABLE;
-	if (cfg->vht_mu_bformer & WMI_VHT_CAP_MU_BFORMER)
+	if (vht_cfg->vht_mu_bformer & WMI_VHT_CAP_MU_BFORMER)
 		band_5g->vht_cap.cap |= IEEE80211_VHT_CAP_MU_BEAMFORMER_CAPABLE;
-	if (cfg->vht_mu_bformee & WMI_VHT_CAP_MU_BFORMEE)
+	if (vht_cfg->vht_mu_bformee & WMI_VHT_CAP_MU_BFORMEE)
 		band_5g->vht_cap.cap |= IEEE80211_VHT_CAP_MU_BEAMFORMEE_CAPABLE;
 
-	if (cfg->vht_txop_ps & WMI_VHT_CAP_TXOP_PS)
+	if (vht_cfg->vht_txop_ps & WMI_VHT_CAP_TXOP_PS)
 		band_5g->vht_cap.cap |= IEEE80211_VHT_CAP_VHT_TXOP_PS;
 
 	band_5g->vht_cap.vht_mcs.rx_highest = cpu_to_le16(rx_highest_data_rate);
@@ -3024,6 +3000,40 @@ hdd_update_sub_20_config(struct hdd_context *hdd_ctx, bool sub_20_fw_support)
 	return status;
 }
 
+static QDF_STATUS
+hdd_update_host_tgt_max_chains_cfg(struct hdd_context *hdd_ctx,
+				   struct wma_tgt_cfg *cfg)
+{
+	uint8_t enable_mimo;
+	QDF_STATUS status;
+
+	status = ucfg_mlme_get_vht_mimo_cap(hdd_ctx->psoc, &enable_mimo);
+	if (QDF_IS_STATUS_ERROR(status) || cds_is_sub_20_mhz_enabled())
+		enable_mimo = WLAN_MIMO_CAP_DISABLE;
+
+	hdd_ctx->num_rf_chains = enable_mimo + 1;
+	if (cfg->max_tx_chains > hdd_ctx->num_rf_chains)
+		cfg->max_tx_chains = hdd_ctx->num_rf_chains;
+	if (cfg->max_rx_chains > hdd_ctx->num_rf_chains)
+		cfg->max_rx_chains = hdd_ctx->num_rf_chains;
+
+	hdd_ctx->num_rf_chains = QDF_MIN(hdd_ctx->num_rf_chains,
+					 QDF_MAX(cfg->max_tx_chains,
+						 cfg->max_rx_chains));
+
+	if (hdd_ctx->num_rf_chains < enable_mimo + 1) {
+		status = ucfg_mlme_set_vht_mimo_cap(hdd_ctx->psoc,
+						    hdd_ctx->num_rf_chains - 1);
+		if (QDF_IS_STATUS_ERROR(status))
+			hdd_err("unable to set mimo capability");
+		hdd_debug("Intersected RF chains %d", hdd_ctx->num_rf_chains);
+	}
+
+	return ucfg_mlme_update_max_fw_chains_cfg(hdd_ctx->psoc,
+						  cfg->max_tx_chains,
+						  cfg->max_rx_chains);
+}
+
 int hdd_update_tgt_cfg(hdd_handle_t hdd_handle, struct wma_tgt_cfg *cfg)
 {
 	int ret;
@@ -3032,7 +3042,6 @@ int hdd_update_tgt_cfg(hdd_handle_t hdd_handle, struct wma_tgt_cfg *cfg)
 	uint8_t antenna_mode;
 	QDF_STATUS status;
 	mac_handle_t mac_handle;
-	uint8_t enable_mimo = WLAN_MIMO_CAP_DISABLE;
 	uint8_t value = 0;
 	uint32_t fine_time_meas_cap = 0;
 	enum nss_chains_band_info band;
@@ -3179,13 +3188,39 @@ int hdd_update_tgt_cfg(hdd_handle_t hdd_handle, struct wma_tgt_cfg *cfg)
 
 	hdd_ctx->ap_arpns_support = cfg->ap_arpns_support;
 
-	hdd_update_tgt_services(hdd_ctx, &cfg->services);
+	hdd_update_host_tgt_max_chains_cfg(hdd_ctx, cfg);
+	for (band = NSS_CHAINS_BAND_2GHZ; band < NSS_CHAINS_BAND_MAX; band++) {
+		sme_modify_nss_chains_tgt_cfg(hdd_ctx->mac_handle,
+					      QDF_STA_MODE, band);
+		sme_modify_nss_chains_tgt_cfg(hdd_ctx->mac_handle,
+					      QDF_SAP_MODE, band);
+		sme_modify_nss_chains_tgt_cfg(hdd_ctx->mac_handle,
+					      QDF_P2P_CLIENT_MODE, band);
+		sme_modify_nss_chains_tgt_cfg(hdd_ctx->mac_handle,
+					      QDF_P2P_GO_MODE, band);
+		sme_modify_nss_chains_tgt_cfg(hdd_ctx->mac_handle,
+					      QDF_P2P_DEVICE_MODE, band);
+		sme_modify_nss_chains_tgt_cfg(hdd_ctx->mac_handle,
+					      QDF_OCB_MODE, band);
+		sme_modify_nss_chains_tgt_cfg(hdd_ctx->mac_handle,
+					      QDF_TDLS_MODE, band);
+		sme_modify_nss_chains_tgt_cfg(hdd_ctx->mac_handle,
+					      QDF_IBSS_MODE, band);
+		sme_modify_nss_chains_tgt_cfg(hdd_ctx->mac_handle,
+					      QDF_NAN_DISC_MODE, band);
+		sme_modify_nss_chains_tgt_cfg(hdd_ctx->mac_handle,
+					      QDF_NDI_MODE, band);
+	}
 
-	hdd_update_tgt_ht_cap(hdd_ctx, &cfg->ht_cap);
+	hdd_update_vdev_nss(hdd_ctx);
+
+	hdd_update_tgt_services(hdd_ctx, &cfg->services);
 
 	sme_update_bfer_caps_as_per_nss_chains(hdd_ctx->mac_handle, cfg);
 
-	hdd_update_tgt_vht_cap(hdd_ctx, &cfg->vht_cap);
+	hdd_update_tgt_ht_cap(hdd_ctx, cfg);
+
+	hdd_update_tgt_vht_cap(hdd_ctx, cfg);
 
 	ucfg_mlme_cfg_get_vht_tx_bfee_ant_supp(hdd_ctx->psoc, &value);
 	if ((value > MLME_VHT_CSN_BEAMFORMEE_ANT_SUPPORTED_FW_DEF) &&
@@ -3211,31 +3246,7 @@ int hdd_update_tgt_cfg(hdd_handle_t hdd_handle, struct wma_tgt_cfg *cfg)
 	hdd_update_wiphy_eht_cap(hdd_ctx);
 	ucfg_mlme_update_tgt_mlo_cap(hdd_ctx->psoc);
 	ucfg_mlme_update_dual_sap_sta_support(hdd_ctx->psoc);
-
-	for (band = NSS_CHAINS_BAND_2GHZ; band < NSS_CHAINS_BAND_MAX; band++) {
-		sme_modify_nss_chains_tgt_cfg(hdd_ctx->mac_handle,
-					      QDF_STA_MODE, band);
-		sme_modify_nss_chains_tgt_cfg(hdd_ctx->mac_handle,
-					      QDF_SAP_MODE, band);
-		sme_modify_nss_chains_tgt_cfg(hdd_ctx->mac_handle,
-					      QDF_P2P_CLIENT_MODE, band);
-		sme_modify_nss_chains_tgt_cfg(hdd_ctx->mac_handle,
-					      QDF_P2P_GO_MODE, band);
-		sme_modify_nss_chains_tgt_cfg(hdd_ctx->mac_handle,
-					      QDF_P2P_DEVICE_MODE, band);
-		sme_modify_nss_chains_tgt_cfg(hdd_ctx->mac_handle,
-					      QDF_OCB_MODE, band);
-		sme_modify_nss_chains_tgt_cfg(hdd_ctx->mac_handle,
-					      QDF_TDLS_MODE, band);
-		sme_modify_nss_chains_tgt_cfg(hdd_ctx->mac_handle,
-					      QDF_IBSS_MODE, band);
-		sme_modify_nss_chains_tgt_cfg(hdd_ctx->mac_handle,
-					      QDF_NAN_DISC_MODE, band);
-		sme_modify_nss_chains_tgt_cfg(hdd_ctx->mac_handle,
-					      QDF_NDI_MODE, band);
-	}
-
-	hdd_update_vdev_nss(hdd_ctx);
+	ucfg_mlme_update_mcc_cck_support(hdd_ctx->psoc);
 
 	status =
 	  ucfg_mlme_get_enable_dynamic_nss_chains_cfg(hdd_ctx->psoc,
@@ -3270,11 +3281,7 @@ int hdd_update_tgt_cfg(hdd_handle_t hdd_handle, struct wma_tgt_cfg *cfg)
 	hdd_ctx->fine_time_meas_cap_target = cfg->fine_time_measurement_cap;
 	hdd_debug("fine_time_meas_cap: 0x%x", fine_time_meas_cap);
 
-	status = ucfg_mlme_get_vht_mimo_cap(hdd_ctx->psoc, &enable_mimo);
-	if (!QDF_IS_STATUS_SUCCESS(status))
-		hdd_err("unable to get vht_enable2x2");
-
-	antenna_mode = enable_mimo ?
+	antenna_mode = hdd_ctx->num_rf_chains ?
 		       HDD_ANTENNA_MODE_2X2 : HDD_ANTENNA_MODE_1X1;
 	hdd_update_smps_antenna_mode(hdd_ctx, antenna_mode);
 	hdd_debug("Init current antenna mode: %d",
@@ -5527,7 +5534,6 @@ int hdd_wlan_start_modules(struct hdd_context *hdd_ctx, bool reinit)
 
 		hdd_hif_set_enable_detection(hif_ctx, true);
 
-		wlan_hdd_start_connectivity_logging(hdd_ctx);
 		hdd_son_send_module_status_event(HDD_WLAN_STATUS_EVT_UP);
 
 		break;
@@ -5571,6 +5577,8 @@ int hdd_wlan_start_modules(struct hdd_context *hdd_ctx, bool reinit)
 			hdd_send_ddr_bw_mitigation_level(hdd_ctx, thermal_state,
 						THERMAL_MONITOR_DDR_BWM);
 	}
+
+	utils_dfs_init_nol(hdd_ctx->pdev);
 
 	hdd_register_get_port_status_notifier(hdd_ctx);
 
@@ -6372,7 +6380,8 @@ hdd_is_dynamic_set_mac_addr_supported(struct hdd_context *hdd_ctx)
 #if defined(WLAN_FEATURE_11BE_MLO) && defined(WLAN_HDD_MULTI_VDEV_SINGLE_NDEV)
 QDF_STATUS
 hdd_adapter_update_links_on_link_switch(struct wlan_hdd_link_info *cur_link_info,
-					struct wlan_hdd_link_info *new_link_info)
+					struct wlan_hdd_link_info *new_link_info,
+					bool is_roam)
 {
 	unsigned long link_flags;
 	struct wlan_objmgr_vdev *vdev;
@@ -6380,6 +6389,7 @@ hdd_adapter_update_links_on_link_switch(struct wlan_hdd_link_info *cur_link_info
 	uint8_t cur_old_pos, cur_new_pos;
 	struct vdev_osif_priv *vdev_priv;
 	struct hdd_adapter *adapter = cur_link_info->adapter;
+	struct hdd_station_ctx *sta_ctx;
 
 	/* Update the new position of current and new link info
 	 * in the link info array.
@@ -6415,6 +6425,11 @@ hdd_adapter_update_links_on_link_switch(struct wlan_hdd_link_info *cur_link_info
 	/* Update VDEV-OSIF priv pointer to new link info */
 	vdev_priv = wlan_vdev_get_ospriv(new_link_info->vdev);
 	vdev_priv->legacy_osif_priv = new_link_info;
+
+	if (is_roam) {
+		sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(cur_link_info);
+		sta_ctx->conn_info.ieee_link_id = WLAN_INVALID_LINK_ID;
+	}
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -6490,7 +6505,8 @@ hdd_link_switch_vdev_mac_addr_update(int32_t ieee_old_link_id,
 	}
 
 	status = hdd_adapter_update_links_on_link_switch(cur_link_info,
-							 new_link_info);
+							 new_link_info,
+							 false);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		hdd_err("Failed to update adapter link info");
 		goto release_ref;
@@ -6555,7 +6571,8 @@ QDF_STATUS hdd_roam_vdev_mac_addr_update(struct wlan_objmgr_vdev *vdev,
 		QDF_MAC_ADDR_REF(new_self_mac->bytes));
 
 	status = hdd_adapter_update_links_on_link_switch(cur_link_info,
-							 new_link_info);
+							 new_link_info,
+							 true);
 	if (QDF_IS_STATUS_ERROR(status))
 		hdd_err("Failed to update adapter link info, status %d",
 			status);
@@ -6613,7 +6630,8 @@ QDF_STATUS hdd_link_recfg_mac_addr_update(struct wlan_objmgr_vdev *vdev,
 		  QDF_MAC_ADDR_REF(new_self_mac->bytes));
 
 	status = hdd_adapter_update_links_on_link_switch(cur_link_info,
-							 new_link_info);
+							 new_link_info,
+							 false);
 	if (QDF_IS_STATUS_ERROR(status))
 		hdd_err("Failed to update adapter link info, status %d",
 			status);
@@ -8797,6 +8815,37 @@ hdd_cleanup_he_operation_info(struct wlan_hdd_link_info *link_info)
 }
 #endif
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 18, 0)) && \
+	defined(WLAN_FEATURE_11BE)
+/**
+ * hdd_cleanup_eht_capabilities() - cleanup eht capabilities
+ * @link_info: pointer to link_info struct in adapter
+ *
+ * This function destroys eht capabilities info
+ *
+ * Return: none
+ */
+static void hdd_cleanup_eht_capabilities(struct wlan_hdd_link_info *link_info)
+{
+	struct hdd_station_ctx *hdd_sta_ctx;
+
+	hdd_debug("cleanup eht capabilities");
+
+	hdd_sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(link_info);
+
+	if (hdd_sta_ctx->conn_info.eht_cap) {
+		qdf_mem_free(hdd_sta_ctx->conn_info.eht_cap);
+		hdd_sta_ctx->conn_info.eht_cap = NULL;
+		hdd_sta_ctx->conn_info.eht_cap_len = 0;
+	}
+}
+#else
+static inline void
+hdd_cleanup_eht_capabilities(struct wlan_hdd_link_info *link_info)
+{
+}
+#endif
+
 /**
  * hdd_cleanup_prev_ap_bcn_ie() - cleanup previous ap beacon ie
  * @link_info: pointer to link_info struct in adapter
@@ -8824,6 +8873,7 @@ static void hdd_cleanup_prev_ap_bcn_ie(struct wlan_hdd_link_info *link_info)
 
 void hdd_cleanup_conn_info(struct wlan_hdd_link_info *link_info)
 {
+	hdd_cleanup_eht_capabilities(link_info);
 	hdd_cleanup_he_operation_info(link_info);
 	hdd_cleanup_prev_ap_bcn_ie(link_info);
 }
@@ -9364,6 +9414,37 @@ static QDF_STATUS hdd_set_dynamic_bw_param(struct hdd_adapter *adapter,
 	return QDF_STATUS_SUCCESS;
 }
 
+/**
+ * hdd_set_dynamic_mode_param() - Set dynamic mode param to firmware
+ * @adapter: pointer to adapter
+ * @psoc: pointer to psoc
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS hdd_set_dynamic_mode_param(struct hdd_adapter *adapter,
+					     struct wlan_objmgr_psoc *psoc)
+{
+	struct wlan_hdd_link_info *link_info;
+	bool dynamic_mode_switch;
+	uint8_t vdev_id;
+	QDF_STATUS status;
+
+	status = ucfg_get_dynamic_mode_switch_value(
+						psoc,
+						&dynamic_mode_switch);
+
+	if (QDF_IS_STATUS_ERROR(status))
+		return QDF_STATUS_E_FAILURE;
+
+	hdd_adapter_for_each_active_link_info(adapter, link_info) {
+		vdev_id = link_info->vdev_id;
+		sme_set_smps_cfg(vdev_id,
+				 HDD_STA_SMPS_PARAM_DYNAMIC_MODE_SWITCH,
+				 dynamic_mode_switch);
+	}
+
+	return QDF_STATUS_SUCCESS;
+}
 #define MAX_PDEV_SET_FW_PARAMS 7
 /* params being sent:
  * 1.wmi_pdev_param_dtim_synth
@@ -9518,7 +9599,10 @@ int hdd_set_fw_params(struct hdd_adapter *adapter)
 				 enable_dtim_1chrx);
 
 		status = hdd_set_dynamic_bw_param(adapter, hdd_ctx->psoc);
+		if (QDF_IS_STATUS_ERROR(status))
+			return -EINVAL;
 
+		status = hdd_set_dynamic_mode_param(adapter, hdd_ctx->psoc);
 		if (QDF_IS_STATUS_ERROR(status))
 			return -EINVAL;
 	}
@@ -11260,6 +11344,43 @@ swap:
 	mon_params->bandwidth = bandwidth;
 }
 
+#ifdef BORON_MONITOR
+/**
+ * wlan_hdd_ml_320m_validate() - Check if valid 320MHz combination in
+ *                               ML monitor mode
+ * @mon_params_1: 1st monitor input parameters
+ * @mon_params_2: 2nd monitor input parameters
+ *
+ * Return: true if valid 320MHz combination in ML monitor mode,
+ *         false if not
+ */
+static inline bool
+wlan_hdd_ml_320m_validate(struct hdd_monitor_ctx *mon_params_1,
+			  struct hdd_monitor_ctx *mon_params_2)
+{
+	if (mon_params_1->bandwidth == CH_WIDTH_320MHZ &&
+	    mon_params_2->bandwidth == CH_WIDTH_320MHZ) {
+		hdd_err("Invalid 320MHz combination in ML monitor mode");
+		return false;
+	}
+
+	return true;
+}
+#else
+static inline bool
+wlan_hdd_ml_320m_validate(struct hdd_monitor_ctx *mon_params_1,
+			  struct hdd_monitor_ctx *mon_params_2)
+{
+	if (mon_params_1->bandwidth == CH_WIDTH_320MHZ ||
+	    mon_params_2->bandwidth == CH_WIDTH_320MHZ) {
+		hdd_err("320MHz not supported in ML monitor mode");
+		return false;
+	}
+
+	return true;
+}
+#endif
+
 int wlan_hdd_validate_mon_params(struct hdd_adapter *adapter,
 				 struct hdd_monitor_ctx *mon_params,
 				 uint8_t num_params)
@@ -11303,11 +11424,8 @@ int wlan_hdd_validate_mon_params(struct hdd_adapter *adapter,
 				return -EINVAL;
 			}
 
-			if (mon_params->bandwidth == CH_WIDTH_320MHZ ||
-			    next_param->bandwidth == CH_WIDTH_320MHZ) {
-				hdd_err("320MHz not supported in ML monitor mode");
+			if (!wlan_hdd_ml_320m_validate(mon_params, next_param))
 				return -EINVAL;
-			}
 
 			if (policy_mgr_2_freq_always_on_same_mac(adapter->hdd_ctx->psoc,
 								 mon_params->freq,
@@ -12999,10 +13117,10 @@ static int hdd_wiphy_init(struct hdd_context *hdd_ctx)
 		wiphy->features |= NL80211_FEATURE_NEED_OBSS_SCAN;
 	}
 
-	if (hdd_ctx->num_rf_chains == HDD_ANTENNA_MODE_2X2 &&
+	if (hdd_ctx->num_rf_chains >= HDD_ANTENNA_MODE_2X2 &&
 	    ucfg_mlme_is_chain_mask_supported(hdd_ctx->psoc)) {
-		wiphy->available_antennas_tx = HDD_CHAIN_MODE_2X2;
-		wiphy->available_antennas_rx = HDD_CHAIN_MODE_2X2;
+		wiphy->available_antennas_tx = BIT(hdd_ctx->num_rf_chains) - 1;
+		wiphy->available_antennas_rx = BIT(hdd_ctx->num_rf_chains) - 1;
 	}
 	/* registration of wiphy dev with cfg80211 */
 	ret_val = wlan_hdd_cfg80211_register(wiphy);
@@ -15846,6 +15964,8 @@ hdd_init_dhcp_server_ip(struct hdd_context *hdd_ctx)
 static void hdd_sar_cfg_update(struct hdd_config *config,
 			       struct wlan_objmgr_psoc *psoc)
 {
+	qdf_size_t sar_user_scenario_mapping_num;
+
 	config->sar_safety_timeout = cfg_get(psoc, CFG_SAR_SAFETY_TIMEOUT);
 	config->sar_safety_unsolicited_timeout =
 			cfg_get(psoc, CFG_SAR_SAFETY_UNSOLICITED_TIMEOUT);
@@ -15860,6 +15980,15 @@ static void hdd_sar_cfg_update(struct hdd_config *config,
 				cfg_get(psoc, CFG_ENABLE_SAR_SAFETY_FEATURE);
 	config->config_sar_safety_sleep_index =
 			cfg_get(psoc, CFG_CONFIG_SAR_SAFETY_SLEEP_MODE_INDEX);
+	qdf_uint8_array_parse(
+		cfg_get(psoc, CFG_ENABLE_SAR_USER_SCENARIO_TO_INDEX_MAPPING),
+		config->sar_us_to_dsi_mapping,
+		SAR_US_TO_DSI_MAPPING_STRING_LENGTH,
+		&sar_user_scenario_mapping_num);
+	config->sar_user_scenario_mapping_num =
+				(uint8_t)sar_user_scenario_mapping_num;
+	hdd_debug("Read sar array with size = %zu",
+		  sar_user_scenario_mapping_num);
 }
 
 void hdd_set_sar_init_index(struct hdd_context *hdd_ctx)
@@ -23804,74 +23933,6 @@ uint8_t *hdd_ch_width_str(enum phy_ch_width ch_width)
 	}
 
 	return "UNKNOWN";
-}
-
-QDF_STATUS
-hdd_update_sub20_chan_width(struct wlan_hdd_link_info *link_info,
-			    enum cfg_sub_20_channel_width sub_20_ch_width)
-{
-	QDF_STATUS status;
-	enum hdd_dot11_mode dot11_mode;
-	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(link_info->adapter);
-
-	if (ucfg_policy_mgr_get_connection_count(hdd_ctx->psoc)) {
-		hdd_info("sub20MHz chan width updating is not allowed when connection is present");
-		return QDF_STATUS_E_INVAL;
-	}
-
-	status = cds_set_sub_20_channel_width(sub_20_ch_width);
-	if (status == QDF_STATUS_E_ALREADY) {
-		hdd_debug("sub20MHz chan width is already %u", sub_20_ch_width);
-		status = QDF_STATUS_SUCCESS;
-		goto out;
-	} else if (QDF_IS_STATUS_ERROR(status)) {
-		hdd_err("failed to set sub20MHz chan width: %u", status);
-		goto out;
-	}
-
-	hdd_debug("sub20MHz chan width to set: %u", sub_20_ch_width);
-	status = ucfg_mlme_set_sub_20_chan_width(hdd_ctx->psoc,
-						 sub_20_ch_width);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		hdd_err("failed to set mlme sub20MHz chan width: %u", status);
-		goto out;
-	}
-
-	hdd_update_vdev_nss(hdd_ctx);
-	status = hdd_update_score_config(hdd_ctx);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		hdd_err("failed to update score config: %u", status);
-		goto out;
-	}
-
-	dot11_mode = hdd_ctx->config->dot11Mode;
-	status = sme_set_phy_mode(hdd_ctx->mac_handle,
-				  hdd_cfg_xlate_to_csr_phy_mode(dot11_mode));
-	if (QDF_IS_STATUS_ERROR(status)) {
-		hdd_err("failed to set phy mode: %u", status);
-		goto out;
-	}
-
-	if (!hdd_update_config_cfg(hdd_ctx)) {
-		status = QDF_STATUS_E_FAILURE;
-		goto out;
-	}
-
-	status = hdd_set_policy_mgr_user_cfg(hdd_ctx);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		hdd_err("failed to set policy mgr user config: %u", status);
-		goto out;
-	}
-
-	status = sme_update_channel_list(hdd_ctx->mac_handle);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		hdd_err("failed to update channel list: %u", status);
-		goto out;
-	}
-
-	hdd_ctx->config->sub_20_ch_width = sub_20_ch_width;
-out:
-	return status;
 }
 
 void hdd_set_disconnect_link_info_cb(uint8_t vdev_id, bool is_disconnect_sent)

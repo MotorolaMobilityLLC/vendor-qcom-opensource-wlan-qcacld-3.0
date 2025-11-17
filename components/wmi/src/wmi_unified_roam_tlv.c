@@ -299,7 +299,7 @@ static QDF_STATUS send_roam_scan_offload_rssi_thresh_cmd_tlv(
 		roam_req->roam_bad_rssi_thresh_offset_2g;
 
 	bg_scan_params->flags = 0;
-	if (roam_req->roam_bad_rssi_thresh_offset_2g)
+	if (roam_req->bg_roam_scan_flag)
 		bg_scan_params->flags |= WMI_ROAM_BG_SCAN_FLAGS_2G_TO_5G_ONLY;
 	WMITLV_SET_HDR(&bg_scan_params->tlv_header,
 		       WMITLV_TAG_STRUC_wmi_roam_bg_scan_roaming_param,
@@ -1994,6 +1994,9 @@ wmi_get_converted_roam_eapol_subtype(
 #define WLAN_FRAME_INFO_AUTH_ALG_OFFSET     7
 #define WLAN_FRAME_INFO_SEQ_NUM_OFFSET      16
 
+#define DISCONNECT_TX_STATUS_OFFSET   0
+#define DISCONNECT_REASON_CODE_OFFSET 16
+
 /**
  * extract_roam_frame_info_tlv() - Extract the frame exchanges during roaming
  * info from the WMI_ROAM_STATS_EVENTID
@@ -2076,6 +2079,27 @@ extract_roam_frame_info_tlv(wmi_unified_t wmi_handle, void *evt_buf,
 			dst_buf->tx_status = wmi_get_host_roam_frame_tx_status(
 							src_data->status_code);
 			dst_buf->status_code = 0;
+		}
+
+		/*
+		 * For Deauth/disassoc TX frames the reason code & TX status
+		 * is filled by firmware as below:
+		 * status_code =  (reason << 16) | (TX completion_status)
+		 * Tx completion status - Lower 16 bytes
+		 * Reason - Higher 16 bytes
+		 */
+		if (!dst_buf->is_rsp &&
+		    (dst_buf->subtype == MGMT_SUBTYPE_DEAUTH ||
+		     dst_buf->subtype == MGMT_SUBTYPE_DISASSOC)) {
+			uint16_t tx_status =
+				WMI_GET_BITS(src_data->status_code,
+					     DISCONNECT_TX_STATUS_OFFSET, 16);
+
+			dst_buf->tx_status =
+				wmi_get_host_roam_frame_tx_status(tx_status);
+			dst_buf->status_code =
+				WMI_GET_BITS(src_data->status_code,
+					     DISCONNECT_REASON_CODE_OFFSET, 16);
 		}
 
 		dst_buf->retry_count = src_data->retry_count;
@@ -3071,23 +3095,25 @@ extract_roam_stats_with_single_tlv(wmi_unified_t wmi_handle, uint8_t *evt_buf,
 	status = wmi_unified_extract_roam_scan_stats(
 			wmi_handle, evt_buf, &stats_info->scan[0], 0, 0, 0);
 	if (QDF_IS_STATUS_ERROR(status))
-		wmi_debug("Roam scan stats extract failed vdev %d", vdev_id);
+		wmi_debug("Roam scan stats not present in this event vdev %d",
+			  vdev_id);
 
 	status = wmi_unified_extract_roam_11kv_stats(
 			wmi_handle, evt_buf, &stats_info->data_11kv[0], 0, 0);
 	if (QDF_IS_STATUS_ERROR(status))
-		wmi_debug("Roam 11kv stats extract failed vdev %d", vdev_id);
+		wmi_debug("Roam 11kv stats not present in this event vdev %d",
+			  vdev_id);
 
 	status = wmi_unified_extract_roam_trigger_stats(
 			wmi_handle, evt_buf, &stats_info->trigger[0], 0, 0);
 	if (QDF_IS_STATUS_ERROR(status))
-		wmi_debug("Extract roamtrigger stats failed vdev %d",
+		wmi_debug("Roamtrigger stats not present in this event vdev %d",
 			  vdev_id);
 
 	status = wmi_unified_extract_roam_btm_response(
 			wmi_handle, evt_buf, &stats_info->btm_rsp[0], 0);
 	if (QDF_IS_STATUS_ERROR(status))
-		wmi_debug("Roam btm rsp stats extract fail vdev %d",
+		wmi_debug("Roam btm rsp stats not present in this event vdev %d",
 			  vdev_id);
 
 	return QDF_STATUS_SUCCESS;
@@ -4216,6 +4242,7 @@ free_entries:
 	qdf_mem_zero(*entries,
 		     WLAN_MAX_ML_BSS_LINKS * sizeof(**entries));
 	qdf_mem_free(*entries);
+	*entries = NULL;
 
 free_keys:
 	for (k = 0; k < WMI_NUM_KEYS_ALLOCATED; k++) {

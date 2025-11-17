@@ -297,12 +297,18 @@ extern enum policy_mgr_conc_next_action
  * @sbs_enable: To enable/disable SBS
  * @multi_sap_allowed_on_same_band: Enable/Disable multi sap started
  *                                  on same band
+ * @min_tx_chains: Min number of Tx chains supported across all the HW modes
+ * @min_rx_chains: Min number of Rx chains supported across all the HW modes
  * @sr_in_same_mac_conc: Enable/Disable SR in same MAC concurrency
  * @use_sap_original_bw: Enable/Disable sap original BW as default
  *                       BW when do restart
  * @move_sap_go_1st_on_dfs_sta_csa: Enable/Disable SAP / GO's movement
  *				    to non-DFS channel before STA
  * @force_sap_20mhz_cc_id: Force SAP on 20Mhz for country ID
+ * @cfg_sta_indoor_ch_peer_scc: Enable/disable STA connected indoor channel for
+ * peer-to-peer connections and from SCC.
+ * @cfg_sta_dfs_ch_peer_scc: Enable/disable STA connected DFS channel for
+ * peer-to-peer connections and form SCC. (Currently only for P2P).
  */
 struct policy_mgr_cfg {
 	uint8_t mcc_to_scc_switch;
@@ -328,12 +334,16 @@ struct policy_mgr_cfg {
 	enum policy_mgr_pcl_band_priority pcl_band_priority;
 	bool sbs_enable;
 	bool multi_sap_allowed_on_same_band;
+	uint8_t min_tx_chains;
+	uint8_t min_rx_chains;
 #ifdef WLAN_FEATURE_SR
 	bool sr_in_same_mac_conc;
 #endif
 	bool use_sap_original_bw;
 	bool move_sap_go_1st_on_dfs_sta_csa;
 	bool force_sap_20mhz_cc_id;
+	bool cfg_sta_indoor_ch_peer_scc;
+	bool cfg_sta_dfs_ch_peer_scc;
 };
 
 /**
@@ -556,6 +566,16 @@ QDF_STATUS policy_mgr_get_updated_fw_mode_config(
  */
 bool policy_mgr_is_dual_mac_disabled_in_ini(
 		struct wlan_objmgr_psoc *psoc);
+
+/**
+ * policy_mgr_find_if_hwlist_has_smm() - Find if hw list has SMM modes or not
+ * @psoc: PSOC object information
+ *
+ * Find if hw list has SMM modes or not
+ *
+ * Return: true or false
+ */
+bool policy_mgr_find_if_hwlist_has_smm(struct wlan_objmgr_psoc *psoc);
 
 /**
  * policy_mgr_find_if_hwlist_has_dbs() - Find if hw list has DBS modes or not

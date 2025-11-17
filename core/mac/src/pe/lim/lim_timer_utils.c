@@ -1,6 +1,7 @@
 /*
  * Copyright (c) 2011-2020 The Linux Foundation. All rights reserved.
  * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -176,15 +177,13 @@ uint32_t lim_create_timers(struct mac_context *mac)
 {
 	uint32_t cfgValue, i = 0;
 
-	pe_debug("Creating Timers used by LIM module in Role: %d",
-	       mac->lim.gLimSystemRole);
+	pe_debug("Creating Timers used by LIM module");
 	/* Create timers required for host roaming feature */
 	if (TX_SUCCESS != lim_create_timers_host_roam(mac))
 		return TX_TIMER_ERROR;
 
-	if (mac->lim.gLimSystemRole != eLIM_AP_ROLE)
-		if (false == lim_create_non_ap_timers(mac))
-			goto err_timer;
+	if (!lim_create_non_ap_timers(mac))
+		goto err_timer;
 
 	cfgValue = mac->mlme_cfg->sta.wait_cnf_timeout;
 	cfgValue = SYS_MS_TO_TICKS(cfgValue);
@@ -245,7 +244,7 @@ uint32_t lim_create_timers(struct mac_context *mac)
 	cfgValue = 1000;
 	cfgValue = SYS_MS_TO_TICKS(cfgValue);
 	if (tx_timer_create(mac, &mac->lim.lim_timers.gLimDeauthAckTimer,
-			    "DISASSOC ACK TIMEOUT",
+			    "DEAUTH ACK TIMEOUT",
 			    lim_process_deauth_ack_timeout,
 			    WLAN_INVALID_VDEV_ID,
 			    cfgValue, 0, TX_NO_ACTIVATE) != TX_SUCCESS) {

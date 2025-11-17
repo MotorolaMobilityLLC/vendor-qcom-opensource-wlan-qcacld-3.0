@@ -5547,6 +5547,33 @@ static inline void wlan_hdd_set_tx_power_feature(struct wlan_objmgr_psoc *psoc,
 				  QCA_WLAN_VENDOR_FEATURE_SUPPORT_TX_POWER_LIMIT);
 }
 
+#ifdef SAR_SAFETY_FEATURE
+static inline void wlan_hdd_set_sar_user_scenario_to_dsi_mapping_feature(
+						struct hdd_config *config,
+						uint8_t *feature_flags)
+{
+	uint8_t flag;
+
+	flag = QCA_WLAN_VENDOR_FEATURE_SUPPORT_USER_SCENARIO_TO_DSI_MAPPING;
+
+		if (!config) {
+			hdd_err("Config is NULL");
+			return;
+		}
+
+	if (config->sar_user_scenario_mapping_num)
+		wlan_cfg80211_set_feature(feature_flags, flag);
+	else
+		hdd_err("SAR user scenario to dsi mapping is not enabled");
+}
+#else
+static inline void wlan_hdd_set_sar_user_scenario_to_dsi_mapping_feature(
+						struct hdd_config *config,
+						uint8_t *feature_flags)
+{
+}
+#endif
+
 #define MAX_CONCURRENT_CHAN_ON_24G    2
 #define MAX_CONCURRENT_CHAN_ON_5G     2
 
@@ -5659,6 +5686,24 @@ __wlan_hdd_cfg80211_get_features(struct wiphy *wiphy,
 					  QCA_WLAN_VENDOR_FEATURE_TWT_ASYNC_SUPPORT);
 	}
 
+	status = ucfg_mlme_get_sta_indoor_ch_peer_scc(hdd_ctx->psoc, &value);
+	if (QDF_IS_STATUS_ERROR(status))
+		hdd_err("Invalid sta_indoor_ch_peer_scc support");
+	if (value) {
+		hdd_debug("sta_indoor_ch_peer_scc is supported");
+		wlan_cfg80211_set_feature(feature_flags,
+					  QCA_WLAN_VENDOR_FEATURE_SUPPORT_STA_INDOOR_CH_SCC);
+	}
+
+	status = ucfg_mlme_get_sta_dfs_ch_peer_scc(hdd_ctx->psoc, &value);
+	if (QDF_IS_STATUS_ERROR(status))
+		hdd_err("Invalid sta_dfs_ch_peer_scc support");
+	if (value) {
+		hdd_debug("sta_dfs_ch_peer_scc is supported");
+		wlan_cfg80211_set_feature(feature_flags,
+					  QCA_WLAN_VENDOR_FEATURE_SUPPORT_STA_DFS_CH_SCC_P2P);
+	}
+
 	/* Check the kernel version for upstream commit aced43ce780dc5 that
 	 * has support for processing user cell_base hints when wiphy is
 	 * self managed or check the backport flag for the same.
@@ -5683,6 +5728,8 @@ __wlan_hdd_cfg80211_get_features(struct wiphy *wiphy,
 	wlan_hdd_set_wfd_r2_feature(hdd_ctx->psoc, feature_flags);
 	wlan_hdd_set_tx_power_feature(hdd_ctx->psoc, feature_flags);
 	wlan_hdd_set_pcc_feature(hdd_ctx->psoc, feature_flags);
+	wlan_hdd_set_sar_user_scenario_to_dsi_mapping_feature(hdd_ctx->config,
+							      feature_flags);
 
 	skb = wlan_cfg80211_vendor_cmd_alloc_reply_skb(wiphy,
 						       sizeof(feature_flags) +
@@ -8226,6 +8273,81 @@ hdd_set_ratemask_for_mlo(uint8_t link_id, struct hdd_adapter *adapter,
 	return ret;
 }
 
+/* VHT MCS bitmap conversion constants */
+#define VHT_MCS_0_9_MASK		0x3FF	/* All MCS 0-9 bits (10 bits) */
+#define VHT_MCS_10_11_MASK		0x3	/* MCS 10-11 bits (2 bits) */
+#define VHT_MCS_BITS_PER_NSS_VENDOR	10	/* MCS bits per NSS in vendor format */
+#define VHT_MCS_BITS_PER_NSS_FW	12	/* MCS bits per NSS in firmware format */
+#define VHT_NSS1_VENDOR_START_BIT	0	/* NSS1 start bit in vendor format */
+#define VHT_NSS2_VENDOR_START_BIT	10	/* NSS2 start bit in vendor format */
+#define VHT_NSS1_FW_MCS_10_11_START_BIT	10	/* NSS1 MCS 10-11 start bit in FW format */
+#define VHT_NSS2_FW_START_BIT		12	/* NSS2 start bit in FW format */
+#define VHT_NSS2_FW_MCS_10_11_START_BIT	22	/* NSS2 MCS 10-11 start bit in FW format */
+
+/**
+ * hdd_convert_vht_mcs_bitmap_to_fw_format() - Convert VHT MCS bitmap from vendor to FW format
+ * @bitmap: Pointer to the bitmap array to be converted
+ *
+ * Vendor command format (MCS 0-9):
+ * b0-9   => NSS1, MCS 0-9
+ * b10-19 => NSS2, MCS 0-9
+ *
+ * Firmware expected format (MCS 0-11):
+ * b0-11  => NSS1, MCS 0-11
+ * b12-23 => NSS2, MCS 0-11
+ *
+ * This function converts the bitmap and automatically enables MCS 10-11
+ * when all MCS 0-9 are enabled for each NSS.
+ *
+ * Return: None
+ */
+static void hdd_convert_vht_mcs_bitmap_to_fw_format(uint32_t *bitmap)
+{
+	uint32_t nss1_mask, nss2_mask;
+
+	if (!bitmap) {
+		hdd_err("Invalid bitmap pointer");
+		return;
+	}
+
+	/* Ensure bitmap has at least one element */
+	if (!bitmap[0]) {
+		hdd_debug("Empty bitmap, nothing to convert");
+		return;
+	}
+
+	/* Extract NSS1 and NSS2 masks from vendor format */
+	nss1_mask = QDF_GET_BITS(bitmap[0], VHT_NSS1_VENDOR_START_BIT,
+				 VHT_MCS_BITS_PER_NSS_VENDOR);
+	nss2_mask = QDF_GET_BITS(bitmap[0], VHT_NSS2_VENDOR_START_BIT,
+				 VHT_MCS_BITS_PER_NSS_VENDOR);
+
+	/* Clear the old NSS2 position (bits 10-31) and restructure for FW format */
+	QDF_SET_BITS(bitmap[0], VHT_NSS2_VENDOR_START_BIT, 22, 0);
+
+	/* Set NSS2 at the new position (bits 12-21) */
+	QDF_SET_BITS(bitmap[0], VHT_NSS2_FW_START_BIT,
+		     VHT_MCS_BITS_PER_NSS_VENDOR, nss2_mask);
+
+	/* Enable MCS 10-11 if all MCS 0-9 are enabled for NSS1 */
+	if (nss1_mask == VHT_MCS_0_9_MASK) {
+		QDF_SET_BITS(bitmap[0], VHT_NSS1_FW_MCS_10_11_START_BIT,
+			     2, VHT_MCS_10_11_MASK);
+		hdd_debug("Enabled MCS 10-11 for NSS1");
+	}
+
+	/* Enable MCS 10-11 if all MCS 0-9 are enabled for NSS2 */
+	if (nss2_mask == VHT_MCS_0_9_MASK) {
+		QDF_SET_BITS(bitmap[0], VHT_NSS2_FW_MCS_10_11_START_BIT,
+			     2, VHT_MCS_10_11_MASK);
+		hdd_debug("Enabled MCS 10-11 for NSS2");
+	}
+
+	hdd_debug("VHT MCS bitmap conversion: original=0x%x, converted=0x%x",
+		  (nss2_mask << VHT_NSS2_VENDOR_START_BIT) | nss1_mask,
+		  bitmap[0]);
+}
+
 /**
  * hdd_set_ratemask_params() - parse ratemask params
  * @adapter: HDD adapter
@@ -8305,6 +8427,13 @@ static int hdd_set_ratemask_params(struct hdd_adapter *adapter,
 		nla_memcpy(bitmap,
 			   tb2[QCA_WLAN_VENDOR_ATTR_RATEMASK_PARAMS_BITMAP],
 			   len);
+
+		/* Convert VHT MCS bitmap from vendor format to firmware format */
+		if (ratemask_type == RATEMASK_PARAMS_TYPE_VHT &&
+		    ucfg_mlme_is_tgt_vht_mcs_10_11_supported(adapter->hdd_ctx->psoc)) {
+			hdd_debug("Converting VHT MCS bitmap to FW format");
+			hdd_convert_vht_mcs_bitmap_to_fw_format(bitmap);
+		}
 
 		hdd_debug("rate_type:%d, lower32 0x%x, lower32_2 0x%x, higher32 0x%x, higher32_2 0x%x",
 			  ratemask_type, bitmap[0], bitmap[1],
@@ -9670,6 +9799,10 @@ const struct nla_policy wlan_hdd_wifi_config_policy[
 	[QCA_WLAN_VENDOR_ATTR_CONFIG_TX_CHAIN_MASK_5GHZ] = {
 		.type = NLA_U8},
 	[QCA_WLAN_VENDOR_ATTR_CONFIG_TX_POWER_LIMIT_ENABLE] = {
+		.type = NLA_U8},
+	[QCA_WLAN_VENDOR_ATTR_CONFIG_ALLOW_STA_INDOOR_CH_SCC] = {
+		.type = NLA_U8},
+	[QCA_WLAN_VENDOR_ATTR_CONFIG_ALLOW_STA_DFS_CH_SCC_P2P] = {
 		.type = NLA_U8},
 };
 
@@ -14866,7 +14999,7 @@ static int hdd_set_t2lm_negotiation_support(struct wlan_hdd_link_info *link_info
 	wlan_mlme_set_t2lm_negotiation_supported(hdd_ctx->psoc,
 						 t2lm_support);
 	if (mac_ctx->usr_eht_testbed_cfg &&
-	    t2lm_support != T2LM_NEGOTIATION_DISABLED) {
+	    t2lm_support != WLAN_T2LM_DISABLE) {
 		hdd_debug("clear user disabled roaming for eht testbed");
 		ucfg_clear_user_disabled_roaming(hdd_ctx->psoc,
 						 link_info->vdev_id);
@@ -14998,6 +15131,69 @@ out:
 	qdf_mem_free(freq_list);
 
 	return ret;
+}
+
+/**
+ * hdd_set_cfg_sta_indoor_ch_peer_scc() - set STA connected indoor channel
+ * peer-to-peer connection scc support feature value.
+ * @link_info: hdd link info
+ * @attr: Pointer to struct nlattr
+ *
+ * Return: 0 on success, else error number
+ */
+static int
+hdd_set_cfg_sta_indoor_ch_peer_scc(struct wlan_hdd_link_info *link_info,
+				   const struct nlattr *attr)
+{
+	uint32_t val;
+	int errno = 0;
+	QDF_STATUS status;
+	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(link_info->adapter);
+
+	errno = wlan_hdd_validate_context(hdd_ctx);
+	if (errno)
+		return errno;
+	val = nla_get_u8(attr);
+	hdd_debug("Received cfg_sta_indoor_ch_peer_scc value %d", val);
+	status = policy_mgr_set_cfg_sta_indoor_ch_peer_scc(hdd_ctx->psoc, val);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_err("Failed to set cfg_sta_indoor_ch_peer_scc");
+		return -EINVAL;
+	}
+
+	return errno;
+}
+
+/**
+ * hdd_set_cfg_sta_dfs_ch_peer_scc() - set STA connected DFS channel
+ * peer to peer connection scc support feature value.
+ * @link_info: hdd link info
+ * @attr: Pointer to struct nlattr
+ *
+ * Return: 0 on success, else error number
+ */
+static int
+hdd_set_cfg_sta_dfs_ch_peer_scc(struct wlan_hdd_link_info *link_info,
+				const struct nlattr *attr)
+{
+	uint32_t val;
+	int errno = 0;
+	QDF_STATUS status;
+	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(link_info->adapter);
+
+	errno = wlan_hdd_validate_context(hdd_ctx);
+	if (errno)
+		return errno;
+	val = nla_get_u8(attr);
+	hdd_debug("Received cfg_sta_dfs_ch_peer_scc value %d", val);
+	status = policy_mgr_set_cfg_sta_dfs_ch_peer_scc(hdd_ctx->psoc, val);
+
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_err("Failed to set cfg_sta_dfs_ch_peer_scc");
+		return -EINVAL;
+	}
+
+	return errno;
 }
 
 /**
@@ -15161,6 +15357,10 @@ static const struct independent_setters independent_setters[] = {
 	 hdd_set_eht_emlsr_links},
 	{QCA_WLAN_VENDOR_ATTR_CONFIG_TX_POWER_LIMIT_ENABLE,
 	 hdd_set_tx_power_limit_enable},
+	{QCA_WLAN_VENDOR_ATTR_CONFIG_ALLOW_STA_INDOOR_CH_SCC,
+	 hdd_set_cfg_sta_indoor_ch_peer_scc},
+	{QCA_WLAN_VENDOR_ATTR_CONFIG_ALLOW_STA_DFS_CH_SCC_P2P,
+	 hdd_set_cfg_sta_dfs_ch_peer_scc},
 };
 
 #ifdef WLAN_FEATURE_ELNA
@@ -18504,6 +18704,9 @@ static int __wlan_hdd_cfg80211_wifi_logger_get_ring_data(struct wiphy *wiphy,
 		[QCA_WLAN_VENDOR_ATTR_WIFI_LOGGER_GET_RING_DATA_MAX + 1];
 	enum log_event_host_reason_code reason_code;
 	uint8_t final_dump_in_progress_val = 0;
+	struct net_device *dev = wdev->netdev;
+	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(dev);
+	struct wlan_hdd_link_info *link_info = adapter->deflink;
 
 	hdd_debug("Bug report triggered by framework");
 
@@ -18515,6 +18718,11 @@ static int __wlan_hdd_cfg80211_wifi_logger_get_ring_data(struct wiphy *wiphy,
 	status = wlan_hdd_validate_context(hdd_ctx);
 	if (status)
 		return status;
+
+	if (wlan_hdd_is_link_switch_in_progress(link_info)) {
+		hdd_debug("Link Switch in progress, can't process the request");
+		return -EBUSY;
+	}
 
 	if (wlan_cfg80211_nla_parse(tb,
 			    QCA_WLAN_VENDOR_ATTR_WIFI_LOGGER_GET_RING_DATA_MAX,
@@ -19299,7 +19507,8 @@ hdd_pcl_info_dump(struct weighed_pcl *pcl, uint32_t count)
 		hdd_nofl_debug("%s", info);
 }
 
-/** __wlan_hdd_cfg80211_get_preferred_freq_list() - get preferred frequency list
+/**
+ * __wlan_hdd_cfg80211_get_preferred_freq_list() - get preferred frequency list
  * @wiphy: Pointer to wireless phy
  * @wdev: Pointer to wireless device
  * @data: Pointer to data
@@ -19417,6 +19626,14 @@ static int __wlan_hdd_cfg80211_get_preferred_freq_list(struct wiphy *wiphy,
 	/* Modify the PCL weight for VLP channels */
 	if (intf_mode == PM_P2P_CLIENT_MODE || intf_mode == PM_P2P_GO_MODE)
 		wlan_hdd_modify_pcl_for_vlp_channels(hdd_ctx, w_pcl, pcl_len);
+
+	/* Modify the PCL for STA connected indoor channels if STA and peer SCC
+	 * is allowed on STA connected indoor/dfs channel.
+	 */
+	if (intf_mode == PM_P2P_CLIENT_MODE ||
+	    intf_mode == PM_P2P_GO_MODE)
+		policy_mgr_modify_pcl_sta_p2p_indoor_dfs_scc(hdd_ctx->psoc,
+							     w_pcl, &pcl_len);
 
 	for (i = 0; i < pcl_len; i++)
 		freq_list[i] = w_pcl[i].freq;
@@ -20940,7 +21157,7 @@ __wlan_hdd_cfg80211_get_radio_combination_matrix(struct wiphy *wiphy,
 					       &comb_num);
 	if (!comb_num) {
 		hdd_err("invalid combination 0");
-		return -EINVAL;
+		return -EOPNOTSUPP;
 	}
 
 	/* band and antenna */
@@ -23490,7 +23707,7 @@ static int wlan_hdd_cfg80211_get_usable_channel(struct wiphy *wiphy,
 						int data_len)
 {
 	hdd_debug("get usable channel feature not supported");
-	return -EPERM;
+	return -EOPNOTSUPP;
 }
 #endif
 
@@ -24073,7 +24290,7 @@ error:
 }
 
 
-int wlan_hdd_send_mode_change_event(void)
+int wlan_hdd_send_mode_change_event(bool is_hwmode_change)
 {
 	int err;
 	struct hdd_context *hdd_ctx;
@@ -24092,6 +24309,9 @@ int wlan_hdd_send_mode_change_event(void)
 	err = wlan_hdd_validate_context(hdd_ctx);
 	if (0 != err)
 		return err;
+
+	if (is_hwmode_change)
+		sme_notify_hw_mode_change();
 
 	conn_count = policy_mgr_get_connection_info(hdd_ctx->psoc, info);
 	if (!conn_count)
@@ -25336,6 +25556,7 @@ const struct wiphy_vendor_command hdd_wiphy_vendor_commands[] = {
 
 	FEATURE_P2P_SECURE_USD_VENDOR_COMMANDS
 	FEATURE_P2P_SET_MODE_VENDOR_COMMANDS
+	FEATURE_P2P_SET_NOA_VENDOR_COMMANDS
 
 	FEATURE_SAP_COND_CHAN_SWITCH_VENDOR_COMMANDS
 	{
@@ -28786,7 +29007,7 @@ static int wlan_hdd_add_key_sta(struct wlan_objmgr_pdev *pdev,
 					     key_index, true);
 	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_ID);
 	if (!errno && adapter->send_mode_change) {
-		wlan_hdd_send_mode_change_event();
+		wlan_hdd_send_mode_change_event(false);
 		adapter->send_mode_change = false;
 	}
 
@@ -34077,6 +34298,7 @@ hdd_ml_sap_owe_fill_ml_info(struct wlan_hdd_link_info *link_info,
 	wlan_objmgr_peer_release_ref(peer, WLAN_HDD_ID_OBJ_MGR);
 }
 #else
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0))
 static void
 hdd_ml_sap_owe_fill_ml_info(struct wlan_hdd_link_info *link_info,
 			    struct cfg80211_update_owe_info *owe_info,
@@ -34084,6 +34306,14 @@ hdd_ml_sap_owe_fill_ml_info(struct wlan_hdd_link_info *link_info,
 {
 	owe_info->assoc_link_id = -1;
 }
+#else
+static void
+hdd_ml_sap_owe_fill_ml_info(struct wlan_hdd_link_info *link_info,
+			    struct cfg80211_update_owe_info *owe_info,
+			    uint8_t *peer_mac)
+{
+}
+#endif
 #endif
 
 void hdd_send_update_owe_info_event(struct wlan_hdd_link_info *link_info,
@@ -35294,7 +35524,7 @@ __wlan_hdd_cfg80211_add_intf_link(struct wiphy *wiphy,
 	struct qdf_mac_addr link_addr_mac;
 	struct wlan_hdd_link_info *link_info;
 	QDF_STATUS status;
-	uint8_t link_idx;
+	uint8_t link_idx = WLAN_INVALID_LINK_ID;
 	int ret = -EINVAL;
 
 	if (!hdd_mlosap_check_support_link_num(adapter)) {
@@ -36573,6 +36803,7 @@ static int _wlan_hdd_cfg80211_set_action_oui(struct wiphy *wiphy,
 	int8_t *nested_data;
 	uint32_t length = 0, mem_size = 0;
 	QDF_STATUS status;
+	enum action_oui_id oui_id = ACTION_OUI_MAXIMUM_ID;
 
 	hdd_enter_dev(wdev->netdev);
 	curr_mode = hdd_get_conparam();
@@ -36612,26 +36843,29 @@ static int _wlan_hdd_cfg80211_set_action_oui(struct wiphy *wiphy,
 			tb[QCA_WLAN_VENDOR_ATTR_FEATURE_CONFIG_ACTION]);
 	action_oui_op = nla_get_u8(
 			tb[QCA_WLAN_VENDOR_ATTR_FEATURE_CONFIG_DATA_OP]);
-	if (action_oui_id >
-	    QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_DISABLE_DSMPS ||
-	    action_oui_op > QCA_WLAN_VENDOR_FEATURE_CONFIG_DATA_CLEAR) {
-		hdd_err("Invalid oui id %d or oui op %d",
-			action_oui_id, action_oui_op);
-		ret = -EINVAL;
+
+	if (action_oui_id != QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_ENABLE_DSMPS &&
+	    action_oui_id != QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_ADAPTIVE_DSMPS_BY_RSSI)
+	{
+		hdd_err("Invalid id %d", action_oui_id);
+		ret = -EOPNOTSUPP;
 		goto exit;
 	}
+	if (action_oui_id == QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_ENABLE_DSMPS)
+		oui_id = ACTION_OUI_ENABLE_DYNAMIC_SMPS;
+	else if (action_oui_id == QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_ADAPTIVE_DSMPS_BY_RSSI)
+		oui_id = ACTION_OUI_ENABLE_DSMPS_BY_RSSI;
 
-	if (action_oui_id != QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_ENABLE_DSMPS)
-	{
-		hdd_debug("only ID type enable is supported");
-		ret = -EOPNOTSUPP;
+	if (action_oui_op > QCA_WLAN_VENDOR_FEATURE_CONFIG_DATA_CLEAR) {
+		hdd_err("Invalid oui op %d", action_oui_op);
+		ret = -EINVAL;
 		goto exit;
 	}
 
 	if (action_oui_op == QCA_WLAN_VENDOR_FEATURE_CONFIG_DATA_CLEAR) {
 		status = ucfg_action_oui_cleanup(
 					hdd_ctx->psoc,
-					ACTION_OUI_ENABLE_DYNAMIC_SMPS);
+					oui_id);
 		if (QDF_IS_STATUS_ERROR(status)) {
 			hdd_debug("action oui cleanup failure");
 			ret = -EINVAL;
@@ -36639,11 +36873,10 @@ static int _wlan_hdd_cfg80211_set_action_oui(struct wiphy *wiphy,
 		goto exit;
 	}
 
-	/* OUI EXT List is optional param */
 	if (!tb[QCA_WLAN_VENDOR_ATTR_FEATURE_CONFIG_DATA_LIST]) {
-		hdd_debug("oui extension list not present");
-		/* return success in this case but disable DSMPS*/
-		goto disable_dsmps;
+		hdd_err("oui extension list not present");
+		ret = -EINVAL;
+		goto exit;
 	}
 
 	mem_size = MAX_ALLOWED_OUI * sizeof(struct action_oui_extension);
@@ -36737,21 +36970,23 @@ static int _wlan_hdd_cfg80211_set_action_oui(struct wiphy *wiphy,
 		action_oui_ext++;
 	}
 
-	hdd_debug("oui num %d", i);
+	hdd_debug("oui_id %d oui num %d", oui_id, i);
 	status = ucfg_action_oui_extension_store(hdd_ctx->psoc,
-						 ACTION_OUI_ENABLE_DYNAMIC_SMPS,
+						 oui_id,
 						 action_oui_buf, i);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		ret = -EINVAL;
 		goto exit;
 	}
 
-disable_dsmps:
-	ucfg_disable_dynamic_smps(hdd_ctx->psoc);
+	if (action_oui_id == QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_ENABLE_DSMPS) {
+		ucfg_disable_dynamic_smps(hdd_ctx->psoc);
 
-	sme_set_vdev_ies_per_band(hdd_ctx->mac_handle,
-				  adapter->deflink->vdev_id,
-				  QDF_STA_MODE);
+		sme_set_vdev_ies_per_band(hdd_ctx->mac_handle,
+					  adapter->deflink->vdev_id,
+					  QDF_STA_MODE);
+	}
+
 exit:
 	if (action_oui_buf)
 		qdf_mem_free(action_oui_buf);

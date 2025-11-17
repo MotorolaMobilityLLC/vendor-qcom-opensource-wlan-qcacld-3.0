@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -658,6 +658,33 @@ ml_nlink_clr_emlsr_mode_disable_req(struct wlan_objmgr_psoc *psoc,
 uint32_t
 ml_nlink_get_emlsr_mode_disable_req(struct wlan_objmgr_psoc *psoc,
 				    struct wlan_objmgr_vdev *vdev);
+
+/**
+ * ml_nlink_get_link_info() - Get ML STA link info
+ * @psoc: PSOC object information
+ * @vdev: ml sta vdev object
+ * @flag: flag NLINK_* to specify what links should be returned
+ * @ml_num_link_sz: input array size of ml_link_info and
+ * other parameters.
+ * @ml_link_info: ml link info array
+ * @ml_freq_lst: channel frequency list
+ * @ml_vdev_lst: vdev id list
+ * @ml_linkid_lst: link id list
+ * @ml_num_link: num of links
+ * @ml_link_bitmap: link bitmaps.
+ *
+ * Return: void
+ */
+void ml_nlink_get_link_info(struct wlan_objmgr_psoc *psoc,
+			    struct wlan_objmgr_vdev *vdev,
+			    uint8_t flag,
+			    uint8_t ml_num_link_sz,
+			    struct ml_link_info *ml_link_info,
+			    qdf_freq_t *ml_freq_lst,
+			    uint8_t *ml_vdev_lst,
+			    uint8_t *ml_linkid_lst,
+			    uint8_t *ml_num_link,
+			    uint32_t *ml_link_bitmap);
 #else
 static inline QDF_STATUS
 ml_nlink_conn_change_notify(struct wlan_objmgr_psoc *psoc,
@@ -673,7 +700,20 @@ ml_is_nlink_service_supported(struct wlan_objmgr_psoc *psoc)
 {
 	return false;
 }
-#endif
+
+static inline
+void ml_nlink_get_link_info(struct wlan_objmgr_psoc *psoc,
+			    struct wlan_objmgr_vdev *vdev,
+			    uint8_t flag,
+			    uint8_t ml_num_link_sz,
+			    struct ml_link_info *ml_link_info,
+			    qdf_freq_t *ml_freq_lst,
+			    uint8_t *ml_vdev_lst,
+			    uint8_t *ml_linkid_lst,
+			    uint8_t *ml_num_link,
+			    uint32_t *ml_link_bitmap)
+{
+}
 #endif
 
 #if defined(WLAN_FEATURE_11BE_MLO) && defined(FEATURE_DENYLIST_MGR)
@@ -694,4 +734,4 @@ mlo_get_curr_link_combination(struct wlan_objmgr_vdev *vdev)
 	return 0;
 }
 #endif
-
+#endif

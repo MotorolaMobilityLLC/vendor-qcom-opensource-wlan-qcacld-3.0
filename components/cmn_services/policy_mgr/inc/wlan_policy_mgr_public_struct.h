@@ -58,6 +58,8 @@
 #define WEIGHT_OF_NON_PCL_CHANNELS 1
 #define WEIGHT_OF_DISALLOWED_CHANNELS 0
 
+#define MAC0_ID 0
+#define MAC1_ID 1
 #define MAX_MAC 2
 #define DEFAULT_MAC_ID 255
 
@@ -83,7 +85,7 @@
 /* Policy manager default request id */
 #define POLICY_MGR_DEF_REQ_ID 0
 
-typedef int (*send_mode_change_event_cb)(void);
+typedef int (*send_mode_change_event_cb)(bool is_hwmode_change);
 
 /**
  * enum sap_csa_reason_code - SAP channel switch reason code
@@ -105,6 +107,8 @@ typedef int (*send_mode_change_event_cb)(void);
  * @CSA_REASON_SAP_FIX_CH_CONC_WITH_GO: SAP fix channel start
  * @CSA_REASON_LL_LT_SAP_EVENT: LL_LT_SAP csa event
  *  and move GO to other band
+ * @CSA_REASON_PUNCTURE_UPDATE_FOR_NOL: puncture bitmap update for NOL
+ * @CSA_REASON_RADAR_DETECT: radar detect
  */
 enum sap_csa_reason_code {
 	CSA_REASON_UNKNOWN,
@@ -123,7 +127,9 @@ enum sap_csa_reason_code {
 	CSA_REASON_GO_BSS_STARTED,
 	CSA_REASON_SAP_ACS,
 	CSA_REASON_SAP_FIX_CH_CONC_WITH_GO,
-	CSA_REASON_LL_LT_SAP_EVENT
+	CSA_REASON_LL_LT_SAP_EVENT,
+	CSA_REASON_PUNCTURE_UPDATE_FOR_NOL,
+	CSA_REASON_RADAR_DETECT
 };
 
 /*

@@ -134,7 +134,6 @@ struct wma_tgt_services {
  * @ht_rx_ldpc: ht rx ldpc
  * @ht_sgi_20: ht sgi 20
  * @ht_sgi_40: ht sgi 40
- * @num_rf_chains: num of rf chains
  * @dynamic_smps: Dynamic MIMO powersave
  */
 struct wma_tgt_ht_cap {
@@ -144,7 +143,6 @@ struct wma_tgt_ht_cap {
 	bool ht_rx_ldpc;
 	bool ht_sgi_20;
 	bool ht_sgi_40;
-	uint32_t num_rf_chains;
 	bool dynamic_smps;
 };
 
@@ -152,6 +150,7 @@ struct wma_tgt_ht_cap {
  * struct wma_tgt_vht_cap - vht capabalities
  * @vht_max_mpdu: vht max mpdu
  * @supp_chan_width: supported channel width
+ * @vht_supp_mcs: Supported MCS-NSS mapping
  * @vht_rx_ldpc: vht rx ldpc
  * @vht_short_gi_80: vht short gi 80
  * @vht_short_gi_160: vht short gi 160
@@ -168,6 +167,7 @@ struct wma_tgt_ht_cap {
 struct wma_tgt_vht_cap {
 	uint32_t vht_max_mpdu;
 	uint32_t supp_chan_width;
+	uint32_t vht_supp_mcs;
 	uint32_t vht_rx_ldpc;
 	uint32_t vht_short_gi_80;
 	uint32_t vht_short_gi_160;
@@ -223,6 +223,8 @@ struct board_info {
  * @eeprom_rd_ext: eeprom rd ext
  * @hw_macaddr: hw mcast addr
  * @services: struct wma_tgt_services
+ * @max_tx_chains: Max Tx chains supported by target
+ * @max_rx_chains: Max Rx chains supported by target
  * @ht_cap: struct wma_tgt_ht_cap
  * @vht_cap: struct wma_tgt_vht_cap
  * @max_intf_count: max interface count
@@ -246,7 +248,6 @@ struct board_info {
  * @all_twt_enabled: all twt enabled
  * @twt_stats_enabled: twt stats enabled
  * @tx_powerboost: tx powerboost enabled
- *
  */
 struct wma_tgt_cfg {
 	uint32_t target_fw_version;
@@ -256,6 +257,8 @@ struct wma_tgt_cfg {
 	uint32_t eeprom_rd_ext;
 	struct qdf_mac_addr hw_macaddr;
 	struct wma_tgt_services services;
+	uint8_t max_tx_chains;
+	uint8_t max_rx_chains;
 	struct wma_tgt_ht_cap ht_cap;
 	struct wma_tgt_vht_cap vht_cap;
 	uint8_t max_intf_count;

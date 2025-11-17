@@ -447,7 +447,6 @@ sch_bcn_update_opmode_change(struct mac_context *mac_ctx, tpDphHashNode sta_ds,
 			     tpSirMacMgmtHdr mac_hdr)
 {
 	enum phy_ch_width ch_bw;
-	enum phy_ch_width ch_width = CH_WIDTH_20MHZ;
 	tDot11fIEVHTCaps *vht_caps = NULL;
 	tDot11fIEVHTOperation *vht_op = NULL;
 	uint8_t bcn_vht_chwidth = 0;
@@ -476,15 +475,9 @@ sch_bcn_update_opmode_change(struct mac_context *mac_ctx, tpDphHashNode sta_ds,
 	    !(vht_op && vht_op->present && vht_caps))
 		return;
 
-	if (bcn->OperatingMode.present) {
+	if (bcn->OperatingMode.present)
 		lim_update_nss(mac_ctx, sta_ds, bcn->OperatingMode.rxNSS,
 			       session);
-		ch_width = lim_get_omn_channel_width(&bcn->OperatingMode);
-		pe_debug("OMN IE present in bcn/probe rsp, ie width: %d ch_width: %d",
-			 bcn->OperatingMode.chanWidth, ch_width);
-		lim_update_omn_ie_ch_width(session->vdev, ch_width);
-
-	}
 
 	bcn_vht_chwidth = lim_get_vht_ch_width(vht_caps, vht_op,
 					       &bcn->HTInfo,
@@ -523,24 +516,13 @@ static void lim_detect_change_in_srp(struct mac_context *mac_ctx,
 				     struct pe_session *session,
 				     tpSchBeaconStruct bcn)
 {
-	tDot11fIEspatial_reuse sr_ie;
-	int32_t ret = 0;
-
-	sr_ie = sta->parsed_ies.srp_ie;
-	if (sr_ie.present || bcn->srp_ie.present) {
-		ret = qdf_mem_cmp(&sr_ie, &bcn->srp_ie,
-				  sizeof(tDot11fIEspatial_reuse));
-
-		if (ret) {
-			/*
-			 * If SRP IE has changes, update the new params.
-			 */
-			sta->parsed_ies.srp_ie = bcn->srp_ie;
-			lim_update_vdev_sr_elements(session, sta);
-
-			lim_handle_sr_cap(session->vdev,
-					  SR_REASON_CODE_BCN_IE_CHANGE);
-		}
+	if ((sta->srp_ie.present || bcn->srp_ie.present) &&
+	    qdf_mem_cmp(&sta->srp_ie, &bcn->srp_ie,
+			sizeof(tDot11fIEspatial_reuse))) {
+		/* If SRP IE has changes, update the new params. */
+		sta->srp_ie = bcn->srp_ie;
+		lim_update_vdev_sr_elements(session, sta);
+		lim_handle_sr_cap(session->vdev, SR_REASON_CODE_BCN_IE_CHANGE);
 	}
 }
 #else
@@ -641,6 +623,7 @@ static void __sch_beacon_process_for_session(struct mac_context *mac_ctx,
 						       bpcc);
 		}
 		lim_process_ml_reconfig(mac_ctx, session, rx_pkt_info);
+		lim_process_bcn_prb_rsp_t2lm(mac_ctx, session, bcn);
 	}
 
 	if (lim_is_session_eht_capable(session))
@@ -842,7 +825,6 @@ static void __sch_beacon_process_for_session(struct mac_context *mac_ctx,
 	}
 
 	lim_process_beacon_eht(mac_ctx, session, bcn);
-	lim_process_bcn_prb_rsp_t2lm(mac_ctx, session, bcn);
 }
 
 #ifdef WLAN_FEATURE_11AX_BSS_COLOR

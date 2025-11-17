@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -76,7 +76,6 @@ void lim_reject_association(struct mac_context *, tSirMacAddr, uint8_t,
 QDF_STATUS lim_populate_peer_rate_set(struct mac_context *mac,
 				      struct supported_rates *pRates,
 				      uint8_t *pSupportedMCSSet,
-				      uint8_t basicOnly,
 				      struct pe_session *pe_session,
 				      tDot11fIEVHTCaps *pVHTCaps,
 				      tDot11fIEhe_cap *he_caps,
@@ -89,12 +88,7 @@ QDF_STATUS lim_populate_peer_rate_set(struct mac_context *mac,
  *                                from CFG
  * @mac_ctx: pointer to global mac structure
  * @rates: pointer to supported rates
- * @supported_mcs_set: pointer to supported mcs rates
- * @basic_only: update only basic rates if set true
  * @session_entry: pe session entry
- * @vht_caps: pointer to vht capability
- * @he_caps: pointer to HE capability
- * @eht_caps: pointer to EHT capability
  *
  * This function is called by limProcessAssocRsp() or
  * lim_add_staInIBSS()
@@ -110,22 +104,12 @@ QDF_STATUS lim_populate_peer_rate_set(struct mac_context *mac,
  */
 QDF_STATUS lim_populate_own_rate_set(struct mac_context *mac_ctx,
 				     struct supported_rates *rates,
-				     uint8_t *supported_mcs_set,
-				     uint8_t basic_only,
-				     struct pe_session *session_entry,
-				     struct sDot11fIEVHTCaps *vht_caps,
-				     struct sDot11fIEhe_cap *he_caps,
-				     struct sDot11fIEeht_cap *eht_caps);
+				     struct pe_session *session_entry);
 
 QDF_STATUS lim_populate_matching_rate_set(struct mac_context *mac_ctx,
-					  tpDphHashNode sta_ds,
-					  tSirMacRateSet *oper_rate_set,
-					  tSirMacRateSet *ext_rate_set,
-					  uint8_t *supported_mcs_set,
 					  struct pe_session *session_entry,
-					  tDot11fIEVHTCaps *vht_caps,
-					  tDot11fIEhe_cap *he_caps,
-					  tDot11fIEeht_cap *eht_caps);
+					  tpDphHashNode sta_ds,
+					  tpSirAssocReq assoc_req);
 
 QDF_STATUS lim_add_sta(struct mac_context *, tpDphHashNode, uint8_t, struct pe_session *);
 QDF_STATUS lim_del_bss(struct mac_context *, tpDphHashNode, uint16_t, struct pe_session *);
@@ -225,20 +209,6 @@ lim_is_add_sta_params_eht_capable(tpAddStaParams add_sta_params)
 }
 #endif
 
-#ifdef WLAN_FEATURE_ROAM_OFFLOAD
-static inline bool lim_is_roam_synch_in_progress(struct wlan_objmgr_psoc *psoc,
-						 struct pe_session *pe_session)
-{
-	return wlan_cm_is_vdev_roam_sync_inprogress(pe_session->vdev);
-}
-#else
-static inline bool lim_is_roam_synch_in_progress(struct wlan_objmgr_psoc *psoc,
-						 struct pe_session *pe_session)
-{
-	return false;
-}
-#endif
-
 void
 lim_send_del_sta_cnf(struct mac_context *mac, struct qdf_mac_addr sta_dsaddr,
 		     struct qdf_mac_addr sta_mld_addr,
@@ -252,14 +222,47 @@ void lim_delete_dph_hash_entry(struct mac_context *, tSirMacAddr, uint16_t, stru
 void lim_check_and_announce_join_success(struct mac_context *,
 					 tSirProbeRespBeacon *,
 					 tpSirMacMgmtHdr, struct pe_session *);
+
+/**
+ * lim_update_session_nss_for_state() - Update session NSS based on state
+ * @session: PE session entry
+ * @nss_ies: NSS information from IEs
+ *
+ * This function updates the session's NSS (Number of Spatial Streams)
+ * parameters based on the current LIM MLM state. It handles different
+ * states like eLIM_MLM_WT_JOIN_BEACON_STATE and eLIM_MLM_WT_ASSOC_RSP_STATE
+ * differently.
+ * The function calculates and sets the capability and operational NSS values
+ * for both Tx and Rx, considering the NSS values from IEs and
+ * self capabilities.
+ * It also updates the HE and EHT MCS sets based on the new NSS values.
+ *
+ * Return: None
+ */
+void lim_update_session_nss_for_state(struct pe_session *session,
+				      struct sir_dot11f_nss_info *nss_ies);
+
 void lim_update_re_assoc_globals(struct mac_context *mac,
 				 tpSirAssocRsp pAssocRsp,
 				 struct pe_session *pe_session);
 
+/**
+ * lim_update_assoc_sta_datas() - Updates station Descriptor
+ * @mac_ctx: Pointer to Global MAC structure
+ * @sta_ds: Station Descriptor in DPH
+ * @assoc_rsp: Pointer to Association Response Structure
+ * @session_entry : PE session Entry
+ * @bss_desc: Pointer to BSS descriptor
+ *
+ * This function is called to Update the Station Descriptor (dph) Details from
+ * Association / ReAssociation Response Frame
+ *
+ * Return: None
+ */
 void lim_update_assoc_sta_datas(struct mac_context *mac,
 				tpDphHashNode sta, tpSirAssocRsp pAssocRsp,
 				struct pe_session *pe_session,
-				tSchBeaconStruct *beacon);
+				struct bss_description *bss_desc);
 
 /**
  * lim_sta_add_bss_update_ht_parameter() - function to update ht related
@@ -283,8 +286,7 @@ void lim_sta_add_bss_update_ht_parameter(uint32_t bss_chan_freq,
  * rsp in sta mode
  *.@mac: pointer to Global MAC structure
  * @pAssocRsp: contains the structured assoc/reassoc Response got from AP
- * @beaconstruct: the ProbeRsp/Beacon structured details
- * @bssDescription: bss description passed to PE from the SME
+ * @bss_desc: bss description passed to PE from the SME
  * @updateEntry: bool flag of whether update bss and sta
  * @pe_session: pointer to pe session
  *
@@ -292,8 +294,7 @@ void lim_sta_add_bss_update_ht_parameter(uint32_t bss_chan_freq,
  */
 QDF_STATUS lim_sta_send_add_bss(struct mac_context *mac,
 				tpSirAssocRsp pAssocRsp,
-				tpSchBeaconStruct pBeaconStruct,
-				struct bss_description *bssDescription,
+				struct bss_description *bss_desc,
 				uint8_t updateEntry,
 				struct pe_session *pe_session);
 
@@ -317,9 +318,6 @@ void lim_prepare_and_send_del_sta_cnf(struct mac_context *mac,
 				      tSirResultCodes status_code,
 				      struct pe_session *pe_session);
 
-QDF_STATUS lim_extract_ap_capabilities(struct mac_context *mac, uint8_t *pIE,
-					  uint16_t ieLen,
-					  tpSirProbeRespBeacon beaconStruct);
 void lim_init_pre_auth_timer_table(struct mac_context *mac,
 				   tpLimPreAuthTable pPreAuthTimerTable);
 tpLimPreAuthNode lim_acquire_free_pre_auth_node(struct mac_context *mac,
@@ -386,7 +384,8 @@ void lim_send_sme_tsm_ie_ind(struct mac_context *mac,
  * @rates: pointer to supported rate set
  * @peer_vht_caps: pointer to peer vht capabilities
  * @session_entry: pe session entry
- * @nss: number of spatial streams
+ * @tx_nss: number of Tx spatial streams
+ * @rx_nss: number of Rx spatial streams
  * @sta_ds: pointer to peer sta data structure
  *
  * Populates vht mcs rate set based on peer and self capabilities
@@ -397,7 +396,7 @@ QDF_STATUS lim_populate_vht_mcs_set(struct mac_context *mac_ctx,
 				    struct supported_rates *rates,
 				    tDot11fIEVHTCaps *peer_vht_caps,
 				    struct pe_session *session_entry,
-				    uint8_t nss,
+				    uint8_t tx_nss, uint8_t rx_nss,
 				    struct sDphHashNode *sta_ds);
 
 /**
@@ -450,4 +449,33 @@ void lim_free_assoc_req_frm_buf(tpSirAssocReq assoc_req);
 bool lim_alloc_assoc_req_frm_buf(tpSirAssocReq assoc_req,
 				 qdf_nbuf_t buf, uint32_t mac_header_len,
 				 uint32_t frame_len);
+
+#if (defined(CONNECTIVITY_DIAG_EVENT) && \
+	defined(WLAN_FEATURE_ROAM_OFFLOAD))
+/**
+ * lim_clear_log_instance_id() - Clear log instance id
+ *
+ * @session: PE session entry
+ *
+ * Return: None
+ */
+void lim_clear_log_instance_id(struct pe_session *session);
+#else
+static inline void lim_clear_log_instance_id(struct pe_session *session)
+{}
+#endif
+
+/**
+ * lim_update_add_sta_cck_5g_support() - update add sta CCK RX/TX
+ * @mac_ctx: mac context
+ * @add_sta: pointer to tAddStaParams
+ * @assoc_rsp: Assoc response
+ * @session_entry: pe session
+ *
+ * Return: NA
+ */
+void
+lim_update_add_sta_cck_5g_support(struct mac_context *mac_ctx,
+				  tAddStaParams *add_sta, tpSirAssocRsp assoc_rsp,
+				  struct pe_session *session_entry);
 #endif /* __LIM_ASSOC_UTILS_H */

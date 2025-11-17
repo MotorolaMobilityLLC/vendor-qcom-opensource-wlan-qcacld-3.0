@@ -341,20 +341,6 @@ enum hdd_nb_cmd_id {
 	INTERFACE_DOWN
 };
 
-/**
- * enum hdd_idle_roam_flags - Bitmap flags for idle roaming behavior
- * @IDLE_ROAM_POWER_SAVE_CMD: Indication for power save mode when idle roaming.
- * @IDLE_ROAM_SETSUSPEND_CMD: Indication to set suspend mode when idle roaming.
- * @IDLE_ROAM_ENABLED: Flag indicating idle roaming functionality is enabled.
- * @IDLE_ROAM_FLAG_BITS_MAX: Maximum bit position for idle roaming flags.
- */
-enum hdd_idle_roam_flags {
-	IDLE_ROAM_POWER_SAVE_CMD = 0,
-	IDLE_ROAM_SETSUSPEND_CMD,
-	IDLE_ROAM_ENABLED,
-	IDLE_ROAM_FLAG_BITS_MAX,
-};
-
 #define WLAN_WAIT_TIME_STATS       800
 #define WLAN_WAIT_TIME_LINK_STATUS 800
 
@@ -741,6 +727,24 @@ struct bcn_his_info_stats {
 	struct bcn_his_info bcn_history[MAX_BCN_HISTORY];
 };
 
+/**
+ * struct hdd_channel_stats - channel stats
+ * @rx_time: store recent rx time in msecs
+ * @tx_time: store recent tx time in msecs
+ * @on_time: store recent on time in msecs
+ * @cca_time: store recent cca time in msecs
+ * @ch_freq: channel frequency of statistics stored for
+ * @ch_load: latest channel loading [0-100] or [-1] if link inactive
+ */
+struct hdd_channel_stats {
+	uint32_t rx_time;
+	uint32_t tx_time;
+	uint32_t on_time;
+	uint32_t cca_time;
+	uint32_t ch_freq;
+	int8_t ch_load;
+};
+
 #define MAX_SUBTYPES_TRACKED	4
 
 struct hdd_stats {
@@ -753,6 +757,7 @@ struct hdd_stats {
 	struct hdd_pmf_stats hdd_pmf_stats;
 	struct pmf_bcn_protect_stats bcn_protect_stats;
 	struct bcn_his_info_stats bcn_rssi_his_stats;
+	struct hdd_channel_stats ch_stats;
 };
 
 /**
@@ -1234,7 +1239,6 @@ struct hdd_monitor_ctx {
  * @mscs_prev_tx_vo_pkts: count of prev VO AC packets transmitted
  * @mscs_counter: Counter on MSCS action frames sent
  * @link_flags: a bitmap of hdd_link_flags
- * @link_idle_roam_bitmap: a bitmap of hdd_idle_roam_flags
  * @ch_chng_info: Channel change info
  * @sap_stop_bss_work: stop sap work
  */
@@ -1278,7 +1282,6 @@ struct wlan_hdd_link_info {
 #endif /* WLAN_FEATURE_MSCS */
 
 	qdf_bitmap(link_flags, WLAN_LINK_FLAG_BITS_MAX);
-	qdf_bitmap(link_idle_roam_bitmap, IDLE_ROAM_FLAG_BITS_MAX);
 	struct freq_change_info ch_chng_info;
 	struct work_struct  sap_stop_bss_work;
 };
@@ -1668,7 +1671,7 @@ struct hdd_adapter {
 	struct get_station_client_info sta_client_info[GET_STA_MAX_HOST_CLIENT];
 	bool wlm_ll_conn_flag;
 	struct wlan_hdd_link_info *discon_link_info;
-#ifdef FEATURE_WLAN_SUPPORT_P2P_R2
+#if defined(FEATURE_WLAN_SUPPORT_P2P_R2) || defined(FEATURE_WLAN_SUPPORT_PCC)
 	uint8_t wfd_mode;
 #endif
 	bool enable_active_apf_mode;
@@ -1850,6 +1853,8 @@ struct suspend_resume_stats {
  * for those vdev whose bw is greater than 80Mhz(160Mhz/320 Mhz) when
  * there is no traffic going on. If traffic comes up then fw will restore
  * the original bandwidth
+ * @HDD_STA_SMPS_PARAM_DYNAMIC_MODE_SWITCH: Enable/Disable dynamic mode
+ * switch.
  */
 enum hdd_sta_smps_param {
 	HDD_STA_SMPS_PARAM_UPPER_RSSI_THRESH = 0,
@@ -1858,7 +1863,8 @@ enum hdd_sta_smps_param {
 	HDD_STA_SMPS_PARAM_UPPER_BRSSI_THRESH = 3,
 	HDD_STA_SMPS_PARAM_LOWER_BRSSI_THRESH = 4,
 	HDD_STA_SMPS_PARAM_DTIM_1CHRX_ENABLE = 5,
-	HDD_STA_SMPS_PARAM_DYNAMIC_BW_SWITCH = 6
+	HDD_STA_SMPS_PARAM_DYNAMIC_BW_SWITCH = 6,
+	HDD_STA_SMPS_PARAM_DYNAMIC_MODE_SWITCH = 7
 };
 
 /**
@@ -2202,7 +2208,6 @@ struct hdd_tx_powerboost {
  * @tdls_source_bitmap: bit map to set/reset TDLS by different sources
  * @tdls_umac_comp_active: Is the TDLS component active
  * @tdls_nap_active: Is napier specific tdls data path enabled
- * @beacon_probe_rsp_cnt_per_scan:
  * @last_scan_reject_vdev_id:
  * @last_scan_reject_reason:
  * @last_scan_reject_timestamp:
@@ -2459,7 +2464,6 @@ struct hdd_context {
 	unsigned long tdls_source_bitmap;
 	bool tdls_umac_comp_active;
 	bool tdls_nap_active;
-	uint8_t beacon_probe_rsp_cnt_per_scan;
 	uint8_t last_scan_reject_vdev_id;
 	enum scan_reject_states last_scan_reject_reason;
 	unsigned long last_scan_reject_timestamp;
@@ -5849,7 +5853,8 @@ hdd_get_link_info_by_ieee_link_id(struct hdd_adapter *adapter,
 
 QDF_STATUS
 hdd_adapter_update_links_on_link_switch(struct wlan_hdd_link_info *cur_link_info,
-					struct wlan_hdd_link_info *new_link_info);
+					struct wlan_hdd_link_info *new_link_info,
+					bool is_roam);
 #else
 static inline struct wlan_hdd_link_info *
 hdd_get_link_info_by_ieee_link_id(struct hdd_adapter *adapter,
@@ -5860,7 +5865,8 @@ hdd_get_link_info_by_ieee_link_id(struct hdd_adapter *adapter,
 
 static inline QDF_STATUS
 hdd_adapter_update_links_on_link_switch(struct wlan_hdd_link_info *cur_link_info,
-					struct wlan_hdd_link_info *new_link_info)
+					struct wlan_hdd_link_info *new_link_info,
+					bool is_roam)
 {
 	return QDF_STATUS_SUCCESS;
 }
@@ -6133,18 +6139,6 @@ hdd_nb_get_link_id_from_params(void *params, enum hdd_nb_params_id id)
 	return link_id;
 }
 #endif
-
-/*
- * hdd_update_sub20_chan_width() - update sub 20 MHz channel width
- *
- * @link_info: Link info pointer in HDD adapter
- * @sub_20_ch_width: sub 20 MHz channel width to set
- *
- * Return: 0 on success, else error number
- */
-QDF_STATUS
-hdd_update_sub20_chan_width(struct wlan_hdd_link_info *link_info,
-			    enum cfg_sub_20_channel_width sub_20_ch_width);
 
 /**
  * hdd_allow_new_intf() - Allow new intf created or not

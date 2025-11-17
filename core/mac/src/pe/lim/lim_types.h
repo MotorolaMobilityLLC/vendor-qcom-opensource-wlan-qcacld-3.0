@@ -671,11 +671,12 @@ QDF_STATUS lim_send_mlm_assoc_ind(struct mac_context *mac,
  * pe_roam_synch_callback() upon Re/Association Response frame reception or
  * roam synch indication with reassociation response frame is received.
  *
- * Return: None
+ * Return: QDF_STATUS
  */
-void lim_process_assoc_rsp_frame(struct mac_context *mac, uint8_t *rx_pkt_info,
-				 uint32_t reassoc_frame_len, uint8_t subtype,
-				 struct pe_session *pe_session);
+QDF_STATUS
+lim_process_assoc_rsp_frame(struct mac_context *mac, uint8_t *rx_pkt_info,
+			    uint32_t reassoc_frame_len, uint8_t subtype,
+			    struct pe_session *pe_session);
 
 void lim_process_disassoc_frame(struct mac_context *, uint8_t *, struct pe_session *);
 
@@ -1408,34 +1409,6 @@ lim_post_mlm_message(struct mac_context *mac, uint32_t msgType,
 	MTRACE(mac_trace_msg_rx(mac, NO_SESSION, msg.type));
 	lim_process_mlm_req_messages(mac, &msg);
 } /*** end lim_post_mlm_message() ***/
-
-/**
- * lim_get_ielen_from_bss_description()
- *
- ***FUNCTION:
- * This function is called in various places to get IE length
- * from struct bss_description structure
- * number being scanned.
- *
- ***PARAMS:
- *
- ***LOGIC:
- *
- ***ASSUMPTIONS:
- * NA
- *
- ***NOTE:
- * NA
- *
- * @param     pBssDescr
- * @return    Total IE length
- */
-
-static inline uint16_t
-lim_get_ielen_from_bss_description(struct bss_description *pBssDescr)
-{
-	return wlan_get_ielen_from_bss_description(pBssDescr);
-} /*** end lim_get_ielen_from_bss_description() ***/
 
 /**
  * lim_send_beacon_ind() - send the beacon indication

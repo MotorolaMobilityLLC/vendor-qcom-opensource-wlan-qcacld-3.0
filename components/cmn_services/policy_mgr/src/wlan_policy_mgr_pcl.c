@@ -1372,6 +1372,88 @@ policy_mgr_modify_sap_pcl_filter_mcc(struct wlan_objmgr_psoc *psoc,
 	return QDF_STATUS_SUCCESS;
 }
 
+static bool policy_mgr_dual_sl_sap_present(
+		struct wlan_objmgr_psoc *psoc,
+		struct policy_mgr_psoc_priv_obj *pm_ctx,
+		uint8_t new_vdev_id)
+{
+	bool dual_sl_sap = false;
+	struct qdf_mac_addr existing_mld = {0};
+	struct qdf_mac_addr new_mld_addr = {0};
+	struct qdf_mac_addr *addr;
+	struct wlan_objmgr_vdev *vdev;
+	uint32_t conn_index;
+	uint8_t legacy_sap = 0, ml_sap = 0;
+
+	qdf_mutex_acquire(&pm_ctx->qdf_conc_list_lock);
+
+	for (conn_index = 0; conn_index < MAX_NUMBER_OF_CONC_CONNECTIONS;
+	     conn_index++) {
+		if (!pm_conc_connection_list[conn_index].in_use ||
+		    pm_conc_connection_list[conn_index].mode != PM_SAP_MODE)
+			continue;
+
+		uint8_t vdev_id = pm_conc_connection_list[conn_index].vdev_id;
+
+		if (vdev_id == new_vdev_id)
+			continue;
+
+		vdev = wlan_objmgr_get_vdev_by_id_from_psoc(
+			psoc,
+			vdev_id, WLAN_POLICY_MGR_ID);
+		if (!vdev) {
+			policy_mgr_err("vdev for vdev_id:%d is NULL", vdev_id);
+			qdf_mutex_release(&pm_ctx->qdf_conc_list_lock);
+			return false;
+		}
+
+		if (wlan_vdev_mlme_is_mlo_vdev(vdev)) {
+			ml_sap++;
+			addr = (struct qdf_mac_addr *)
+				wlan_vdev_mlme_get_mldaddr(vdev);
+			if (addr)
+				qdf_mem_copy(&existing_mld,
+					     addr, QDF_MAC_ADDR_SIZE);
+		} else {
+			legacy_sap++;
+		}
+
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_POLICY_MGR_ID);
+	}
+
+	qdf_mutex_release(&pm_ctx->qdf_conc_list_lock);
+
+	/* get new vdev and check its MLD status */
+	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(
+			psoc, new_vdev_id,
+			WLAN_POLICY_MGR_ID);
+	if (!vdev) {
+		policy_mgr_err("vdev for vdev_id:%d is NULL", new_vdev_id);
+		return false;
+	}
+
+	if (!wlan_vdev_mlme_is_mlo_vdev(vdev)) {
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_POLICY_MGR_ID);
+		return (ml_sap + legacy_sap == 1);
+	}
+
+	addr = (struct qdf_mac_addr *)wlan_vdev_mlme_get_mldaddr(vdev);
+	if (addr)
+		qdf_mem_copy(&new_mld_addr, addr, QDF_MAC_ADDR_SIZE);
+
+	wlan_objmgr_vdev_release_ref(vdev, WLAN_POLICY_MGR_ID);
+
+	/* If existing MLD is zero, no valid ML SAP found */
+	if (qdf_is_macaddr_zero(&existing_mld))
+		return false;
+
+	/* If MLD addresses differ, it's dual SL SAP */
+	if (!qdf_is_macaddr_equal(&new_mld_addr, &existing_mld))
+		dual_sl_sap = true;
+
+	return dual_sl_sap;
+}
+
 /**
  * policy_mgr_modify_dual_sap_band_pcl_filter() - API to filter out dual sap
  * channel with
@@ -1400,7 +1482,9 @@ policy_mgr_modify_dual_sap_band_pcl_filter(
 	qdf_freq_t freq_list[MAX_NUMBER_OF_CONC_CONNECTIONS] = {0};
 	uint8_t vdev_id_list[MAX_NUMBER_OF_CONC_CONNECTIONS] = {0};
 	uint32_t pcl_len = 0;
-	bool multi_sap_allowed_on_same_band;
+	qdf_freq_t user_config_freq = 0;
+	enum reg_wifi_band user_band, curr_band;
+	bool allow_scc = false;
 
 	if (mode != PM_SAP_MODE)
 		return QDF_STATUS_SUCCESS;
@@ -1409,27 +1493,39 @@ policy_mgr_modify_dual_sap_band_pcl_filter(
 							psoc, freq_list,
 							vdev_id_list,
 							PM_SAP_MODE);
-	if (!sap_count || sap_count > 1)
+	if (sap_count != 1)
 		return QDF_STATUS_SUCCESS;
 
-	/* check only when multi sap on same band is not supported */
-	policy_mgr_get_multi_sap_allowed_on_same_band(
-					psoc,
-					&multi_sap_allowed_on_same_band);
-
-	if (multi_sap_allowed_on_same_band)
+	if (!policy_mgr_dual_sl_sap_present(psoc, pm_ctx, vdev_id))
 		return QDF_STATUS_SUCCESS;
 
-	/* check owe */
-	if (policy_mgr_is_owe_connection_present(pm_ctx->pdev, vdev_id))
-		return QDF_STATUS_SUCCESS;
+	policy_mgr_debug("dual sap present vdev_id %d", vdev_id);
+	user_config_freq =
+			policy_mgr_get_user_config_sap_freq(psoc,
+							    vdev_id);
+	user_band = wlan_reg_freq_to_band(user_config_freq);
+	curr_band = wlan_reg_freq_to_band(freq_list[0]);
+	if (curr_band <= user_band || user_band == REG_BAND_UNKNOWN)
+		allow_scc = true;
 
 	for (i = 0; i < *pcl_len_org; i++) {
 		/* filter frequency of existing SAP */
-		if (WLAN_REG_IS_SAME_BAND_FREQS(pcl_list_org[i],
-						freq_list[0]))
+		if (WLAN_REG_IS_SAME_BAND_FREQS(
+					pcl_list_org[i],
+					freq_list[0]) &&
+					pcl_list_org[i] != freq_list[0])
 			continue;
-
+		/* remove scc freq if not allowed */
+		if (pcl_list_org[i] == freq_list[0] && !allow_scc)
+			continue;
+		/* remove 5 GHz freq in case of 6 GHz sap */
+		if (wlan_reg_is_6ghz_chan_freq(freq_list[0]) &&
+		    wlan_reg_is_5ghz_ch_freq(pcl_list_org[i]))
+			continue;
+		/* remove 6 GHZ freq in case of 5 GHz sap */
+		if (wlan_reg_is_5ghz_ch_freq(freq_list[0]) &&
+		    wlan_reg_is_6ghz_chan_freq(pcl_list_org[i]))
+			continue;
 		pcl_list_org[pcl_len] = pcl_list_org[i];
 		weight_list_org[pcl_len++] = weight_list_org[i];
 	}
@@ -1439,8 +1535,63 @@ policy_mgr_modify_dual_sap_band_pcl_filter(
 	return QDF_STATUS_SUCCESS;
 }
 
+#if defined(FEATURE_FIFTH_CONNECTION) || defined(FEATURE_SIXTH_CONNECTION)
 /**
- * policy_mgr_modify_sap_go_4th_conc_disallow() - filter out channel that
+ * policy_mgr_allow_4more_new_freq() - function to check if new channel
+ * frequency is allowed when connection number is equal or greater than 4
+ * @psoc: pointer to soc
+ * @ch_freq: input channel frequency to check
+ * @mode: operating mode of new connection
+ *
+ * Return: true if allowed otherwise false
+ */
+static bool
+policy_mgr_allow_4more_new_freq(struct wlan_objmgr_psoc *psoc,
+				qdf_freq_t ch_freq,
+				enum policy_mgr_con_mode mode)
+{
+	uint32_t idx;
+	bool mcc;
+	qdf_freq_t conn_freq;
+
+	if (mode != PM_SAP_MODE)
+		return true;
+
+	/* mutex already hold by outside */
+	for (idx = 0; idx < MAX_NUMBER_OF_CONC_CONNECTIONS; idx++) {
+		if (!pm_conc_connection_list[idx].in_use)
+			continue;
+
+		conn_freq = pm_conc_connection_list[idx].freq;
+		if (ch_freq == conn_freq)
+			continue;
+
+		if (policy_mgr_is_current_hwmode_sbs(psoc))
+			mcc = policy_mgr_2_freq_same_mac_in_sbs(psoc,
+								ch_freq,
+								conn_freq);
+		else
+			mcc = policy_mgr_2_freq_same_mac_in_dbs(psoc,
+								ch_freq,
+								conn_freq);
+		if (mcc)
+			return false;
+	}
+
+	return true;
+}
+#else
+static inline bool
+policy_mgr_allow_4more_new_freq(struct wlan_objmgr_psoc *psoc,
+				qdf_freq_t ch_freq,
+				enum policy_mgr_con_mode mode)
+{
+	return false;
+}
+#endif
+
+/**
+ * policy_mgr_modify_sap_go_conc_disallow() - filter out channel that
  * is not allowed for 4th sap/go connection
  * @psoc: pointer to soc
  * @mode: interface mode
@@ -1450,7 +1601,7 @@ policy_mgr_modify_dual_sap_band_pcl_filter(
  *
  * Return: QDF_STATUS
  */
-static QDF_STATUS policy_mgr_modify_sap_go_4th_conc_disallow(
+static QDF_STATUS policy_mgr_modify_sap_go_conc_disallow(
 		struct wlan_objmgr_psoc *psoc,
 		enum policy_mgr_con_mode mode,
 		uint32_t *pcl_list_org,
@@ -1476,6 +1627,12 @@ static QDF_STATUS policy_mgr_modify_sap_go_4th_conc_disallow(
 		goto end;
 
 	for (i = 0; i < *pcl_len_org; i++) {
+		if (num_connections >= 4 &&
+		    !policy_mgr_allow_4more_new_freq(psoc,
+						     pcl_list_org[i],
+						     mode))
+			continue;
+
 		if (policy_mgr_allow_4th_new_freq(psoc, pcl_list_org[i],
 						  mode, 0)) {
 			pcl_list_org[pcl_len] = pcl_list_org[i];
@@ -1487,6 +1644,44 @@ static QDF_STATUS policy_mgr_modify_sap_go_4th_conc_disallow(
 end:
 	qdf_mutex_release(&pm_ctx->qdf_conc_list_lock);
 
+	return QDF_STATUS_SUCCESS;
+}
+
+static QDF_STATUS policy_mgr_apply_mandatory_sap_channel_filter(
+	struct wlan_objmgr_psoc *psoc,
+	enum policy_mgr_con_mode mode,
+	uint8_t vdev_id,
+	uint32_t *pcl_channels,
+	uint8_t *pcl_weight,
+	uint32_t *len)
+{
+	QDF_STATUS status = QDF_STATUS_E_FAILURE;
+	struct wlan_objmgr_vdev *vdev;
+
+	if (mode != PM_SAP_MODE ||
+	    vdev_id == INVALID_VDEV_ID)
+		return QDF_STATUS_SUCCESS;
+
+	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(
+			psoc,
+			vdev_id, WLAN_POLICY_MGR_ID);
+	if (!vdev) {
+		policy_mgr_err("Invalid vdev context for vdev_id %d", vdev_id);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	if (policy_mgr_is_sap_mandatory_channel_set(psoc, vdev)) {
+		status = policy_mgr_modify_sap_pcl_based_on_mandatory_channel(
+				psoc, vdev, pcl_channels, pcl_weight, len);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			policy_mgr_err("Failed to apply mandatory channel filter for SAP vdev_id %d",
+				       vdev_id);
+			wlan_objmgr_vdev_release_ref(vdev, WLAN_POLICY_MGR_ID);
+			return status;
+		}
+	}
+
+	wlan_objmgr_vdev_release_ref(vdev, WLAN_POLICY_MGR_ID);
 	return QDF_STATUS_SUCCESS;
 }
 
@@ -1523,7 +1718,6 @@ static QDF_STATUS policy_mgr_pcl_modification_for_sap(
 	bool dual_sap_modified_pcl = false;
 	bool srd_chan_enabled;
 	uint32_t pcl_len, orig_len;
-	struct wlan_objmgr_vdev *vdev;
 
 	pm_ctx = policy_mgr_get_context(psoc);
 	if (!pm_ctx) {
@@ -1541,26 +1735,11 @@ static QDF_STATUS policy_mgr_pcl_modification_for_sap(
 		pcl_len = *len;
 	}
 
-	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
-						    WLAN_POLICY_MGR_ID);
-	if (!vdev) {
-		policy_mgr_err("Invalid vdev Context");
-		status = QDF_STATUS_E_FAILURE;
+	status = policy_mgr_apply_mandatory_sap_channel_filter(
+			psoc, mode, vdev_id, pcl_channels, pcl_weight, len);
+	if (QDF_IS_STATUS_ERROR(status))
 		return status;
-	}
-	if (mode == PM_SAP_MODE &&
-	    policy_mgr_is_sap_mandatory_channel_set(psoc, vdev)) {
-		status = policy_mgr_modify_sap_pcl_based_on_mandatory_channel(
-				psoc, vdev, pcl_channels, pcl_weight,
-				len);
-		if (QDF_IS_STATUS_ERROR(status)) {
-			policy_mgr_err("failed to get mandatory modified pcl for SAP");
-			wlan_objmgr_vdev_release_ref(vdev, WLAN_POLICY_MGR_ID);
-			return status;
-		}
-	}
-	wlan_objmgr_vdev_release_ref(vdev, WLAN_POLICY_MGR_ID);
-	vdev = NULL;
+
 	if (pcl_len != *len) {
 		mandatory_modified_pcl = true;
 		pcl_len = *len;
@@ -1639,10 +1818,10 @@ static QDF_STATUS policy_mgr_pcl_modification_for_sap(
 		pcl_len = *len;
 	}
 
-	status = policy_mgr_modify_sap_go_4th_conc_disallow(psoc,
-							    PM_SAP_MODE,
-							    pcl_channels,
-							    pcl_weight, len);
+	status = policy_mgr_modify_sap_go_conc_disallow(psoc,
+							PM_SAP_MODE,
+							pcl_channels,
+							pcl_weight, len);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		policy_mgr_err("failed to modify pcl for 4th sap channels");
 		return status;
@@ -1701,6 +1880,7 @@ static QDF_STATUS policy_mgr_pcl_modification_for_p2p_go(
 	bool srd_modified_pcl = false;
 	bool fourth_conc_modified_pcl = false;
 	uint32_t pcl_len, orig_len;
+	bool cfg_sta_dfs_ch_peer_scc = false;
 
 	pcl_len = *len;
 	orig_len = pcl_len;
@@ -1723,15 +1903,30 @@ static QDF_STATUS policy_mgr_pcl_modification_for_p2p_go(
 		pcl_len = *len;
 	}
 
-	status = policy_mgr_modify_sap_pcl_based_on_dfs(
-			psoc, pcl_channels, pcl_weight, len);
+	status = policy_mgr_get_cfg_sta_dfs_ch_peer_scc(psoc,
+							&cfg_sta_dfs_ch_peer_scc);
 	if (QDF_IS_STATUS_ERROR(status)) {
-		policy_mgr_err("failed to get dfs modified pcl for GO");
-		return status;
+		policy_mgr_err("failed to get cfg_sta_dfs_ch_peer_scc");
+		cfg_sta_dfs_ch_peer_scc = false;
 	}
-	if (pcl_len != *len) {
-		dfs_modified_pcl = true;
-		pcl_len = *len;
+
+	/* If STA connected DFS channel peer SCC is enabled then only the STA
+	 * connected DFS channels are included and all the other DFS channels
+	 * are filtered out before returning the PCL to userspace.
+	 */
+	if (!cfg_sta_dfs_ch_peer_scc) {
+		status = policy_mgr_modify_sap_pcl_based_on_dfs(psoc,
+								pcl_channels,
+								pcl_weight,
+								len);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			policy_mgr_err("failed to get dfs modified pcl for GO");
+			return status;
+		}
+		if (pcl_len != *len) {
+			dfs_modified_pcl = true;
+			pcl_len = *len;
+		}
 	}
 
 	wlan_mlme_get_srd_master_mode_for_vdev(psoc, QDF_P2P_GO_MODE,
@@ -1749,10 +1944,10 @@ static QDF_STATUS policy_mgr_pcl_modification_for_p2p_go(
 		srd_modified_pcl = true;
 		pcl_len = *len;
 	}
-	status = policy_mgr_modify_sap_go_4th_conc_disallow(psoc,
-							    PM_P2P_GO_MODE,
-							    pcl_channels,
-							    pcl_weight, len);
+	status = policy_mgr_modify_sap_go_conc_disallow(psoc,
+							PM_P2P_GO_MODE,
+							pcl_channels,
+							pcl_weight, len);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		policy_mgr_err("failed to modify pcl for 4th go channels");
 		return status;
@@ -5115,10 +5310,10 @@ policy_mgr_append_sta_freq_to_pcl(struct weighed_pcl *org_pcl, uint32_t *count,
 }
 
 static void
-policy_mger_remove_duplicate_freq_with_weight(struct weighed_pcl *pcl,
-					      uint32_t *count,
-					      uint32_t sta_freq,
-					      uint32_t weight)
+policy_mgr_remove_duplicate_freq_with_weight(struct weighed_pcl *pcl,
+					     uint32_t *count,
+					     uint32_t sta_freq,
+					     uint32_t weight)
 {
 	uint32_t i = 0;
 	struct weighed_pcl *entry;
@@ -5231,7 +5426,7 @@ policy_mgr_modify_pcl_for_p2p_ndp_concurrency(struct wlan_objmgr_psoc *psoc,
 		 * STA channel is added already and above API also adds
 		 * it again. Remove it to avoid duplicate entry
 		 */
-		policy_mger_remove_duplicate_freq_with_weight(new_pcl,
+		policy_mgr_remove_duplicate_freq_with_weight(new_pcl,
 						&new_num_pcl, sta_freq,
 						WEIGHT_OF_GROUP5_PCL_CHANNELS);
 	} else if (wlan_reg_is_5ghz_ch_freq(sta_freq) ||
@@ -5252,7 +5447,7 @@ policy_mgr_modify_pcl_for_p2p_ndp_concurrency(struct wlan_objmgr_psoc *psoc,
 		 * STA channel is added already and above API also adds
 		 * it again. Remove it to avoid duplicate entry
 		 */
-		policy_mger_remove_duplicate_freq_with_weight(new_pcl,
+		policy_mgr_remove_duplicate_freq_with_weight(new_pcl,
 						&new_num_pcl, sta_freq,
 						WEIGHT_OF_GROUP3_PCL_CHANNELS);
 		/* Add ch-6 */
@@ -5929,6 +6124,8 @@ uint32_t policy_mgr_get_alternate_channel_for_sap(
 	uint8_t i;
 	enum policy_mgr_con_mode con_mode;
 	bool is_6ghz_cap;
+	bool cfg_sta_indoor_ch_peer_scc = false;
+	bool cfg_sta_dfs_ch_peer_scc = false;
 
 	pm_ctx = policy_mgr_get_context(psoc);
 	if (!pm_ctx) {
@@ -5937,6 +6134,9 @@ uint32_t policy_mgr_get_alternate_channel_for_sap(
 	}
 	con_mode = policy_mgr_con_mode_by_vdev_id(psoc, sap_vdev_id);
 	is_6ghz_cap = policy_mgr_get_ap_6ghz_capable(psoc, sap_vdev_id, NULL);
+
+	cfg_sta_indoor_ch_peer_scc = pm_ctx->cfg.cfg_sta_indoor_ch_peer_scc;
+	cfg_sta_dfs_ch_peer_scc = pm_ctx->cfg.cfg_sta_dfs_ch_peer_scc;
 	/*
 	 * Store the connection's parameter and temporarily delete it
 	 * from the concurrency table. This way the get pcl can be used as a
@@ -5961,12 +6161,23 @@ uint32_t policy_mgr_get_alternate_channel_for_sap(
 			if (!is_6ghz_cap &&
 			    WLAN_REG_IS_6GHZ_CHAN_FREQ(pcl_channels[i]))
 				continue;
-			if (policy_mgr_get_connection_count(psoc) &&
-			    policy_mgr_are_2_freq_on_same_mac(psoc,
-							      sap_ch_freq,
-							      pcl_channels[i]))
+			if ((con_mode != PM_P2P_GO_MODE &&
+			     policy_mgr_get_connection_count(psoc) &&
+			     policy_mgr_are_2_freq_on_same_mac(psoc,
+							       sap_ch_freq,
+							       pcl_channels[i])))
 				continue;
-			if (policy_mgr_get_connection_count_with_ch_freq(
+			if ((cfg_sta_indoor_ch_peer_scc ||
+			     cfg_sta_dfs_ch_peer_scc) &&
+			    con_mode == PM_P2P_GO_MODE &&
+			    ((WLAN_REG_IS_5GHZ_CH_FREQ(pcl_channels[i]) &&
+			      wlan_reg_is_freq_indoor(pm_ctx->pdev,
+						      pcl_channels[i])) ||
+			      wlan_reg_is_dfs_for_freq(pm_ctx->pdev,
+						       pcl_channels[i])))
+				continue;
+			if (con_mode != PM_P2P_GO_MODE &&
+			    policy_mgr_get_connection_count_with_ch_freq(
 							pcl_channels[i])) {
 				ch_freq = pcl_channels[i];
 				break;
@@ -6401,6 +6612,208 @@ QDF_STATUS policy_mgr_modify_pcl_for_vlp_channels(struct wlan_objmgr_psoc *psoc,
 		if (wlan_reg_is_vlp_depriority_freq(pdev, pcl[i].freq))
 			pcl[i].weight = WEIGHT_OF_GROUP5_PCL_CHANNELS;
 	}
+
+	return QDF_STATUS_SUCCESS;
+}
+
+void
+policy_mgr_enforce_high_priority_entry(struct weighed_pcl *pcl,
+				       uint32_t *count,
+				       uint32_t freq,
+				       uint32_t weight)
+{
+	uint32_t i;
+	uint32_t write_idx = 0;
+	int32_t high_priority_idx = -1;
+	struct weighed_pcl high_priority_entry;
+
+	for (i = 0; i < *count; i++) {
+		if (pcl[i].freq == freq) {
+			if (pcl[i].weight == weight &&
+			    high_priority_idx == -1) {
+				high_priority_idx = i;
+				high_priority_entry = pcl[i];
+			}
+		} else {
+			if (i != write_idx) {
+				pcl[write_idx] = pcl[i];
+				write_idx++;
+			}
+		}
+	}
+
+	if (high_priority_idx != -1) {
+		pcl[write_idx] = high_priority_entry;
+		write_idx++;
+	}
+
+	*count = write_idx;
+}
+
+#ifdef WLAN_FEATURE_11BE_MLO
+void policy_mgr_get_sta_connected_frequencies(struct wlan_objmgr_psoc *psoc,
+					      uint32_t *comb_freq_list,
+					      uint32_t *num_comb_freq_list)
+{
+	struct policy_mgr_psoc_priv_obj *pm_ctx;
+	uint32_t freq_list[MAX_NUMBER_OF_CONC_CONNECTIONS] = {0};
+	uint8_t vdev_id_list[MAX_NUMBER_OF_CONC_CONNECTIONS] = {0};
+	uint8_t num_ml = 0, num_non_ml = 0;
+	uint8_t ml_idx[MAX_NUMBER_OF_CONC_CONNECTIONS] = {0};
+	uint8_t non_ml_idx[MAX_NUMBER_OF_CONC_CONNECTIONS] = {0};
+	struct wlan_objmgr_vdev *vdev;
+	uint8_t ml_linkid_lst[MAX_NUMBER_OF_CONC_CONNECTIONS];
+	uint8_t ml_vdev_lst[MAX_NUMBER_OF_CONC_CONNECTIONS];
+	uint32_t ml_link_bitmap = 0;
+	struct ml_link_info ml_link_info[MAX_NUMBER_OF_CONC_CONNECTIONS];
+	uint8_t ml_num_link = 0;
+	uint8_t i;
+	qdf_freq_t ml_freq_lst[MAX_NUMBER_OF_CONC_CONNECTIONS];
+
+	pm_ctx = policy_mgr_get_context(psoc);
+	if (!pm_ctx) {
+		policy_mgr_err("context is NULL");
+		return;
+	}
+
+	*num_comb_freq_list = 0;
+
+	qdf_mutex_acquire(&pm_ctx->qdf_conc_list_lock);
+	policy_mgr_get_ml_and_non_ml_mode_count(psoc, &num_ml, ml_idx,
+						&num_non_ml, non_ml_idx,
+						freq_list, vdev_id_list,
+						PM_STA_MODE);
+	for (i = 0; i < num_non_ml; i++) {
+		comb_freq_list[(*num_comb_freq_list)] =
+					freq_list[non_ml_idx[i]];
+		(*num_comb_freq_list)++;
+	}
+
+	if (num_ml) {
+		vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc,
+							    vdev_id_list[ml_idx[0]],
+							    WLAN_POLICY_MGR_ID);
+
+		if (!vdev) {
+			policy_mgr_err("Invalid vdev context");
+			goto release_lock;
+		}
+
+		ml_nlink_get_link_info(psoc, vdev, 0,
+				       QDF_ARRAY_SIZE(ml_linkid_lst),
+				       ml_link_info, ml_freq_lst, ml_vdev_lst,
+				       ml_linkid_lst, &ml_num_link,
+				       &ml_link_bitmap);
+
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_POLICY_MGR_ID);
+
+		for (i = 0; i < ml_num_link; i++) {
+			comb_freq_list[(*num_comb_freq_list)] = ml_freq_lst[i];
+			(*num_comb_freq_list)++;
+		}
+	}
+
+release_lock:
+	qdf_mutex_release(&pm_ctx->qdf_conc_list_lock);
+}
+#endif
+
+QDF_STATUS
+policy_mgr_modify_pcl_sta_p2p_indoor_dfs_scc(struct wlan_objmgr_psoc *psoc,
+					     struct weighed_pcl *pcl,
+					     uint32_t *num_pcl)
+{
+	uint32_t freq_list[MAX_NUMBER_OF_CONC_CONNECTIONS] = {0};
+	uint32_t freq_count = 0;
+	uint8_t i;
+	uint8_t count = 0;
+	uint32_t new_num_pcl = 0;
+	struct weighed_pcl new_pcl[NUM_CHANNELS] = {0};
+	struct policy_mgr_psoc_priv_obj *pm_ctx;
+	struct wlan_objmgr_pdev *pdev;
+	qdf_freq_t sta_freq = 0;
+	bool cfg_sta_indoor_ch_peer_scc = false;
+	bool cfg_sta_dfs_ch_peer_scc = false;
+	bool is_indoor, is_dfs;
+
+	policy_mgr_get_cfg_sta_indoor_ch_peer_scc(psoc,
+						  &cfg_sta_indoor_ch_peer_scc);
+
+	policy_mgr_get_cfg_sta_dfs_ch_peer_scc(psoc,
+					       &cfg_sta_dfs_ch_peer_scc);
+
+	if (!cfg_sta_indoor_ch_peer_scc && !cfg_sta_dfs_ch_peer_scc)
+		return QDF_STATUS_SUCCESS;
+
+	pm_ctx = policy_mgr_get_context(psoc);
+	if (!pm_ctx) {
+		policy_mgr_err("context is NULL");
+		return QDF_STATUS_E_INVAL;
+	}
+	pdev = pm_ctx->pdev;
+
+	if (!policy_mgr_is_hw_dbs_capable(psoc) &&
+	    policy_mgr_is_mlo_sta_present(psoc)) {
+		policy_mgr_get_sta_connected_frequencies(psoc, freq_list,
+							 &freq_count);
+	} else {
+		freq_count = policy_mgr_get_mode_specific_conn_info(psoc,
+								    freq_list,
+								    NULL,
+								    PM_STA_MODE);
+	}
+
+	for (i = 0; i < *num_pcl; i++)
+		new_pcl[i] = pcl[i];
+	new_num_pcl = *num_pcl;
+
+	for (i = 0; i < freq_count; i++) {
+		if (!WLAN_REG_IS_5GHZ_CH_FREQ(freq_list[i]))
+			continue;
+
+		is_indoor = wlan_reg_is_freq_indoor(pdev, freq_list[i]);
+		is_dfs = wlan_reg_is_dfs_for_freq(pdev, freq_list[i]);
+		if (!is_indoor && !is_dfs)
+			continue;
+
+		policy_mgr_debug("freq %d, indoor %d dfs %d, CFG: indoor %d dfs %d",
+				 freq_list[i],
+				 is_indoor, is_dfs, cfg_sta_indoor_ch_peer_scc,
+				 cfg_sta_dfs_ch_peer_scc);
+
+		if (!((cfg_sta_indoor_ch_peer_scc && is_indoor) ||
+		      (cfg_sta_dfs_ch_peer_scc && is_dfs)))
+			continue;
+
+		sta_freq = freq_list[i];
+		policy_mgr_append_sta_freq_to_pcl(pcl, num_pcl, new_pcl,
+						  &new_num_pcl,
+						  sta_freq,
+						  WEIGHT_OF_GROUP1_PCL_CHANNELS);
+
+		policy_mgr_enforce_high_priority_entry(new_pcl,
+						       &new_num_pcl,
+						       sta_freq,
+						       WEIGHT_OF_GROUP1_PCL_CHANNELS);
+		break;
+	}
+
+	for (i = 0; i < new_num_pcl; i++) {
+		if ((wlan_reg_is_freq_indoor(pdev, new_pcl[i].freq) ||
+		     wlan_reg_is_dfs_for_freq(pdev, new_pcl[i].freq)) &&
+		    (new_pcl[i].freq != sta_freq))
+			continue;
+		pcl[count] = new_pcl[i];
+		count++;
+	}
+
+	if (*num_pcl != count)
+		policy_mgr_debug("PCL len: original(%d)/modified PCL(%d), sta freq %d, CFG: indoor %d dfs %d",
+				 *num_pcl, count, sta_freq,
+				 cfg_sta_indoor_ch_peer_scc,
+				 cfg_sta_dfs_ch_peer_scc);
+
+	*num_pcl = count;
 
 	return QDF_STATUS_SUCCESS;
 }

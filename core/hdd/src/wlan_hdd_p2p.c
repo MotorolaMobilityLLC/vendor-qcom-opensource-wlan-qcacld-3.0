@@ -649,42 +649,52 @@ int hdd_set_p2p_noa(struct net_device *dev, uint8_t *command)
 	}
 	hdd_debug("P2P_SET GO noa: count=%d interval=%d duration=%d start=%d",
 		  count, interval, duration, start);
-	duration = MS_TO_TU_MUS(duration);
-	interval = MS_TO_TU_MUS(interval);
+
+	noa.count = count;
+	noa.duration = duration;
+	noa.interval = interval;
+	noa.start = start;
+	ret = hdd_set_p2p_noa_fill_params(adapter, &noa);
+
+	if (!ret)
+		return wlan_hdd_set_power_save(adapter, &noa);
+
+	return ret;
+}
+
+int hdd_set_p2p_noa_fill_params(struct hdd_adapter *adapter,
+				struct p2p_ps_config *noa)
+{
+	noa->duration = MS_TO_TU_MUS(noa->duration);
+	noa->interval = MS_TO_TU_MUS(noa->interval);
 	/* PS Selection
 	 * Periodic noa (2)
 	 * Single NOA   (4)
 	 */
-	noa.opp_ps = 0;
-	noa.ct_window = 0;
-	if (count == 1) {
-		if (duration > interval)
-			duration = interval;
-		noa.duration = 0;
-		noa.single_noa_duration = duration;
-		noa.ps_selection = P2P_POWER_SAVE_TYPE_SINGLE_NOA;
+	noa->opp_ps = 0;
+	noa->ct_window = 0;
+	if (noa->count == 1) {
+		if (noa->duration > noa->interval)
+			noa->duration = noa->interval;
+		noa->duration = 0;
+		noa->single_noa_duration = noa->duration;
+		noa->ps_selection = P2P_POWER_SAVE_TYPE_SINGLE_NOA;
 	} else {
-		if (count && (duration >= interval)) {
+		if (noa->count && noa->duration >= noa->interval) {
 			hdd_err("Duration should be less than interval");
 			return -EINVAL;
 		}
-		noa.duration = duration;
-		noa.single_noa_duration = 0;
-		noa.ps_selection = P2P_POWER_SAVE_TYPE_PERIODIC_NOA;
+		noa->single_noa_duration = 0;
+		noa->ps_selection = P2P_POWER_SAVE_TYPE_PERIODIC_NOA;
 	}
 
-	noa.start = start;
-	noa.interval = interval;
-	noa.count = count;
-	noa.vdev_id = adapter->deflink->vdev_id;
+	noa->vdev_id = adapter->deflink->vdev_id;
 
-	hdd_debug("P2P_PS_ATTR:opp ps %d ct window %d count %d interval %d "
-		  "duration %d start %d single noa duration %d "
-		  "ps selection %x", noa.opp_ps, noa.ct_window, noa.count,
-		  noa.interval, noa.duration, noa.start,
-		  noa.single_noa_duration, noa.ps_selection);
-
-	return wlan_hdd_set_power_save(adapter, &noa);
+	hdd_debug("P2P_PS_ATTR:opp ps %d ct window %d count %d interval %d duration %d start %d single noa duration %d ps selection %x",
+		  noa->opp_ps, noa->ct_window, noa->count, noa->interval,
+		  noa->duration, noa->start, noa->single_noa_duration,
+		  noa->ps_selection);
+	return 0;
 }
 
 /**
@@ -1331,7 +1341,7 @@ wlan_cfg80211_rx_mgmt_ext(struct wireless_dev *wdev,
 	struct wlan_objmgr_vdev *vdev;
 
 	info.freq = MHZ_TO_KHZ(rx_freq);
-	info.sig_dbm = rx_rssi * 100;
+	info.sig_dbm = rx_rssi;
 	info.buf = pb_frames;
 	info.len = frm_len;
 	info.flags = NL80211_RXMGMT_FLAG_ANSWERED | nl80211_flag;
@@ -1594,9 +1604,9 @@ check_adapter:
 		}
 
 		/* Indicate Frame Over Normal Interface */
-		hdd_debug_rl("vdev %d (if_idx %d): Indicate Frame type %d len %d freq %d over NL80211",
+		hdd_debug_rl("vdev %d (if_idx %d): Indicate Frame type %d len %d freq %d rx_rssi %d over NL80211",
 			     link_info->vdev_id, assoc_adapter->dev->ifindex,
-			     frame_type, frm_len, rx_freq);
+			     frame_type, frm_len, rx_freq, rx_rssi);
 
 		wlan_hdd_cfg80211_convert_rxmgmt_flags(rx_flags, &nl80211_flag);
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)) || \
@@ -1689,6 +1699,42 @@ wlan_hdd_p2p_is_wfd_r2_twt_enable(struct hdd_adapter *adapter,
 }
 #endif
 
+#ifdef FEATURE_WLAN_SUPPORT_PCC
+/**
+ * wlan_hdd_p2p_is_pcc_twt_enable() - This function checks TWT enable for
+ * PCC mode or not
+ * @adapter: pointer to adapter
+ * @psoc: pointer to PSOC object
+ * @vdev_id: VDEV ID
+ *
+ * Return: true if P2P is in PCC mode and TWT is enable otherwise false
+ */
+static bool wlan_hdd_p2p_is_pcc_twt_enable(struct hdd_adapter *adapter,
+					   struct wlan_objmgr_psoc *psoc,
+					   uint8_t vdev_id)
+{
+	uint8_t twt_resp_cfg;
+
+	if (!wlan_vdev_p2p_is_pcc_mode(psoc, vdev_id))
+		return false;
+
+	ucfg_twt_cfg_get_responder(psoc, &twt_resp_cfg);
+	if (!ucfg_twt_resp_check_bit(psoc, vdev_id, QDF_P2P_GO_MODE,
+				     twt_resp_cfg))
+		return false;
+
+	return true;
+}
+#else
+static inline bool
+wlan_hdd_p2p_is_pcc_twt_enable(struct hdd_adapter *adapter,
+			       struct wlan_objmgr_psoc *psoc,
+			       uint8_t vdev_id)
+{
+	return false;
+}
+#endif
+
 #ifdef WLAN_SUPPORT_TWT
 /**
  * wlan_hdd_p2p_disable_twt() - disable TWT for provided VDEV ID
@@ -1760,6 +1806,12 @@ int wlan_hdd_set_power_save(struct hdd_adapter *adapter,
 
 	status = ucfg_p2p_set_ps(psoc, ps_config);
 	hdd_debug("p2p set power save, status:%d", status);
+
+	if (wlan_hdd_p2p_is_pcc_twt_enable(adapter, psoc,
+					   ps_config->vdev_id)) {
+		hdd_debug("PCC mode enabled");
+		return 0;
+	}
 
 	/* P2P-GO-NOA and TWT do not go hand in hand */
 	if (ps_config->duration)
@@ -2182,3 +2234,66 @@ int wlan_hdd_cfg80211_p2p_parse_wfd_params(struct wiphy *wiphy,
 }
 #endif /* FEATURE_WLAN_SUPPORT_P2P_R2 */
 #endif /* FEATURE_WLAN_SUPPORT_USD  || FEATURE_WLAN_SUPPORT_P2P_R2 */
+
+/**
+ * __wlan_hdd_cfg80211_p2p_parse_noa_params - This function parses P2P NOA
+ * params
+ * @wiphy: pointer to wiphy structure
+ * @wdev: pointer to wireless device
+ * @data: pointer to data
+ * @data_len: data length
+ *
+ * Return: 0 on success, negative errno if error
+ */
+static int __wlan_hdd_cfg80211_p2p_parse_noa_params(struct wiphy *wiphy,
+						    struct wireless_dev *wdev,
+						    const void *data,
+						    int data_len)
+{
+	int ret;
+	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(wdev->netdev);
+	struct p2p_ps_config noa = {0};
+
+	if (hdd_get_conparam() == QDF_GLOBAL_FTM_MODE ||
+	    hdd_get_conparam() == QDF_GLOBAL_MONITOR_MODE) {
+		hdd_err_rl("Command not allowed in FTM/Monitor mode");
+		return -EPERM;
+	}
+
+	ret = wlan_hdd_validate_context(adapter->hdd_ctx);
+	if (ret)
+		return ret;
+
+	if (adapter->device_mode != QDF_P2P_GO_MODE) {
+		hdd_err_rl("Device is not GO");
+		return -EPERM;
+	}
+
+	ret = osif_p2p_parse_noa_params(adapter, &noa, data, data_len);
+	if (ret)
+		return ret;
+
+	ret = hdd_set_p2p_noa_fill_params(adapter, &noa);
+	if (ret)
+		return ret;
+
+	return wlan_hdd_set_power_save(adapter, &noa);
+}
+
+int wlan_hdd_cfg80211_p2p_parse_noa_params(struct wiphy *wiphy,
+					   struct wireless_dev *wdev,
+					   const void *data, int data_len)
+{
+	struct osif_vdev_sync *vdev_sync;
+	int errno;
+
+	errno = osif_vdev_sync_op_start(wdev->netdev, &vdev_sync);
+	if (errno)
+		return errno;
+
+	errno = __wlan_hdd_cfg80211_p2p_parse_noa_params(wiphy, wdev, data,
+							 data_len);
+	osif_vdev_sync_op_stop(vdev_sync);
+
+	return errno;
+}

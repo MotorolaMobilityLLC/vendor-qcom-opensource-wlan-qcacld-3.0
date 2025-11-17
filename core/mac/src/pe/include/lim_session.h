@@ -433,16 +433,6 @@ struct punc_chan_info {
 	bool present;
 };
 
-#define WFA_CAPABILITIES_IE_LENGTH		0x0B
-#define WFA_CAPABILITIES_OUI			"\x50\x6F\x9A"
-#define WFA_CAPABILITIES_OUI_LENGTH		0x03
-#define WFA_CAPABILITIES_OUI_TYPE		0x23
-#define WFA_CAPABILITIES_LENGTH			0x00
-#define WIFI_GENERATION_CAPABILITY_ATTR_ID	0x01
-#define WIFI_GENERATION_CAPABILITY_ATTR_LENGTH	0x04
-#define WIFI_SUPPORTED_GENERATIONS_LENGTH	0x01
-#define WIFI_CERTIFIED_GENERATIONS_LENGTH	0x01
-
 /**
  * struct pe_session - per-vdev PE context
  * @available: true if the entry is available, false if it is in use
@@ -461,13 +451,11 @@ struct punc_chan_info {
  * @limPrevMlmState: Previous MLM State
  * @limSmeState: SME State
  * @limPrevSmeState: Previous SME State
- * @limSystemRole:
  * @bssType:
  * @nwType:
  * @pLimStartBssReq:
  * @lim_join_req: handle to sme join req
  * @pLimReAssocReq: handle to sme reassoc req
- * @pLimMlmJoinReq: handle to MLM join Req
  * @pLimMlmReassocRetryReq: keep reasoc req for retry
  * @pLimMlmReassocReq: handle to MLM reassoc Req
  * @channelChangeReasonCode:
@@ -683,11 +671,15 @@ struct punc_chan_info {
  * @vendor_vht_sap:
  * @hs20vendor_ie: HS 2.0 Indication
  * @country_info_present: flag to indicate country code in beacon
- * @nss:
- * @nss_forced_1x1:
  * @add_bss_failed:
  * @obss_ht40_scanparam: OBSS Scan IE Parameters
  * @vdev_nss:
+ * @nss:
+ * @cap_tx_nss: Session's Tx NSS capability, will be intersected NSS for
+ * STA/P2P-CLI mode and will be current operating Tx NSS for SAP/P2P-GO.
+ * @cap_rx_nss: Session's Rx NSS capability, will be intersected NSS for
+ * STA/P2P-CLI mode and will be current operating Rx NSS for SAP/P2P-GO.
+ * @nss_forced_1x1: Is NSS forced for this session
  * @supported_nss_1x1: Supported NSS is intersection of self and peer NSS
  * @is_ext_caps_present:
  * @beacon_tx_rate:
@@ -750,6 +742,7 @@ struct punc_chan_info {
  * @start_bss_rnr_ie: RNRIE
  * @user_edca_set:
  * @is_oui_auth_assoc_6mbps_2ghz_enable: send auth/assoc req with 6 Mbps rate
+ * @action_oui_limit_bw_2g: Disable 40 MHz BW when connect 2 GHz IoT AP
  * @is_unexpected_peer_error: true if unexpected peer error
  * on 2.4 GHz
  * @join_probe_cnt: join probe request count
@@ -757,6 +750,7 @@ struct punc_chan_info {
  * @rsno_gen_used: rsno gen used for connection
  * @wnm_action_dialog_token: Dialog token for WNM action frames.
  * @dfs_p2p_info: DFS P2P group operation info.
+ * @qcn_ie_present_in_beacon: QCN Ie Present in beacon
  */
 struct pe_session {
 	uint8_t available;
@@ -776,13 +770,11 @@ struct pe_session {
 	tLimMlmStates limPrevMlmState;
 	tLimSmeStates limSmeState;
 	tLimSmeStates limPrevSmeState;
-	tLimSystemRole limSystemRole;
 	enum bss_type bssType;
 	tSirNwType nwType;
 	struct start_bss_config *pLimStartBssReq;
 	struct join_req *lim_join_req;
 	struct join_req *pLimReAssocReq;
-	tpLimMlmJoinReq pLimMlmJoinReq;
 	void *pLimMlmReassocRetryReq;
 	void *pLimMlmReassocReq;
 	uint16_t channelChangeReasonCode;
@@ -1005,11 +997,13 @@ struct pe_session {
 	bool vendor_vht_sap;
 	tDot11fIEhs20vendor_ie hs20vendor_ie;
 	uint8_t country_info_present;
-	uint8_t nss;
-	bool nss_forced_1x1;
 	bool add_bss_failed;
 	struct obss_scanparam obss_ht40_scanparam;
 	uint8_t vdev_nss;
+	uint8_t nss;
+	uint8_t cap_tx_nss;
+	uint8_t cap_rx_nss;
+	bool nss_forced_1x1;
 	bool supported_nss_1x1;
 	bool is_ext_caps_present;
 	uint16_t beacon_tx_rate;
@@ -1086,12 +1080,13 @@ struct pe_session {
 #endif /* WLAN_FEATURE_11BE */
 	uint8_t user_edca_set;
 	bool is_oui_auth_assoc_6mbps_2ghz_enable;
-	bool is_unexpected_peer_error;
+	bool action_oui_limit_bw_2g;
 	uint8_t join_probe_cnt;
 	bool cal_tpc_post_csa;
 	uint8_t rsno_gen_used;
 	uint8_t wnm_action_dialog_token;
 	struct dfs_p2p_group_info dfs_p2p_info;
+	uint8_t qcn_ie_present_in_beacon;
 };
 
 /*-------------------------------------------------------------------------
@@ -1129,7 +1124,6 @@ static inline void pe_free_dph_node_array_buffer(void)
  * @mac: pointer to global adapter context
  * @bssid: BSSID of the new session
  * @sessionId: PE session ID is returned here, if PE session is created.
- * @numSta: number of stations
  * @bssType: bss type of new session to do conditional memory allocation.
  * @vdev_id: vdev_id
  *
@@ -1140,8 +1134,7 @@ static inline void pe_free_dph_node_array_buffer(void)
  */
 struct pe_session *pe_create_session(struct mac_context *mac,
 				     uint8_t *bssid, uint8_t *sessionId,
-				     uint16_t numSta, enum bss_type bssType,
-				     uint8_t vdev_id);
+				     enum bss_type bssType, uint8_t vdev_id);
 
 /**
  * pe_find_session_by_bssid() - looks up the PE session given the BSSID.
@@ -1260,6 +1253,36 @@ struct pe_session *pe_find_session_by_scan_id(struct mac_context *mac_ctx,
 				       uint32_t scan_id);
 
 uint8_t pe_get_active_session_count(struct mac_context *mac_ctx);
+
+/**
+ * lim_fill_session_nss_params_on_create() - Fill NSS parameters for a session
+ * @mac_ctx: Pointer to global MAC context
+ * @session: PE session entry
+ *
+ * This function fills the NSS (Number of Spatial Streams) parameters for a
+ * session during its creation. It handles different BSS types (Infrastructure,
+ * AP, NDI) and sets appropriate TX and RX NSS values based on hardware
+ * capabilities and policy manager decisions.
+ *
+ * Return: QDF_STATUS - QDF_STATUS_SUCCESS on success, error code otherwise
+ */
+QDF_STATUS lim_fill_session_nss_params_on_create(struct mac_context *mac_ctx,
+						 struct pe_session *session);
+
+/**
+ * lim_update_ap_session_nss() - Update NSS parameters for AP session
+ * @session: PE session entry
+ *
+ * This function updates the NSS (Number of Spatial Streams) parameters for
+ * an AP session based on current hardware mode and vdev capabilities.
+ * It checks if the session supports NSS change, fetches the current NSS values
+ * from MLME and policy manager, and updates the session parameters if there's
+ * a change in NSS values.
+ * It also updates HE and EHT MCS sets according to the new NSS values.
+ *
+ * Return: true if NSS was updated and vdev is in active state, false otherwise
+ */
+bool lim_update_ap_session_nss(struct pe_session *session);
 
 /**
  * lim_dump_session_info() - Dump the key parameters of PE session

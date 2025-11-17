@@ -748,7 +748,7 @@ lim_check_and_trigger_pmf_sta_deletion(struct mac_context *mac,
 		pe_debug("TODO:Ack for deauth frame is pending Issue del sta for "
 			 QDF_MAC_ADDR_FMT,
 			 QDF_MAC_ADDR_REF(mlm_deauth_req->peer_macaddr.bytes));
-		lim_process_deauth_ack_timeout(mac, pe_session->vdev_id);
+		lim_send_deauth_cnf(mac, pe_session->vdev_id);
 		is_connected = false;
 	}
 
@@ -1879,7 +1879,7 @@ lim_process_auth_frame(struct mac_context *mac_ctx, uint8_t *rx_pkt_info,
 	auth_alg = *(uint16_t *) body_ptr;
 
 	pe_nofl_rl_info("Auth RX: vdev %d sys role %d lim_state %d from " QDF_MAC_ADDR_FMT " rssi %d auth_alg %d seq %d",
-			pe_session->vdev_id, GET_LIM_SYSTEM_ROLE(pe_session),
+			pe_session->vdev_id, GET_LIM_BSS_TYPE(pe_session),
 			pe_session->limMlmState,
 			QDF_MAC_ADDR_REF(mac_hdr->sa),
 			WMA_GET_RX_RSSI_NORMALIZED(rx_pkt_info),
@@ -1943,7 +1943,7 @@ lim_process_auth_frame(struct mac_context *mac_ctx, uint8_t *rx_pkt_info,
 				STATUS_CHALLENGE_FAIL;
 			/* Log error */
 			pe_err("rx Auth frm with wep bit set role: %d "QDF_MAC_ADDR_FMT,
-				GET_LIM_SYSTEM_ROLE(pe_session),
+				GET_LIM_BSS_TYPE(pe_session),
 				QDF_MAC_ADDR_REF(mac_hdr->sa));
 			lim_send_auth_mgmt_frame(mac_ctx, auth_frame,
 				mac_hdr->sa, LIM_NO_WEP_IN_FC,
@@ -2141,9 +2141,21 @@ lim_process_auth_frame(struct mac_context *mac_ctx, uint8_t *rx_pkt_info,
 		if (QDF_IS_STATUS_SUCCESS(qdf_status) && pe_session->opmode == QDF_SAP_MODE &&
 		    rx_auth_frame->authTransactionSeqNumber != SIR_MAC_AUTH_FRAME_1 &&
 		    rx_auth_frame->authTransactionSeqNumber != SIR_MAC_AUTH_FRAME_3) {
-			pe_debug("received Authentication frame from peer with wrong seq num %d: "
-			       QDF_MAC_ADDR_FMT, rx_auth_frame->authTransactionSeqNumber,
-			       QDF_MAC_ADDR_REF(mac_hdr->sa));
+			pe_debug("received Authentication frame from peer with wrong seq num %d vdev %d: "
+				 QDF_MAC_ADDR_FMT,
+				 rx_auth_frame->authTransactionSeqNumber,
+				 pe_session->vdev_id,
+				 QDF_MAC_ADDR_REF(mac_hdr->sa));
+			wlan_connectivity_mgmt_event(
+				mac_ctx->psoc,
+				(struct wlan_frame_hdr *)mac_hdr,
+				pe_session->vdev_id,
+				rx_auth_frame->authStatusCode,
+				0, WMA_GET_RX_RSSI_NORMALIZED(rx_pkt_info),
+				auth_alg, 0,
+				rx_auth_frame->authTransactionSeqNumber,
+				0, WLAN_AUTH_RESP);
+
 			auth_frame->authTransactionSeqNumber = SIR_MAC_AUTH_FRAME_2;
 			auth_frame->authStatusCode = STATUS_UNKNOWN_AUTH_TRANSACTION;
 			lim_send_auth_mgmt_frame(mac_ctx, auth_frame, mac_hdr->sa,
@@ -2152,7 +2164,17 @@ lim_process_auth_frame(struct mac_context *mac_ctx, uint8_t *rx_pkt_info,
 		}
 		if (qdf_status != QDF_STATUS_SUCCESS ||
 		    !is_auth_valid(mac_ctx, rx_auth_frame, pe_session)) {
-			pe_err("failed to convert Auth Frame to structure or Auth is not valid");
+			pe_err("failed to convert Auth Frame to structure or Auth is not valid, vdev %d",
+			       pe_session->vdev_id);
+			wlan_connectivity_mgmt_event(
+				mac_ctx->psoc,
+				(struct wlan_frame_hdr *)mac_hdr,
+				pe_session->vdev_id,
+				rx_auth_frame->authStatusCode,
+				0, WMA_GET_RX_RSSI_NORMALIZED(rx_pkt_info),
+				auth_alg, 0,
+				rx_auth_frame->authTransactionSeqNumber,
+				0, WLAN_AUTH_RESP);
 			goto free;
 		}
 	}
@@ -2160,7 +2182,17 @@ lim_process_auth_frame(struct mac_context *mac_ctx, uint8_t *rx_pkt_info,
 
 	if (!lim_is_valid_fils_auth_frame(mac_ctx, pe_session,
 			rx_auth_frm_body)) {
-		pe_err("Received invalid FILS auth packet");
+		pe_err("Received invalid FILS auth packet, vdev %d",
+		       pe_session->vdev_id);
+		wlan_connectivity_mgmt_event(
+				mac_ctx->psoc,
+				(struct wlan_frame_hdr *)mac_hdr,
+				pe_session->vdev_id,
+				rx_auth_frame->authStatusCode,
+				0, WMA_GET_RX_RSSI_NORMALIZED(rx_pkt_info),
+				auth_alg, 0,
+				rx_auth_frame->authTransactionSeqNumber,
+				0, WLAN_AUTH_RESP);
 		goto free;
 	}
 

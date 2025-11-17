@@ -1536,6 +1536,10 @@ config WLAN_FEATURE_DP_MON_STATUS_RING_HISTORY
 	bool "Enable WLAN_FEATURE_DP_MON_STATUS_RING_HISTORY"
 	default n
 
+config WLAN_FEATURE_DP_MON_DEST_RING_HISTORY
+	bool "Enable WLAN_FEATURE_DP_MON_DEST_RING_HISTORY"
+	default n
+
 config DP_TX_MON_BUF_RING_HISTORY
 	bool "Enable DP_TX_MON_BUF_RING_HISTORY"
 	default n
@@ -2194,6 +2198,10 @@ config WLAN_LOCAL_PKT_CAPTURE_SUBFILTER
 	bool "Enable CONFIG_WLAN_LOCAL_PKT_CAPTURE_SUBFILTER"
 	default n
 
+config BORON_MONITOR
+	bool "Enable BORON_MONITOR"
+	default n
+
 config DP_TX_PACKET_INSPECT_FOR_ILP
 	bool "enable DP_TX_PACKET_INSPECT_FOR_ILP"
 	default n
@@ -2510,6 +2518,16 @@ config WLAN_MCC_MIN_CHANNEL_QUOTA
 config WLAN_DP_FEATURE_STC
 	bool "Enable WLAN_DP_FEATURE_STC"
 	default n
+
+config WLAN_DP_AFFINITY_OVERRIDE_FEATURE
+	bool "Enable WLAN_DP_AFFINITY_OVERRIDE_FEATURE"
+	default n
+	help
+	This option enables support for affinity override.
+	DP Interrupts and threads are affined as per various threshold
+	levels and cpumask configured.
+
+	choose y to enable the support.
 
 config FEATURE_MGMT_RX_OVER_SRNG
 	bool "enable FEATURE_MGMT_RX_OVER_SRNG"
@@ -3001,4 +3019,52 @@ config MLO_SAP_LINK_REMOVAL
 	depends on WLAN_FEATURE_MULTI_LINK_SAP
 	default n
 
+config WLAN_POS_GET_BY_NAME_NOT_SUPPORT
+	bool "Enable WLAN_POS_GET_BY_NAME_NOT_SUPPORT"
+	default n
+
+config SAP_PERF_TUNING
+	bool "Enable SAP performance tuning"
+	default n
+
+config HIF_SDIO
+	bool "enable HIF SDIO"
+	default n
+
+config QCA_WIFI_SDIO
+	bool "enable WIFI SDIO"
+	default n
+
+config CLD_HL_SDIO_CORE
+	bool "enable CLD_HL_SDIO_CORE"
+	default n
+
+config SDIO_TRANSFER
+	depends on CLD_HL_SDIO_CORE
+    bool "sdio transfer type, n:mailbox, y:adma"
+	default n
+
+config TX_DESC_HI_PRIO_RESERVE
+    bool "enable TX_DESC_HI_PRIO_RESERVE"
+	default n
+
+config FEATURE_HL_GROUP_CREDIT_FLOW_CONTROL
+    bool "enable FEATURE_HL_GROUP_CREDIT_FLOW_CONTROL"
+	default n
+
+config PLD_SDIO_CNSS_FLAG
+    bool "enable CNSS"
+	default n
+
+config BMI_PCIE
+	bool "BMI run under PCIe"
+	default n
+
+config BMI_SDIO
+	bool "BMI run under SDIO"
+	default n
+
+config AR6320_PCI
+	bool "ROME with PCIe interface"
+	default n
 endif # QCA_CLD_WLAN

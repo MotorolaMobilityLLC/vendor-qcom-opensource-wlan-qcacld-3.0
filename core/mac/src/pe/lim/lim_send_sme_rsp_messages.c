@@ -306,7 +306,7 @@ static void lim_send_smps_intolerent(struct mac_context *mac_ctx,
 						SIR_MAC_VENDOR_AP_1_OUI_LEN,
 						bcn_ie_ptr, bcn_ie_len);
 	if (mac_ctx->roam.configParam.is_force_1x1 &&
-	    vendor_ap_1 && (pe_session->nss == 2) &&
+	    vendor_ap_1 && (pe_session->cap_tx_nss > NSS_1x1_MODE) &&
 	    (!mac_ctx->mlme_cfg->gen.as_enabled ||
 	     wlan_reg_is_5ghz_ch_freq(pe_session->curr_op_freq))) {
 		/* SET vdev param */
@@ -1156,14 +1156,14 @@ lim_send_sme_deauth_ind(struct mac_context *mac, tpDphHashNode sta,
 	pSirSmeDeauthInd->length = sizeof(*pSirSmeDeauthInd);
 
 	pSirSmeDeauthInd->vdev_id = pe_session->smeSessionId;
-	if (eSIR_INFRA_AP_MODE == pe_session->bssType) {
+	if (LIM_IS_AP_ROLE(pe_session))
 		pSirSmeDeauthInd->status_code =
 			(tSirResultCodes) sta->mlmStaContext.cleanupTrigger;
-	} else {
+	else
 		/* Need to indicate the reason code over the air */
 		pSirSmeDeauthInd->status_code =
 			(tSirResultCodes) sta->mlmStaContext.disassocReason;
-	}
+
 	/* BSSID */
 	qdf_mem_copy(pSirSmeDeauthInd->bssid.bytes, pe_session->bssId,
 		     QDF_MAC_ADDR_SIZE);
@@ -2471,10 +2471,6 @@ void lim_handle_sta_csa_param(struct mac_context *mac_ctx,
 	mlme_priv = wlan_vdev_mlme_get_ext_hdl(session_entry->vdev);
 	if (!mlme_priv)
 		goto send_event;
-	mlme_priv->connect_info.assoc_chan_info.cur_ch_width =
-					csa_params->new_ch_width;
-
-	wlan_mlme_update_ch_width_from_ap(mlme_priv, true);
 
 	if (WLAN_REG_IS_24GHZ_CH_FREQ(csa_params->csa_chan_freq) &&
 	    session_entry->dot11mode == MLME_DOT11_MODE_11A)
@@ -2934,7 +2930,7 @@ lim_process_beacon_tx_success_ind(struct mac_context *mac_ctx, uint16_t msgType,
 	wlan_vdev_mlme_set_sap_go_move_before_sta(session->vdev, false);
 
 	pe_debug("Vdev %d role: %d swIe: %d opIe: %d switch cnt:%d Is SAP / GO Moved before STA: %d",
-		 session->vdev_id, GET_LIM_SYSTEM_ROLE(session),
+		 session->vdev_id, GET_LIM_BSS_TYPE(session),
 		 session->dfsIncludeChanSwIe,
 		 session->gLimOperatingMode.present,
 		 session->gLimChannelSwitch.switchCount,

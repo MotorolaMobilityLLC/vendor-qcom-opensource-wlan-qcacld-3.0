@@ -208,11 +208,11 @@ QDF_STATUS wlan_print_cached_sae_auth_logs(struct wlan_objmgr_psoc *psoc,
 	 * that bssid
 	 */
 	for (i = 0; i < MAX_ROAM_CANDIDATE_AP; i++) {
-		if (!mlme_priv->auth_log[i][0].diag_cmn.ktime_us)
+		if (!mlme_priv->auth_log[i][0].pkt_info.diag_cmn.ktime_us)
 			continue;
 
 		if (qdf_is_macaddr_equal(bssid,
-					 (struct qdf_mac_addr *)mlme_priv->auth_log[i][0].diag_cmn.bssid))
+					 (struct qdf_mac_addr *)mlme_priv->auth_log[i][0].pkt_info.diag_cmn.bssid))
 			break;
 	}
 
@@ -227,12 +227,12 @@ QDF_STATUS wlan_print_cached_sae_auth_logs(struct wlan_objmgr_psoc *psoc,
 	}
 
 	for (j = 0; j < WLAN_ROAM_MAX_CACHED_AUTH_FRAMES; j++) {
-		if (!mlme_priv->auth_log[i][j].diag_cmn.ktime_us)
+		if (!mlme_priv->auth_log[i][j].pkt_info.diag_cmn.ktime_us)
 			continue;
 
-		WLAN_HOST_DIAG_EVENT_REPORT(&mlme_priv->auth_log[i][j],
+		WLAN_HOST_DIAG_EVENT_REPORT(&mlme_priv->auth_log[i][j].pkt_info,
 					    EVENT_WLAN_MGMT);
-		qdf_mem_zero(&mlme_priv->auth_log[i][j],
+		qdf_mem_zero(&mlme_priv->auth_log[i][j].pkt_info,
 			     sizeof(struct wlan_diag_packet_info));
 	}
 
@@ -265,7 +265,7 @@ bool wlan_is_log_record_present_for_bssid(struct wlan_objmgr_psoc *psoc,
 	}
 
 	for (i = 0; i < MAX_ROAM_CANDIDATE_AP; i++) {
-		pkt_info = &mlme_priv->auth_log[i][0];
+		pkt_info = &mlme_priv->auth_log[i][0].pkt_info;
 		if (!pkt_info->diag_cmn.ktime_us)
 			continue;
 
@@ -373,32 +373,32 @@ wlan_add_sae_log_record_to_available_slot(struct wlan_objmgr_psoc *psoc,
 
 	for (i = 0; i < MAX_ROAM_CANDIDATE_AP; i++) {
 		if (is_entry_exist &&
-		    mlme_priv->auth_log[i][0].diag_cmn.ktime_us &&
+		    mlme_priv->auth_log[i][0].pkt_info.diag_cmn.ktime_us &&
 		    qdf_is_macaddr_equal((struct qdf_mac_addr *)pkt_info->diag_cmn.bssid,
-					 (struct qdf_mac_addr *)mlme_priv->auth_log[i][0].diag_cmn.bssid)) {
+					 (struct qdf_mac_addr *)mlme_priv->auth_log[i][0].pkt_info.diag_cmn.bssid)) {
 			/*
 			 * Frames for given bssid already exists store the new
 			 * frame in corresponding array in empty slot
 			 */
 			for (j = 0; j < WLAN_ROAM_MAX_CACHED_AUTH_FRAMES; j++) {
-				if (mlme_priv->auth_log[i][j].diag_cmn.ktime_us)
+				if (mlme_priv->auth_log[i][j].pkt_info.diag_cmn.ktime_us)
 					continue;
 
 				logging_debug("vdev:%d added at [i][j]:[%d][%d]",
 					      vdev_id, i, j);
-				mlme_priv->auth_log[i][j] = *pkt_info;
+				mlme_priv->auth_log[i][j].pkt_info = *pkt_info;
 				break;
 			}
 
 		} else if (!is_entry_exist &&
-			   !mlme_priv->auth_log[i][0].diag_cmn.ktime_us) {
+			   !mlme_priv->auth_log[i][0].pkt_info.diag_cmn.ktime_us) {
 			/*
 			 * For given record, there is no existing bssid
 			 * so add the entry at first available slot
 			 */
 			logging_debug("vdev:%d added entry at [i][j]:[%d][%d]",
 				      vdev_id, i, 0);
-			mlme_priv->auth_log[i][0] = *pkt_info;
+			mlme_priv->auth_log[i][0].pkt_info = *pkt_info;
 			break;
 		}
 	}
@@ -1126,7 +1126,8 @@ wlan_connectivity_discon_reason_to_diag_reason(uint32_t reason,
 					       uint8_t *int_reason,
 					       bool is_peer_disconnect)
 {
-	enum wlan_diag_disconnect_reason discon_reason;
+	enum wlan_diag_disconnect_reason discon_reason =
+					WLAN_DIAG_DISCONNECT_REASON_INTERNAL;
 
 	if (reason < REASON_PROP_START) {
 		if (!is_peer_disconnect)
@@ -1135,67 +1136,72 @@ wlan_connectivity_discon_reason_to_diag_reason(uint32_t reason,
 			return WLAN_DIAG_DISCONNECT_REASON_USERSPACE;
 	}
 
+
 	switch (reason) {
+	case REASON_KEY_FAIL_TO_INSTALL:
+		*int_reason = WLAN_DIAG_DISCONNECT_REASON_KEY_FAIL_TO_INSTALL;
+		break;
+	case REASON_FW_TRIGGERED_LINK_SWITCH:
+		*int_reason =
+		WLAN_DIAG_DISCONNECT_REASON_FW_TRIGGERED_LINK_SWITCH;
+		break;
+	case REASON_HOST_TRIGGERED_LINK_DELETE:
+		*int_reason =
+		WLAN_DIAG_DISCONNECT_REASON_HOST_TRIGGERED_LINK_DELETE;
+		break;
+	case REASON_OCI_MISMATCH:
+		*int_reason = WLAN_DIAG_DISCONNECT_REASON_OCI_MISMATCH;
+		break;
 	case REASON_FW_TRIGGERED_ROAM_FAILURE:
 		*int_reason = WLAN_DIAG_DISCONNECT_REASON_ROAM_FAILURE;
-		discon_reason = WLAN_DIAG_DISCONNECT_REASON_INTERNAL;
 		break;
 	case REASON_USER_TRIGGERED_ROAM_FAILURE:
 		*int_reason = WLAN_DIAG_DISCONNECT_REASON_EXT_ROAM_FAILURE;
-		discon_reason = WLAN_DIAG_DISCONNECT_REASON_INTERNAL;
 		break;
 	case REASON_GATEWAY_REACHABILITY_FAILURE:
 		*int_reason =
 		WLAN_DIAG_DISCONNECT_REASON_GATEWAY_REACHABILITY_FAILURE;
-		discon_reason = WLAN_DIAG_DISCONNECT_REASON_INTERNAL;
 		break;
 	case REASON_UNSUPPORTED_CHANNEL_CSA:
 		*int_reason =
 		WLAN_DIAG_DISCONNECT_REASON_UNSUPPORTED_CHANNEL_CSA;
-		discon_reason = WLAN_DIAG_DISCONNECT_REASON_INTERNAL;
 		break;
 	case REASON_OPER_CHANNEL_DISABLED_INDOOR:
 		*int_reason =
 		WLAN_DIAG_DISCONNECT_REASON_OPER_CHANNEL_DISABLED_INDOOR;
-		discon_reason = WLAN_DIAG_DISCONNECT_REASON_INTERNAL;
 		break;
 	case REASON_OPER_CHANNEL_USER_DISABLED:
 		*int_reason =
 		WLAN_DIAG_DISCONNECT_REASON_OPER_CHANNEL_USER_DISABLED;
-		discon_reason = WLAN_DIAG_DISCONNECT_REASON_INTERNAL;
 		break;
 	case REASON_DEVICE_RECOVERY:
 		*int_reason = WLAN_DIAG_DISCONNECT_REASON_DEVICE_RECOVERY;
-		discon_reason = WLAN_DIAG_DISCONNECT_REASON_INTERNAL;
 		break;
 	case REASON_KEY_TIMEOUT:
 		*int_reason = WLAN_DIAG_DISCONNECT_REASON_KEY_TIMEOUT;
-		discon_reason = WLAN_DIAG_DISCONNECT_REASON_INTERNAL;
 		break;
 	case REASON_OPER_CHANNEL_BAND_CHANGE:
 		*int_reason =
 		WLAN_DIAG_DISCONNECT_REASON_OPER_CHANNEL_BAND_CHANGE;
-		discon_reason = WLAN_DIAG_DISCONNECT_REASON_INTERNAL;
 		break;
 	case REASON_PEER_XRETRY_FAIL:
 		*int_reason = WLAN_DIAG_DISCONNECT_REASON_PEER_XRETRY_FAIL;
-		discon_reason = WLAN_DIAG_DISCONNECT_REASON_INTERNAL;
 		break;
 	case REASON_PEER_INACTIVITY:
 		*int_reason = WLAN_DIAG_DISCONNECT_REASON_PEER_INACTIVITY;
-		discon_reason = WLAN_DIAG_DISCONNECT_REASON_INTERNAL;
 		break;
 	case REASON_SA_QUERY_TIMEOUT:
 		*int_reason = WLAN_DIAG_DISCONNECT_REASON_SA_QUERY_TIMEOUT;
-		discon_reason = WLAN_DIAG_DISCONNECT_REASON_INTERNAL;
 		break;
 	case REASON_CHANNEL_SWITCH_FAILED:
 		*int_reason =
 		WLAN_DIAG_DISCONNECT_REASON_CHANNEL_SWITCH_FAILURE;
-		discon_reason = WLAN_DIAG_DISCONNECT_REASON_INTERNAL;
 		break;
 	case REASON_IFACE_DOWN:
 		discon_reason = WLAN_DIAG_DISCONNECT_REASON_USERSPACE;
+		break;
+	case REASON_BEACON_MISSED:
+		discon_reason = WLAN_DIAG_DISCONNECT_REASON_BEACON_LOSS;
 		break;
 	default:
 		logging_err("No diag code for the qca reason code: %d", reason);
@@ -1236,13 +1242,6 @@ void wlan_connectivity_disconnect_event(struct wlan_objmgr_vdev *vdev,
 			      wlan_vdev_get_id(vdev), reason);
 		return;
 	}
-
-	/*
-	 * Skipping BEACON_MISSED disconnect event
-	 * since it has already been reported to userspace by the LIM layer
-	 */
-	if (reason == REASON_BEACON_MISSED)
-		return;
 
 	qdf_mem_copy(wlan_diag_event.diag_cmn.bssid,
 		     peer_mac, QDF_MAC_ADDR_SIZE);

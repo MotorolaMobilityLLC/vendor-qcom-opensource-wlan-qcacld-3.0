@@ -181,6 +181,7 @@ QDF_STATUS lim_send_probe_req_mgmt_frame(struct mac_context *mac_ctx,
 	bool is_band_2g;
 	uint16_t mlo_ie_len = 0;
 	tSirMacAddr bcast_mac = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+	enum rateid min_rid;
 
 	if (!pesession)
 		return QDF_STATUS_E_NULL_VALUE;
@@ -361,10 +362,11 @@ QDF_STATUS lim_send_probe_req_mgmt_frame(struct mac_context *mac_ctx,
 	/* Add qcn_ie only if qcn ie is not present in additional_ie */
 	if (!qcn_ie)
 		populate_dot11f_qcn_ie(mac_ctx, pesession, &pr->qcn_ie,
-				       QCN_IE_ATTR_ID_ALL);
+				       QCN_IE_ATTR_ID_ALL, MGMT_PROBE_REQ);
 	else
 		populate_dot11f_qcn_ie(mac_ctx, pesession, &pr->qcn_ie,
-				       QCN_IE_ATTR_ID_VHT_MCS11);
+				       QCN_IE_ATTR_ID_VHT_MCS11,
+				       MGMT_PROBE_REQ);
 
 	/*
 	 * Extcap IE now support variable length, merge Extcap IE from addn_ie
@@ -475,12 +477,14 @@ QDF_STATUS lim_send_probe_req_mgmt_frame(struct mac_context *mac_ctx,
 	    (QDF_P2P_CLIENT_MODE == pesession->opmode))
 		txflag |= HAL_USE_BD_RATE2_FOR_MANAGEMENT_FRAME;
 
+	min_rid = lim_get_min_session_txrate(pesession, NULL);
+
 	qdf_status =
 		wma_tx_frame(mac_ctx, packet,
 			   (uint16_t) sizeof(tSirMacMgmtHdr) + payload,
 			   TXRX_FRM_802_11_MGMT, ANI_TXDIR_TODS, 7,
 			   lim_tx_complete, frame, txflag, vdev_id,
-			   0, RATEID_DEFAULT, 0);
+			   0, min_rid, 0);
 	if (!QDF_IS_STATUS_SUCCESS(qdf_status)) {
 		pe_err("could not send Probe Request frame!");
 		/* Pkt will be freed up by the callback */
@@ -2309,6 +2313,10 @@ lim_send_assoc_rsp_mgmt_frame(struct mac_context *mac_ctx,
 			if (!frm.HTCaps.supportedChannelWidthSet)
 				frm.HTCaps.shortGI40MHz = 0;
 
+			wlan_mlme_set_ht_mcsset_for_nss(mac_ctx->psoc,
+							&frm.HTCaps, NULL,
+							sta->cap_tx_nss,
+							sta->cap_rx_nss);
 			populate_dot11f_ht_info(mac_ctx, &frm.HTInfo,
 						pe_session);
 		}
@@ -2316,14 +2324,15 @@ lim_send_assoc_rsp_mgmt_frame(struct mac_context *mac_ctx,
 		if (sta->mlmStaContext.vhtCapability &&
 		    pe_session->vhtCapability) {
 			populate_dot11f_vht_caps(mac_ctx, pe_session,
-				&frm.VHTCaps);
+						 &frm.VHTCaps);
+			lim_update_dot11f_vht_caps_for_nss(&frm.VHTCaps,
+							   sta->cap_tx_nss,
+							   sta->cap_rx_nss);
 			populate_dot11f_vht_operation(mac_ctx, pe_session,
 					&frm.VHTOperation);
 			is_vht = true;
 		} else if (sta->mlmStaContext.force_1x1 &&
 			   frm.HTCaps.present) {
-			uint8_t idx;
-
 			/*
 			 * WAR: In P2P GO mode, if the P2P client device
 			 * is only HT capable and not VHT capable, but the P2P
@@ -2336,11 +2345,14 @@ lim_send_assoc_rsp_mgmt_frame(struct mac_context *mac_ctx,
 			 * peer device is only HT capable and will not
 			 * understand OMN IE.
 			 */
-			for (idx = NSS_2x2_MODE; idx <= WLAN_MAX_VDEV_NSS;
-			     idx++) {
-				frm.HTInfo.basicMCSSet[idx - 1] = 0;
-				frm.HTCaps.supportedMCSSet[idx - 1] = 0;
-			}
+			wlan_mlme_set_ht_mcsset_for_nss(mac_ctx->psoc,
+							&frm.HTCaps, NULL,
+							NSS_1x1_MODE,
+							NSS_1x1_MODE);
+			wlan_mlme_set_ht_mcsset_for_nss(mac_ctx->psoc, NULL,
+							frm.HTInfo.basicMCSSet,
+							NSS_1x1_MODE,
+							NSS_1x1_MODE);
 		}
 
 		if (pe_session->vhtCapability &&
@@ -2361,7 +2373,7 @@ lim_send_assoc_rsp_mgmt_frame(struct mac_context *mac_ctx,
 					pe_session->vdev_id);
 
 		populate_dot11f_qcn_ie(mac_ctx, pe_session, &frm.qcn_ie,
-				       QCN_IE_ATTR_ID_ALL);
+				       QCN_IE_ATTR_ID_ALL, MGMT_ASSOC_RESP);
 
 		if (lim_is_sta_he_capable(sta) &&
 		    lim_is_session_he_capable(pe_session)) {
@@ -2370,6 +2382,11 @@ lim_send_assoc_rsp_mgmt_frame(struct mac_context *mac_ctx,
 						pe_session->curr_op_freq,
 						pe_session->ch_width,
 						&frm.he_cap);
+
+			wlan_mlme_set_he_mcsset_for_nss(mac_ctx->mlme_cfg,
+							&frm.he_cap,
+							sta->cap_tx_nss,
+							sta->cap_rx_nss);
 			populate_dot11f_sr_info(mac_ctx, pe_session,
 						&frm.spatial_reuse);
 			populate_dot11f_he_operation(mac_ctx, pe_session,
@@ -2382,6 +2399,9 @@ lim_send_assoc_rsp_mgmt_frame(struct mac_context *mac_ctx,
 		    lim_is_session_eht_capable(pe_session)) {
 			populate_dot11f_eht_caps(mac_ctx, pe_session,
 						 &frm.eht_cap);
+			wlan_mlme_set_eht_mcsset_for_nss(&frm.eht_cap,
+							 sta->cap_tx_nss,
+							 sta->cap_rx_nss);
 			populate_dot11f_eht_operation(mac_ctx, pe_session,
 						      &frm.eht_op);
 		}
@@ -3150,90 +3170,6 @@ lim_strip_rsno_ie(struct mac_context *mac_ctx, uint8_t *add_ie,
 			     NULL, 0);
 }
 
-static
-QDF_STATUS lim_fill_wifi_gen_cap_ie(struct pe_session *pe_session,
-				    uint8_t **ie_buf, uint8_t *ie_len)
-{
-	uint8_t *cap_ie = NULL, *buf = NULL;
-	uint8_t supp_gen = 0, cert_gen = 0;
-	QDF_STATUS status = QDF_STATUS_E_FAILURE;
-
-	/*
-	 * EID		0xDD
-	 * IE_LEN	0X0B
-	 * OUI		"\x50\x6F\x9A"
-	 * OUI_LENGTH	0x03
-	 * OUI_TYPE	0x23
-	 */
-
-	cap_ie = qdf_mem_malloc(WFA_CAPABILITIES_IE_LENGTH + 2);
-	if (!cap_ie) {
-		pe_err("no mem for cap_ie");
-		return status;
-	}
-
-	buf = cap_ie;
-	*buf = WLAN_ELEMID_VENDOR;
-	buf++;
-
-	*buf = WFA_CAPABILITIES_IE_LENGTH;
-	buf++;
-
-	/* Fill the WFA Vendor specific OUI(0x50 0x6F 0x9A) */
-	qdf_mem_copy(buf, WFA_CAPABILITIES_OUI, WFA_CAPABILITIES_OUI_LENGTH);
-	buf += WFA_CAPABILITIES_OUI_LENGTH;
-
-	/* Fill the WFA Vendor specific OUI Type (0x23) */
-	*buf = WFA_CAPABILITIES_OUI_TYPE;
-	buf++;
-
-	/* Fill WFA Capabilities length. Currently no capabilities for WFA. */
-	*buf = WFA_CAPABILITIES_LENGTH;
-	buf++;
-
-	/* Fill WFA Capabilities Attribute Info
-	 * attribute - WiFi generation indication
-	 * attribute id - 0x01
-	 * attribute length - 0x04
-	 */
-	*buf = WIFI_GENERATION_CAPABILITY_ATTR_ID;
-	buf++;
-
-	*buf = WIFI_GENERATION_CAPABILITY_ATTR_LENGTH;
-	buf++;
-
-	/* Fill attribute data */
-	*buf = WIFI_SUPPORTED_GENERATIONS_LENGTH;
-	buf++;
-
-	/* Get supported wifi generation info advertised  by FW */
-	status = wlan_mlme_get_supported_wifi_generations_info(
-						pe_session->mac_ctx->psoc,
-						&supp_gen, &cert_gen);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		pe_err("Unable to get supported wifi generations info");
-		qdf_mem_free(cap_ie);
-		return status;
-	}
-
-	pe_nofl_rl_info("WiFi Generations Supported, Certified: [0x%x, 0x%x]",
-			supp_gen, cert_gen);
-
-	*buf = supp_gen;
-	buf++;
-
-	*buf = WIFI_CERTIFIED_GENERATIONS_LENGTH;
-	buf++;
-
-	*buf = cert_gen;
-	buf++;
-
-	*ie_len = WFA_CAPABILITIES_IE_LENGTH + 2;
-	*ie_buf = cap_ie;
-
-	return status;
-}
-
 static void
 lim_override_extcap_struct(struct mac_context *mac_ctx,
 			   tDot11fIEExtCap *bcn_ext_cap)
@@ -3302,7 +3238,6 @@ lim_send_assoc_req_mgmt_frame(struct mac_context *mac_ctx,
 	uint16_t mlo_ie_len = 0, fils_hlp_ie_len = 0, rsn_sel_ie_len = 0;
 	uint8_t *fils_hlp_ie = NULL;
 	struct cm_roam_values_copy mdie_cfg = {0};
-	uint8_t *wfa_gen_cap_ie = NULL, wfa_gen_cap_ie_len = 0;
 	uint8_t rsn_sel_ie[] = {0xdd, 0x5, 0x50, 0x6f, 0x9a, 0x2c, 0x00};
 
 	if (!pe_session) {
@@ -3518,7 +3453,8 @@ lim_send_assoc_req_mgmt_frame(struct mac_context *mac_ctx,
 					pe_session->vdev_id);
 
 	populate_dot11f_qcn_ie(mac_ctx, pe_session,
-			       &frm->qcn_ie, QCN_IE_ATTR_ID_ALL);
+			       &frm->qcn_ie, QCN_IE_ATTR_ID_ALL,
+			       MGMT_ASSOC_REQ);
 
 	populate_dot11f_bss_max_idle(mac_ctx, pe_session,
 				     &frm->bss_max_idle_period);
@@ -3830,13 +3766,6 @@ lim_send_assoc_req_mgmt_frame(struct mac_context *mac_ctx,
 		goto end;
 	}
 
-	qdf_status = lim_fill_wifi_gen_cap_ie(pe_session, &wfa_gen_cap_ie,
-					      &wfa_gen_cap_ie_len);
-	if (QDF_IS_STATUS_ERROR(qdf_status)) {
-		pe_err("Failed to fill WFA Generation Capability IE");
-		goto end;
-	}
-
 	if (pe_session->lim_join_req->bssDescription.is_ml_ap &&
 	    pe_session->rsno_gen_used != RSNO_GEN_WIFI6)
 		is_ml_ap = true;
@@ -3902,7 +3831,7 @@ lim_send_assoc_req_mgmt_frame(struct mac_context *mac_ctx,
 	bytes = payload + sizeof(tSirMacMgmtHdr) + aes_block_size_len +
 		mbo_ie_len + adaptive_11r_ie_len +
 		vendor_ie_len + mlo_ie_len + fils_hlp_ie_len +
-		eht_cap_ie_len + wfa_gen_cap_ie_len + rsn_sel_ie_len;
+		eht_cap_ie_len + rsn_sel_ie_len;
 
 	qdf_status = cds_packet_alloc((uint16_t) bytes, (void **)&frame,
 				(void **)&packet);
@@ -3990,16 +3919,6 @@ lim_send_assoc_req_mgmt_frame(struct mac_context *mac_ctx,
 		     adaptive_11r_ie, adaptive_11r_ie_len);
 	payload = payload + adaptive_11r_ie_len;
 
-	/*
-	 * Copy the WFA Vendor specific WiFi generation capability IE
-	 * to the end of the assoc request frame
-	 */
-	if (wfa_gen_cap_ie_len) {
-		qdf_mem_copy(frame + sizeof(tSirMacMgmtHdr) + payload,
-			     wfa_gen_cap_ie, wfa_gen_cap_ie_len);
-		payload += wfa_gen_cap_ie_len;
-	}
-
 	/* Avoid adding any IE after vendor specific IE's */
 
 	lim_reorder_vendor_ies(mac_ctx,
@@ -4046,13 +3965,12 @@ lim_send_assoc_req_mgmt_frame(struct mac_context *mac_ctx,
 	MTRACE(qdf_trace(QDF_MODULE_ID_PE, TRACE_CODE_TX_MGMT,
 			 pe_session->peSessionId, mac_hdr->fc.subType));
 
-	pe_debug("Assoc Req IEs: dot11mode %d, extcap %d, open %d, IE len:: mbo %d vendor %d, rsn_sel %d, ft11r %d, wfa %d, mlo %d, eht %d, fils %d",
+	pe_debug("Assoc Req IEs: dot11mode %d, extcap %d, open %d, IE len:: mbo %d vendor %d, rsn_sel %d, ft11r %d, mlo %d, eht %d, fils %d",
 		 pe_session->dot11mode, extr_ext_flag,
 		 is_open_auth, mbo_ie_len,
 		 vendor_ie_len,
 		 rsn_sel_ie_len,
 		 adaptive_11r_ie_len,
-		 wfa_gen_cap_ie_len,
 		 mlo_ie_len,
 		 eht_cap_ie_len,
 		 fils_hlp_ie_len);
@@ -4107,7 +4025,6 @@ end:
 	qdf_mem_free(mscs_ext_ie);
 
 	/* Free up buffer allocated for mlm_assoc_req */
-	qdf_mem_free(wfa_gen_cap_ie);
 	qdf_mem_free(adaptive_11r_ie);
 	qdf_mem_free(mlm_assoc_req);
 	qdf_mem_free(add_ie);
@@ -4376,7 +4293,7 @@ static uint32_t lim_calculate_auth_mlo_ie_len(struct mac_context *mac_ctx,
 	if (wlan_vdev_mlme_is_mlo_vdev(session->vdev)) {
 		qdf_mem_zero(mlo_ie, sizeof(*mlo_ie));
 
-		pe_debug("Auth TX sys role: %d", GET_LIM_SYSTEM_ROLE(session));
+		pe_debug("Auth TX sys role: %d", GET_LIM_BSS_TYPE(session));
 		if (LIM_IS_STA_ROLE(session)) {
 			populate_dot11f_auth_mlo_ie(mac_ctx, session, mlo_ie);
 			mlo_ie_len = lim_caculate_mlo_ie_length(mlo_ie);
@@ -4892,7 +4809,7 @@ QDF_STATUS lim_send_deauth_cnf(struct mac_context *mac_ctx, uint8_t vdev_id)
 		/* / Receive path cleanup with dummy packet */
 		lim_ft_cleanup_pre_auth_info(mac_ctx, session_entry);
 		lim_cleanup_rx_path(mac_ctx, sta_ds, session_entry, true);
-		if ((session_entry->limSystemRole == eLIM_STA_ROLE) &&
+		if (LIM_IS_STA_ROLE(session_entry) &&
 		    (
 #ifdef FEATURE_WLAN_ESE
 		    (wlan_cm_get_ese_assoc(mac_ctx->pdev,
@@ -4908,21 +4825,16 @@ QDF_STATUS lim_send_deauth_cnf(struct mac_context *mac_ctx, uint8_t vdev_id)
 			lim_ft_cleanup(mac_ctx, session_entry);
 		} else {
 #ifdef FEATURE_WLAN_ESE
-			pe_debug("No FT Preauth Session Cleanup in role %d"
-				 " isESE %d"
-				 " isLFR %d"
-				 " is11r %d, Deauth reason %d Trigger = %d",
-				 session_entry->limSystemRole,
+			pe_debug("No FT Preauth Session Cleanup in role %d isESE %d isLFR %d is11r %d, Deauth reason %d Trigger = %d",
+				 GET_LIM_BSS_TYPE(session_entry),
 				 mac_ctx->mlme_cfg->lfr.ese_enabled,
 				 cm_is_fast_roam_enabled(mac_ctx->psoc),
 				 session_entry->is11Rconnection,
 				 deauth_req->reasonCode,
 				 deauth_req->deauthTrigger);
 #else
-			pe_debug("No FT Preauth Session Cleanup in role %d"
-				 " isLFR %d"
-				 " is11r %d, Deauth reason %d Trigger = %d",
-				 session_entry->limSystemRole,
+			pe_debug("No FT Preauth Session Cleanup in role %d isLFR %d is11r %d, Deauth reason %d Trigger = %d",
+				 GET_LIM_BSS_TYPE(session_entry),
 				 cm_is_fast_roam_enabled(mac_ctx->psoc),
 				 session_entry->is11Rconnection,
 				 deauth_req->reasonCode,
@@ -5624,11 +5536,10 @@ lim_send_deauth_mgmt_frame(struct mac_context *mac,
 			pe_err("Failed to send De-Authentication (%X)!",
 				qdf_status);
 
-			/* Call lim_process_deauth_ack_timeout which will send
+			/* Call lim_send_deauth_cnf which will send
 			 * DeauthCnf for this frame
 			 */
-			lim_process_deauth_ack_timeout(mac,
-						       pe_session->peSessionId);
+			lim_send_deauth_cnf(mac, pe_session->vdev_id);
 			return;
 		}
 
@@ -8968,6 +8879,7 @@ static void lim_tx_mgmt_frame(struct mac_context *mac_ctx, uint8_t vdev_id,
 				if (WLAN_REG_IS_24GHZ_CH_FREQ(channel_freq)) {
 					attr.ie_data = util_scan_entry_ie_data(scan_entry);
 					attr.ie_length = util_scan_entry_ie_len(scan_entry);
+					attr.mac_addr = scan_entry->bssid.bytes;
 					if (wlan_action_oui_search(mac_ctx->psoc, &attr,
 								   ACTION_OUI_AUTH_ASSOC_6MBPS_2GHZ)) {
 						pe_debug("Send pre-auth with 6Mbps on freq %d",

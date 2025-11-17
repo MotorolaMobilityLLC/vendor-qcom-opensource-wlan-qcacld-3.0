@@ -272,6 +272,9 @@ void lim_process_mlm_req_messages(struct mac_context *mac_ctx,
 	case SIR_LIM_ASSOC_FAIL_TIMEOUT:
 		lim_process_assoc_failure_timeout(mac_ctx, msg->bodyval);
 		break;
+	case SIR_LIM_DEAUTH_ACK_TIMEOUT:
+		lim_send_deauth_cnf(mac_ctx, msg->bodyval);
+		break;
 	case SIR_LIM_FT_PREAUTH_RSP_TIMEOUT:
 		lim_process_ft_preauth_rsp_timeout(mac_ctx);
 		break;
@@ -564,19 +567,16 @@ lim_process_mlm_post_join_suspend_link(struct mac_context *mac_ctx,
 void lim_process_mlm_join_req(struct mac_context *mac_ctx,
 			      tLimMlmJoinReq *mlm_join_req)
 {
-	uint8_t sessionid;
 	struct pe_session *session;
 
-	sessionid = mlm_join_req->sessionId;
+	session = pe_find_session_by_session_id(mac_ctx,
+						mlm_join_req->sessionId);
+	if (session)
+		lim_process_mlm_post_join_suspend_link(mac_ctx, session);
+	else
+		pe_err("SessionId:%d does not exist", mlm_join_req->sessionId);
 
-	session = pe_find_session_by_session_id(mac_ctx, sessionid);
-	if (!session) {
-		pe_err("SessionId:%d does not exist", sessionid);
-		return;
-	}
-
-	session->pLimMlmJoinReq = mlm_join_req;
-	lim_process_mlm_post_join_suspend_link(mac_ctx, session);
+	qdf_mem_free(mlm_join_req);
 }
 
 /**
@@ -805,7 +805,7 @@ static void lim_process_mlm_auth_req(struct mac_context *mac_ctx, uint32_t *msg)
 	}
 
 	pe_debug("vdev %d Systemrole %d mlmstate %d from: " QDF_MAC_ADDR_FMT "with authtype %d",
-		 session->vdev_id, GET_LIM_SYSTEM_ROLE(session),
+		 session->vdev_id, GET_LIM_BSS_TYPE(session),
 		 session->limMlmState,
 		 QDF_MAC_ADDR_REF(mac_ctx->lim.gpLimMlmAuthReq->peerMacAddr),
 		 mac_ctx->lim.gpLimMlmAuthReq->authType);
@@ -1017,7 +1017,7 @@ static void lim_process_mlm_assoc_req(struct mac_context *mac_ctx, uint32_t *msg
 		 */
 		pe_warn("received unexpected MLM_ASSOC_CNF in state %X for role=%d, MAC addr= "
 			   QDF_MAC_ADDR_FMT, session_entry->limMlmState,
-			GET_LIM_SYSTEM_ROLE(session_entry),
+			GET_LIM_BSS_TYPE(session_entry),
 			QDF_MAC_ADDR_REF(mlm_assoc_req->peerMacAddr));
 		lim_print_mlm_state(mac_ctx, LOGW, session_entry->limMlmState);
 		mlm_assoc_cnf.resultCode = eSIR_SME_INVALID_PARAMETERS;
@@ -1104,8 +1104,8 @@ lim_process_mlm_disassoc_req_ntf(struct mac_context *mac_ctx,
 
 	qdf_mem_copy(curr_bssid.bytes, session->bssId, QDF_MAC_ADDR_SIZE);
 
-	switch (GET_LIM_SYSTEM_ROLE(session)) {
-	case eLIM_STA_ROLE:
+	switch (GET_LIM_BSS_TYPE(session)) {
+	case eSIR_INFRASTRUCTURE_MODE:
 		if (!qdf_is_macaddr_equal(&mlm_disassocreq->peer_macaddr,
 				     &curr_bssid)) {
 			pe_warn("received MLM_DISASSOC_REQ with invalid BSS: "QDF_MAC_ADDR_FMT,
@@ -1147,7 +1147,7 @@ lim_process_mlm_disassoc_req_ntf(struct mac_context *mac_ctx,
 		break;
 	default:
 		break;
-	} /* end switch (GET_LIM_SYSTEM_ROLE(session)) */
+	} /* end switch (GET_LIM_BSS_TYPE(session)) */
 
 	/*
 	 * Check if there exists a context for the peer entity
@@ -1298,6 +1298,7 @@ void lim_clean_up_disassoc_deauth_req(struct mac_context *mac_ctx,
 {
 	tLimMlmDisassocReq *mlm_disassoc_req;
 	tLimMlmDeauthReq *mlm_deauth_req;
+	struct pe_session *session;
 
 	mlm_disassoc_req = mac_ctx->lim.limDisassocDeauthCnfReq.pMlmDisassocReq;
 	if (mlm_disassoc_req &&
@@ -1324,8 +1325,13 @@ void lim_clean_up_disassoc_deauth_req(struct mac_context *mac_ctx,
 			     (uint8_t *) &mlm_deauth_req->peer_macaddr.bytes,
 			     QDF_MAC_ADDR_SIZE))) {
 		if (clean_rx_path) {
-			lim_process_deauth_ack_timeout(mac_ctx,
-						       mlm_deauth_req->sessionId);
+			session = pe_find_session_by_session_id
+						(mac_ctx,
+						 mlm_deauth_req->sessionId);
+			if (!session)
+				return;
+
+			lim_send_deauth_cnf(mac_ctx, session->vdev_id);
 		} else {
 			if (tx_timer_running(
 				&mac_ctx->lim.lim_timers.gLimDeauthAckTimer)) {
@@ -1420,8 +1426,8 @@ lim_process_mlm_deauth_req_ntf(struct mac_context *mac_ctx,
 	}
 	sir_copy_mac_addr(curr_bssId, session->bssId);
 
-	switch (GET_LIM_SYSTEM_ROLE(session)) {
-	case eLIM_STA_ROLE:
+	switch (GET_LIM_BSS_TYPE(session)) {
+	case eSIR_INFRASTRUCTURE_MODE:
 		switch (session->limMlmState) {
 		case eLIM_MLM_IDLE_STATE:
 			/*
@@ -1508,7 +1514,7 @@ lim_process_mlm_deauth_req_ntf(struct mac_context *mac_ctx,
 		break;
 	default:
 		break;
-	} /* end switch (GET_LIM_SYSTEM_ROLE(session)) */
+	} /* end switch (GET_LIM_BSS_TYPE(session)) */
 
 	/*
 	 * Check if there exists a context for the peer entity
@@ -1636,22 +1642,28 @@ end:
 }
 
 /*
- * lim_process_deauth_ack_timeout() - wrapper function around
- * lim_send_deauth_cnf
+ * lim_process_deauth_ack_timeout() - This function posts request for
+ * processing deauth Ack timeout to the serializer
  *
  * @pMacGlobal:     mac_ctx
  * @vdev_id:        vdev id
  *
- * wrapper function around lim_send_deauth_cnf
+ * Posts message to the Serializer in PE queue for processing deauth ack
+ * timeout of type SIR_LIM_DEAUTH_ACK_TIMEOUT
  *
  * Return: void
  */
 void lim_process_deauth_ack_timeout(void *pMacGlobal, uint32_t vdev_id)
 {
 	struct mac_context *mac_ctx = (struct mac_context *)pMacGlobal;
+	struct scheduler_msg msg = {0};
 
 	pe_debug("Deauth Ack timeout for vdev id %d", vdev_id);
-	lim_send_deauth_cnf(mac_ctx, vdev_id);
+
+	msg.type = SIR_LIM_DEAUTH_ACK_TIMEOUT;
+	msg.bodyval = (uint32_t)vdev_id;
+	msg.bodyptr = NULL;
+	lim_post_msg_api(mac_ctx, &msg);
 }
 
 /*
@@ -1732,11 +1744,6 @@ void lim_process_join_failure_timeout(struct mac_context *mac_ctx)
 				 session->peSessionId, session->limMlmState));
 		/* Update PE session Id */
 		mlm_join_cnf.sessionId = session->peSessionId;
-		/* Freeup buffer allocated to join request */
-		if (session->pLimMlmJoinReq) {
-			qdf_mem_free(session->pLimMlmJoinReq);
-			session->pLimMlmJoinReq = NULL;
-		}
 		lim_post_sme_message(mac_ctx, LIM_MLM_JOIN_CNF,
 				     (uint32_t *) &mlm_join_cnf);
 		return;
@@ -2136,7 +2143,7 @@ void lim_process_assoc_failure_timeout(struct mac_context *mac_ctx,
 		 */
 		pe_warn("received unexpected REASSOC failure timeout in state %X for role %d",
 			session->limMlmState,
-			GET_LIM_SYSTEM_ROLE(session));
+			GET_LIM_BSS_TYPE(session));
 		lim_print_mlm_state(mac_ctx, LOGW, session->limMlmState);
 		return;
 	}
@@ -2150,14 +2157,6 @@ void lim_process_assoc_failure_timeout(struct mac_context *mac_ctx,
 		/* Change timer for future activations */
 		lim_deactivate_and_change_timer(mac_ctx, eLIM_ASSOC_FAIL_TIMER);
 		lim_stop_pmfcomeback_timer(session);
-		/*
-		 * Free up buffer allocated for JoinReq held by
-		 * MLM state machine
-		 */
-		if (session->pLimMlmJoinReq) {
-			qdf_mem_free(session->pLimMlmJoinReq);
-			session->pLimMlmJoinReq = NULL;
-		}
 		/* To remove the preauth node in case of fail to associate */
 		if (lim_search_pre_auth_list(mac_ctx, session->bssId)) {
 			pe_debug("delete pre auth node for "QDF_MAC_ADDR_FMT,

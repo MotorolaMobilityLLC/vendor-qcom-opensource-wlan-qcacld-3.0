@@ -52,76 +52,73 @@
 /**
  * get_local_power_constraint_probe_response() - extracts local constraint
  * from probe response
- * @beacon_struct: beacon structure
+ * @bcn_ies: Pointer to  beacon IEs
  * @local_constraint: local constraint pointer
- * @session: A pointer to session entry.
  *
  * Return: None
  */
-static void get_local_power_constraint_probe_response(
-		tpSirProbeRespBeacon beacon_struct,
-		int8_t *local_constraint,
-		struct pe_session *session)
+static inline
+void get_local_power_constraint_probe_response(tDot11fBeaconIEs *bcn_ies,
+					       int8_t *local_constraint)
 {
-	if (beacon_struct->eseTxPwr.present)
-		*local_constraint =
-			beacon_struct->eseTxPwr.power_limit;
+	if (bcn_ies->ESEVersion.present)
+		*local_constraint = bcn_ies->ESETxmitPower.power_limit;
 }
 
 /**
  * get_ese_version_ie_probe_response() - extracts ESE version IE
  * from probe response
  * @mac_ctx: MAC context
- * @beacon_struct: beacon structure
  * @session: A pointer to session entry.
+ * @bcn_ies: Pointer to beacon IEs
  *
  * Return: None
  */
-static void get_ese_version_ie_probe_response(struct mac_context *mac_ctx,
-					tpSirProbeRespBeacon beacon_struct,
-					struct pe_session *session)
+static inline
+void get_ese_version_ie_probe_response(struct mac_context *mac_ctx,
+				       struct pe_session *session,
+				       tDot11fBeaconIEs *bcn_ies)
 {
 	if (mac_ctx->mlme_cfg->lfr.ese_enabled)
 		session->is_ese_version_ie_present =
-			beacon_struct->is_ese_ver_ie_present;
+					bcn_ies->ESEVersion.present;
 }
 #else
-static void get_local_power_constraint_probe_response(
-		tpSirProbeRespBeacon beacon_struct,
-		int8_t *local_constraint,
-		struct pe_session *session)
+static inline
+void get_local_power_constraint_probe_response(tDot11fBeaconIEs *bcn_ies,
+					       int8_t *local_constraint)
 {
 
 }
 
-static inline void get_ese_version_ie_probe_response(struct mac_context *mac_ctx,
-					tpSirProbeRespBeacon beacon_struct,
-					struct pe_session *session)
+static inline
+void get_ese_version_ie_probe_response(struct mac_context *mac_ctx,
+				       struct pe_session *session,
+				       tDot11fBeaconIEs *bcn_ies)
 {
 }
 #endif
 
 #ifdef WLAN_FEATURE_11AX
 static void lim_extract_he_op(struct pe_session *session,
-		tSirProbeRespBeacon *beacon_struct)
+			      tDot11fBeaconIEs *bcn_ies)
 {
 	uint8_t fw_vht_ch_wd;
 	uint8_t ap_bcon_ch_width;
 	uint8_t center_freq_diff;
 
-	if (!session->he_capable)
+	if (!session->he_capable || !bcn_ies->he_op.present)
 		return;
-	if (!beacon_struct->he_op.present) {
-		return;
-	}
-	qdf_mem_copy(&session->he_op, &beacon_struct->he_op,
-			sizeof(session->he_op));
+
+	qdf_mem_copy(&session->he_op, &bcn_ies->he_op, sizeof(session->he_op));
 	if (!session->he_6ghz_band)
 		return;
+
 	if (!session->he_op.oper_info_6g_present) {
 		session->ap_defined_power_type_6g = REG_CURRENT_MAX_AP_TYPE;
 		return;
 	}
+
 	session->ch_width = session->he_op.oper_info_6g.info.ch_width;
 	session->ch_center_freq_seg0 =
 		session->he_op.oper_info_6g.info.center_freq_seg0;
@@ -166,54 +163,59 @@ static void lim_extract_he_op(struct pe_session *session,
 	}
 }
 
-static bool lim_validate_he160_mcs_map(struct mac_context *mac_ctx,
-				       uint16_t peer_rx, uint16_t peer_tx,
-				       uint8_t nss)
+static bool lim_validate_he160_mcs_map(struct pe_session *session,
+				       uint16_t peer_rx_mcs,
+				       uint16_t peer_tx_mcs)
 {
 	uint16_t rx_he_mcs_map;
 	uint16_t tx_he_mcs_map;
 	uint16_t he_mcs_map;
+	struct mac_context *mac_ctx = session->mac_ctx;
 
 	he_mcs_map = *((uint16_t *)mac_ctx->mlme_cfg->he_caps.dot11_he_cap.
 				tx_he_mcs_map_160);
-	rx_he_mcs_map = HE_INTERSECT_MCS(peer_rx, he_mcs_map);
+	tx_he_mcs_map = HE_INTERSECT_MCS(peer_rx_mcs, he_mcs_map);
 
 	he_mcs_map = *((uint16_t *)mac_ctx->mlme_cfg->he_caps.dot11_he_cap.
 				rx_he_mcs_map_160);
-	tx_he_mcs_map = HE_INTERSECT_MCS(peer_tx, he_mcs_map);
+	rx_he_mcs_map = HE_INTERSECT_MCS(peer_tx_mcs, he_mcs_map);
 
-	rx_he_mcs_map |= HE_DISABLE_MCS_OVER_NSS(nss);
-	tx_he_mcs_map |= HE_DISABLE_MCS_OVER_NSS(nss);
+	rx_he_mcs_map |= HE_DISABLE_MCS_OVER_NSS(session->cap_rx_nss);
+	tx_he_mcs_map |= HE_DISABLE_MCS_OVER_NSS(session->cap_tx_nss);
 
 	return ((rx_he_mcs_map != HE_MCS_ALL_DISABLED) &&
 		(tx_he_mcs_map != HE_MCS_ALL_DISABLED));
 }
 
 static void lim_check_is_he_mcs_valid(struct pe_session *session,
-				      tSirProbeRespBeacon *beacon_struct)
+				      tDot11fBeaconIEs *bcn_ies)
 {
-	uint8_t i;
-	uint16_t mcs_map;
+	uint16_t mcs_map = HE_MCS_ALL_DISABLED;
 
-	if (!session->he_capable || !beacon_struct->he_cap.present)
+	if (!session->he_capable)
 		return;
 
-	mcs_map = beacon_struct->he_cap.rx_he_mcs_map_lt_80;
-	for (i = 0; i < session->nss; i++) {
-		if (((mcs_map >> (i * 2)) & 0x3) != 0x3)
-			return;
-	}
+	if (!bcn_ies->he_cap.present)
+		goto downgrade_11ac;
+
+	mcs_map = bcn_ies->he_cap.rx_he_mcs_map_lt_80 |
+		  HE_DISABLE_MCS_OVER_NSS(session->cap_tx_nss);
+	if (mcs_map != HE_MCS_ALL_DISABLED)
+		return;
+
+downgrade_11ac:
 	session->he_capable = false;
 	if (session->vhtCapability)
 		session->dot11mode = MLME_DOT11_MODE_11AC;
 	else
 		session->dot11mode = MLME_DOT11_MODE_11N;
 	pe_err("vdev %d: Invalid LT80 MCS map 0x%x with NSS %d, falback to dot11mode %d",
-	       session->vdev_id, mcs_map, session->nss, session->dot11mode);
+	       session->vdev_id, mcs_map, session->cap_tx_nss,
+	       session->dot11mode);
 }
 
 void lim_update_he_bw_cap_mcs(struct pe_session *session,
-			      tSirProbeRespBeacon *beacon)
+			      tDot11fBeaconIEs *bcn_ies)
 {
 	uint8_t is_80mhz;
 	uint8_t sta_prefer_80mhz_over_160mhz;
@@ -225,14 +227,13 @@ void lim_update_he_bw_cap_mcs(struct pe_session *session,
 		session->mac_ctx->mlme_cfg->sta.sta_prefer_80mhz_over_160mhz;
 	if ((session->opmode == QDF_STA_MODE ||
 	     session->opmode == QDF_P2P_CLIENT_MODE) &&
-	    beacon && beacon->he_cap.present) {
-		if (!beacon->he_cap.chan_width_2) {
+	    bcn_ies && bcn_ies->he_cap.present) {
+		if (!bcn_ies->he_cap.chan_width_2) {
 			is_80mhz = 1;
-		} else if (beacon->he_cap.chan_width_2 &&
-			 !lim_validate_he160_mcs_map(session->mac_ctx,
-			   *((uint16_t *)beacon->he_cap.rx_he_mcs_map_160),
-			   *((uint16_t *)beacon->he_cap.tx_he_mcs_map_160),
-						     session->nss)) {
+		} else if (bcn_ies->he_cap.chan_width_2 &&
+			   !lim_validate_he160_mcs_map(session,
+			   *((uint16_t *)bcn_ies->he_cap.rx_he_mcs_map_160),
+			   *((uint16_t *)bcn_ies->he_cap.tx_he_mcs_map_160))) {
 			is_80mhz = 1;
 			if (session->ch_width == CH_WIDTH_160MHZ) {
 				pe_debug("HE160 Rx/Tx MCS is not valid, falling back to 80MHz");
@@ -299,10 +300,10 @@ void lim_update_he_bw_cap_mcs(struct pe_session *session,
 							HE_MCS_ALL_DISABLED;
 	}
 
-	if (beacon)
+	if (bcn_ies)
 		pe_debug("Session width %d, AP: he_cap %d wd_2 %d is_80 %d",
-			 session->ch_width, beacon->he_cap.present,
-			 beacon->he_cap.chan_width_2, is_80mhz);
+			 session->ch_width, bcn_ies->he_cap.present,
+			 bcn_ies->he_cap.chan_width_2, is_80mhz);
 	lim_print_he_channel_widths(&session->he_config);
 }
 
@@ -324,10 +325,11 @@ void lim_update_he_mcs_12_13_map(struct wlan_objmgr_psoc *psoc,
 }
 #else
 static inline void lim_extract_he_op(struct pe_session *session,
-		tSirProbeRespBeacon *beacon_struct)
+				     tDot11fBeaconIEs *bcn_ies)
 {}
-static void lim_check_is_he_mcs_valid(struct pe_session *session,
-				      tSirProbeRespBeacon *beacon_struct)
+
+static inline void lim_check_is_he_mcs_valid(struct pe_session *session,
+					     tDot11fBeaconIEs *bcn_ies)
 {
 }
 
@@ -338,21 +340,15 @@ void lim_update_he_mcs_12_13_map(struct wlan_objmgr_psoc *psoc,
 #endif
 
 #ifdef WLAN_FEATURE_11BE
-void lim_extract_eht_op(struct pe_session *session,
-			tSirProbeRespBeacon *beacon_struct)
+void lim_extract_eht_op(struct pe_session *session, tDot11fBeaconIEs *bcn_ies)
 {
 	uint32_t max_eht_bw;
 
-	if (!session->eht_capable)
+	if (!session->eht_capable || !bcn_ies->eht_op.present ||
+	    !bcn_ies->eht_op.eht_op_information_present)
 		return;
 
-	if (!beacon_struct->eht_op.present)
-		return;
-
-	if (!beacon_struct->eht_op.eht_op_information_present)
-		return;
-
-	qdf_mem_copy(&session->eht_op, &beacon_struct->eht_op,
+	qdf_mem_copy(&session->eht_op, &bcn_ies->eht_op,
 		     sizeof(session->eht_op));
 
 	max_eht_bw = wma_get_eht_ch_width();
@@ -389,18 +385,18 @@ void lim_extract_eht_op(struct pe_session *session,
 }
 
 void lim_update_eht_bw_cap_mcs(struct pe_session *session,
-			       tSirProbeRespBeacon *beacon)
+			       tDot11fBeaconIEs *bcn_ies)
 {
 	if (!session->eht_capable)
 		return;
 
 	if ((session->opmode == QDF_STA_MODE ||
 	     session->opmode == QDF_P2P_CLIENT_MODE) &&
-	    beacon && beacon->eht_cap.present) {
-		if (!beacon->eht_cap.support_320mhz_6ghz)
+	    bcn_ies && bcn_ies->eht_cap.present) {
+		if (!bcn_ies->eht_cap.support_320mhz_6ghz)
 			session->eht_config.support_320mhz_6ghz = 0;
-		if (!beacon->eht_cap.support_320mhz_6ghz ||
-		    !beacon->eht_cap.su_beamformer)
+		if (!bcn_ies->eht_cap.support_320mhz_6ghz ||
+		    !bcn_ies->eht_cap.su_beamformer)
 			session->eht_config.num_sounding_dim_320mhz = 0;
 	}
 }
@@ -523,7 +519,7 @@ static inline bool lim_extract_adaptive_11r_cap(uint8_t *ie, uint16_t ie_len)
 
 #ifdef WLAN_FEATURE_11AX
 static void lim_check_peer_ldpc_and_update(struct pe_session *session,
-				    tSirProbeRespBeacon *beacon_struct)
+					   tDot11fBeaconIEs *bcn_ies)
 {
 	/*
 	 * In 2.4G if AP supports HE till MCS 0-9 we can associate
@@ -531,9 +527,9 @@ static void lim_check_peer_ldpc_and_update(struct pe_session *session,
 	 */
 	if (session->he_capable &&
 	    WLAN_REG_IS_24GHZ_CH_FREQ(session->curr_op_freq) &&
-	    beacon_struct->he_cap.present &&
-	    lim_check_he_80_mcs11_supp(session, &beacon_struct->he_cap) &&
-	    !beacon_struct->he_cap.ldpc_coding) {
+	    bcn_ies->he_cap.present &&
+	    lim_check_he_80_mcs11_supp(session, &bcn_ies->he_cap) &&
+	    !bcn_ies->he_cap.ldpc_coding) {
 		session->he_capable = false;
 		pe_err("LDPC check failed for HE operation");
 		if (session->vhtCapability) {
@@ -546,8 +542,8 @@ static void lim_check_peer_ldpc_and_update(struct pe_session *session,
 	}
 }
 #else
-static void lim_check_peer_ldpc_and_update(struct pe_session *session,
-					   tSirProbeRespBeacon *beacon_struct)
+static inline void lim_check_peer_ldpc_and_update(struct pe_session *session,
+						  tDot11fBeaconIEs *bcn_ies)
 {}
 #endif
 
@@ -593,76 +589,63 @@ void lim_update_ch_width_for_p2p_client(struct mac_context *mac,
 		 session->ch_center_freq_seg0, session->ch_center_freq_seg1);
 }
 
-QDF_STATUS
-lim_extract_ap_capability(struct mac_context *mac_ctx, uint8_t *p_ie,
-			  uint16_t ie_len, uint8_t *qos_cap,
-			  uint8_t *uapsd, int8_t *local_constraint,
-			  struct pe_session *session,
-			  bool *is_pwr_constraint)
+QDF_STATUS lim_extract_ap_capability(struct mac_context *mac_ctx,
+				     struct pe_session *session,
+				     struct bss_description *bss_desc,
+				     uint8_t *qos_cap, uint8_t *uapsd,
+				     int8_t *local_constraint,
+				     bool *is_pwr_constraint)
 {
-	tSirProbeRespBeacon *beacon_struct;
-	uint8_t ap_bcon_ch_width;
 	bool new_ch_width_dfn = false;
 	tDot11fIEVHTOperation *vht_op;
-	uint8_t fw_vht_ch_wd;
-	uint8_t vht_ch_wd;
-	uint8_t center_freq_diff;
 	struct s_ext_cap *ext_cap;
-	uint8_t chan_center_freq_seg1;
 	tDot11fIEVHTCaps *vht_caps;
-	uint8_t channel = 0;
-	uint8_t sta_prefer_80mhz_over_160mhz;
+	uint8_t fw_vht_ch_wd, vht_ch_wd, center_freq_diff;
+	uint8_t channel, chan_center_freq_seg1, ap_bcon_ch_width;
+	uint8_t sta_prefer_80mhz_over_160mhz, *ie;
+	uint16_t ie_len;
+	tDot11fBeaconIEs *bcn_ies;
 	struct mlme_vht_capabilities_info *mlme_vht_cap;
-	QDF_STATUS status;
-
-	beacon_struct = qdf_mem_malloc(sizeof(tSirProbeRespBeacon));
-	if (!beacon_struct)
-		return QDF_STATUS_E_NOMEM;
 
 	*qos_cap = 0;
 	*uapsd = 0;
 	sta_prefer_80mhz_over_160mhz =
 		session->mac_ctx->mlme_cfg->sta.sta_prefer_80mhz_over_160mhz;
 
-	status = sir_parse_beacon_ie(mac_ctx, beacon_struct, p_ie,
-				     (uint32_t)ie_len);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		pe_err("sir_parse_beacon_ie failed to parse beacon");
-		qdf_mem_free(beacon_struct);
-		return status;
-	}
+	bcn_ies = &bss_desc->bcn_ies;
+	ie = (uint8_t *)&bss_desc->ieFields[0];
+	ie_len = wlan_get_ielen_from_bss_description(bss_desc);
 
 	mlme_vht_cap = &mac_ctx->mlme_cfg->vht_caps.vht_cap_info;
-	if (beacon_struct->wmeInfoPresent ||
-	    beacon_struct->wmeEdcaPresent ||
-	    beacon_struct->HTCaps.present)
+	if (bcn_ies->WMMInfoAp.present || bcn_ies->WMMParams.present ||
+	    bcn_ies->HTCaps.present)
 		LIM_BSS_CAPS_SET(WME, *qos_cap);
 
-	if (LIM_BSS_CAPS_GET(WME, *qos_cap) && beacon_struct->wsmCapablePresent)
+	if (LIM_BSS_CAPS_GET(WME, *qos_cap) && bcn_ies->WMMCaps.present)
 		LIM_BSS_CAPS_SET(WSM, *qos_cap);
 
-	if (beacon_struct->HTCaps.present)
-		mac_ctx->lim.htCapabilityPresentInBeacon = 1;
-	else
-		mac_ctx->lim.htCapabilityPresentInBeacon = 0;
+	mac_ctx->lim.htCapabilityPresentInBeacon = bcn_ies->HTCaps.present;
 
-	vht_op = &beacon_struct->VHTOperation;
-	vht_caps = &beacon_struct->VHTCaps;
-	if (IS_BSS_VHT_CAPABLE(beacon_struct->VHTCaps) && vht_op->present &&
+	vht_op = &bcn_ies->VHTOperation;
+	vht_caps = &bcn_ies->VHTCaps;
+	if (IS_BSS_VHT_CAPABLE(bcn_ies->VHTCaps) && vht_op->present &&
 	    session->vhtCapability) {
 		session->vhtCapabilityPresentInBeacon = 1;
 
-		if (((beacon_struct->Vendor1IEPresent &&
-		      beacon_struct->vendor_vht_ie.present &&
-		      beacon_struct->Vendor3IEPresent)) &&
-		      (((beacon_struct->VHTCaps.txMCSMap & VHT_MCS_3x3_MASK) ==
+		if (((bcn_ies->Vendor1IE.present &&
+		      bcn_ies->vendor_vht_ie.present &&
+		      bcn_ies->Vendor3IE.present)) &&
+		      (((bcn_ies->VHTCaps.txMCSMap & VHT_MCS_3x3_MASK) ==
 			VHT_MCS_3x3_MASK) &&
-		      ((beacon_struct->VHTCaps.txMCSMap & VHT_MCS_2x2_MASK) !=
+		      ((bcn_ies->VHTCaps.txMCSMap & VHT_MCS_2x2_MASK) !=
 		       VHT_MCS_2x2_MASK)))
 			session->vht_config.su_beam_formee = 0;
 	} else {
 		session->vhtCapabilityPresentInBeacon = 0;
 	}
+
+	if (bcn_ies->qcn_ie.present)
+		session->qcn_ie_present_in_beacon = true;
 
 	if (session->vhtCapabilityPresentInBeacon == 1 &&
 	    !session->htSupportedChannelWidthSet) {
@@ -670,12 +653,10 @@ lim_extract_ap_capability(struct mac_context *mac_ctx, uint8_t *p_ie,
 			session->vht_config.su_beam_formee = 0;
 
 		if (session->opmode == QDF_P2P_CLIENT_MODE &&
-		    !wlan_reg_is_24ghz_ch_freq(beacon_struct->chan_freq) &&
-			mac_ctx->roam.configParam.channelBondingMode5GHz)
-			lim_update_ch_width_for_p2p_client(
-					mac_ctx, session,
-					beacon_struct->chan_freq);
-
+		    !wlan_reg_is_24ghz_ch_freq(bss_desc->chan_freq) &&
+		    mac_ctx->roam.configParam.channelBondingMode5GHz)
+			lim_update_ch_width_for_p2p_client(mac_ctx, session,
+							   bss_desc->chan_freq);
 	} else if (session->vhtCapabilityPresentInBeacon && vht_op->chanWidth) {
 		/* If VHT is supported min 80 MHz support is must */
 		ap_bcon_ch_width = vht_op->chanWidth;
@@ -685,7 +666,7 @@ lim_extract_ap_capability(struct mac_context *mac_ctx, uint8_t *p_ie,
 					vht_op->chan_center_freq_seg1;
 			else
 				chan_center_freq_seg1 =
-				beacon_struct->HTInfo.chan_center_freq_seg2;
+					bcn_ies->HTInfo.chan_center_freq_seg2;
 		} else {
 			chan_center_freq_seg1 = vht_op->chan_center_freq_seg1;
 		}
@@ -736,8 +717,8 @@ lim_extract_ap_capability(struct mac_context *mac_ctx, uint8_t *p_ie,
 				vht_ch_wd = WNI_CFG_VHT_CHANNEL_WIDTH_80MHZ;
 			else if ((sta_prefer_80mhz_over_160mhz ==
 						STA_PREFER_BW_VHT80MHZ) &&
-			  (!(IS_VHT_NSS_1x1(beacon_struct->VHTCaps.txMCSMap)) &&
-			    (!IS_VHT_NSS_1x1(beacon_struct->VHTCaps.rxMCSMap))))
+			  (!(IS_VHT_NSS_1x1(bcn_ies->VHTCaps.txMCSMap)) &&
+			    (!IS_VHT_NSS_1x1(bcn_ies->VHTCaps.rxMCSMap))))
 				vht_ch_wd = WNI_CFG_VHT_CHANNEL_WIDTH_80MHZ;
 		}
 		/*
@@ -759,7 +740,7 @@ lim_extract_ap_capability(struct mac_context *mac_ctx, uint8_t *p_ie,
 		session->ch_center_freq_seg0 = vht_op->chan_center_freq_seg0;
 		session->ch_center_freq_seg1 = chan_center_freq_seg1;
 		channel = wlan_reg_freq_to_chan(mac_ctx->pdev,
-						beacon_struct->chan_freq);
+						bss_desc->chan_freq);
 		if (vht_ch_wd == WNI_CFG_VHT_CHANNEL_WIDTH_160MHZ) {
 			/* DUT or AP supports only 160MHz */
 			if (ap_bcon_ch_width ==
@@ -791,8 +772,8 @@ lim_extract_ap_capability(struct mac_context *mac_ctx, uint8_t *p_ie,
 	}
 
 	if (session->vhtCapability && session->vhtCapabilityPresentInBeacon &&
-	    beacon_struct->ext_cap.present) {
-		ext_cap = (struct s_ext_cap *)beacon_struct->ext_cap.bytes;
+	    bcn_ies->ExtCap.present) {
+		ext_cap = (struct s_ext_cap *)bcn_ies->ExtCap.bytes;
 		session->gLimOperatingMode.present =
 					ext_cap->oper_mode_notification;
 		if (ext_cap->oper_mode_notification) {
@@ -816,72 +797,66 @@ lim_extract_ap_capability(struct mac_context *mac_ctx, uint8_t *p_ie,
 			    session->opmode == QDF_STA_MODE &&
 			    !session->nss_forced_1x1 &&
 			     lim_get_nss_supported_by_ap(
-					&beacon_struct->VHTCaps,
-					&beacon_struct->HTCaps,
-					&beacon_struct->he_cap) == NSS_1x1_MODE)
+					&bcn_ies->VHTCaps,
+					&bcn_ies->HTCaps,
+					&bcn_ies->he_cap) == NSS_1x1_MODE)
 				session->gLimOperatingMode.rxNSS = self_nss - 1;
 			else
 				session->gLimOperatingMode.rxNSS =
-							session->nss - 1;
+							session->cap_rx_nss - 1;
 		} else {
 			pe_err("AP does not support op_mode rx");
 		}
 	}
 
-	lim_check_is_he_mcs_valid(session, beacon_struct);
-	lim_check_peer_ldpc_and_update(session, beacon_struct);
-	lim_extract_he_op(session, beacon_struct);
-	lim_extract_eht_op(session, beacon_struct);
+	lim_check_is_he_mcs_valid(session, bcn_ies);
+	lim_check_peer_ldpc_and_update(session, bcn_ies);
+	lim_extract_he_op(session, bcn_ies);
+	lim_extract_eht_op(session, bcn_ies);
 	if (!mac_ctx->usr_eht_testbed_cfg)
-		lim_update_he_bw_cap_mcs(session, beacon_struct);
-	lim_update_eht_bw_cap_mcs(session, beacon_struct);
+		lim_update_he_bw_cap_mcs(session, bcn_ies);
+	lim_update_eht_bw_cap_mcs(session, bcn_ies);
 	/* Extract the UAPSD flag from WMM Parameter element */
-	if (beacon_struct->wmeEdcaPresent)
-		*uapsd = beacon_struct->edcaParams.qosInfo.uapsd;
+	if (bcn_ies->WMMParams.present)
+		*uapsd = bcn_ies->WMMParams.qosInfo & LIM_QOS_AP_SUPPORTS_APSD;
 
 	if (mac_ctx->mlme_cfg->sta.allow_tpc_from_ap) {
-		if (beacon_struct->powerConstraintPresent) {
+		if (bcn_ies->PowerConstraints.present) {
 			*local_constraint =
-				beacon_struct->localPowerConstraint.
-					localPowerConstraints;
+				bcn_ies->PowerConstraints.localPowerConstraints;
 			*is_pwr_constraint = true;
 		} else {
-			get_local_power_constraint_probe_response(
-				beacon_struct, local_constraint, session);
+			get_local_power_constraint_probe_response(bcn_ies,
+								  local_constraint);
 			*is_pwr_constraint = false;
 		}
 	}
 
-	get_ese_version_ie_probe_response(mac_ctx, beacon_struct, session);
+	get_ese_version_ie_probe_response(mac_ctx, session, bcn_ies);
 
 	session->country_info_present = false;
 	/* Initializing before first use */
-	if (beacon_struct->countryInfoPresent)
+	if (bcn_ies->Country.present)
 		session->country_info_present = true;
 	/* Check if Extended caps are present in probe resp or not */
-	if (beacon_struct->ext_cap.present)
+	if (bcn_ies->ExtCap.present)
 		session->is_ext_caps_present = true;
 	/* Update HS 2.0 Information Element */
-	if (beacon_struct->hs20vendor_ie.present) {
+	if (bcn_ies->hs20vendor_ie.present) {
 		pe_debug("HS20 Indication Element Present, rel#: %u id: %u",
-			beacon_struct->hs20vendor_ie.release_num,
-			beacon_struct->hs20vendor_ie.hs_id_present);
-		qdf_mem_copy(&session->hs20vendor_ie,
-			&beacon_struct->hs20vendor_ie,
-			sizeof(tDot11fIEhs20vendor_ie) -
-			sizeof(beacon_struct->hs20vendor_ie.hs_id));
-		if (beacon_struct->hs20vendor_ie.hs_id_present)
+			 bcn_ies->hs20vendor_ie.release_num,
+			 bcn_ies->hs20vendor_ie.hs_id_present);
+		qdf_mem_copy(&session->hs20vendor_ie, &bcn_ies->hs20vendor_ie,
+			     (sizeof(tDot11fIEhs20vendor_ie) -
+			      sizeof(bcn_ies->hs20vendor_ie.hs_id)));
+		if (bcn_ies->hs20vendor_ie.hs_id_present)
 			qdf_mem_copy(&session->hs20vendor_ie.hs_id,
-				&beacon_struct->hs20vendor_ie.hs_id,
-				sizeof(beacon_struct->hs20vendor_ie.hs_id));
+				     &bcn_ies->hs20vendor_ie.hs_id,
+				     sizeof(bcn_ies->hs20vendor_ie.hs_id));
 	}
 
-	lim_objmgr_update_vdev_nss(mac_ctx->psoc, session->smeSessionId,
-				   session->nss);
-
 	session->is_adaptive_11r_connection =
-			lim_extract_adaptive_11r_cap(p_ie, ie_len);
-	qdf_mem_free(beacon_struct);
+			lim_extract_adaptive_11r_cap(ie, ie_len);
 
 	return QDF_STATUS_SUCCESS;
 } /****** end lim_extract_ap_capability() ******/

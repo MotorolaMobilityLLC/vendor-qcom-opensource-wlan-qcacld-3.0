@@ -48,25 +48,6 @@
 #define IS_24G_CH(__chNum) ((__chNum > 0) && (__chNum < 15))
 #define IS_5G_CH(__chNum) ((__chNum >= 36) && (__chNum <= 165))
 #define IS_2X2_CHAIN(__chain) ((__chain & 0x3) == 0x3)
-#define VHT_MCS_0_8 0x1
-#define VHT_MCS_0_9 0x2
-#define VHT_MCS_DISABLE 0x3
-#define VHT_1x1_MCS_MASK 0x3
-#define VHT_NUM_BITS_PER_NSS 0x2
-#define VHT_GET_MCS_FOR_NSS(_mcsmap, _nss) \
-	QDF_GET_BITS((_mcsmap), ((_nss) - 1) * VHT_NUM_BITS_PER_NSS, \
-		     VHT_NUM_BITS_PER_NSS)
-#define VHT_SET_MCS_FOR_NSS(_mcsmap, _mcs, _nss) \
-	QDF_SET_BITS((_mcsmap), ((_nss) - 1) * VHT_NUM_BITS_PER_NSS, \
-		     VHT_NUM_BITS_PER_NSS, (_mcs))
-#define VHT_CLEAR_MCS_FOR_NSS(_mcsmap, _nss) \
-	VHT_SET_MCS_FOR_NSS((_mcsmap), VHT_MCS_DISABLE, (_nss))
-#define VHT_MCS_IS_NSS_ENABLED(_mcs, _nss) \
-	(VHT_GET_MCS_FOR_NSS((_mcs), (_nss)) != VHT_MCS_DISABLE)
-#define VHT_DISABLE_ALL_MCS_NSS 0xFFFF
-#define VHT_DISABLE_MCS_OVER_NSS(_nss) \
-	(VHT_DISABLE_ALL_MCS_NSS ^ (BIT((_nss) * VHT_NUM_BITS_PER_NSS) - 1))
-
 
 #define MBO_IE_ASSOC_DISALLOWED_SUBATTR_ID 0x04
 
@@ -211,6 +192,38 @@ enum operating_extension_identifier {
 	OP_CLASS_ID_201,
 };
 
+/**
+ * struct sir_dot11f_nss_info - This structure holds pointers to various
+ * capability IEs and the parsed NSS (Number of Spatial Streams) information.
+ * @dot11mode: 802.11 mode (a/b/g/n/ac/ax/be)
+ * @ht_caps: Pointer to HT capabilities IE
+ * @vht_caps: Pointer to VHT capabilities IE
+ * @vendor_vht_caps: Pointer to vendor specific VHT capabilities IE
+ * @he_caps: Pointer to HE capabilities IE
+ * @eht_caps: Pointer to EHT capabilities IE
+ * @ext_caps: Pointer to Extended capabilities IE
+ * @operating_mode: Pointer to Operating mode IE
+ * @cap_tx_nss: Supported Tx NSS capability
+ * @cap_rx_nss: Supported Rx NSS capability
+ * @op_tx_nss: Operating Tx NSS
+ * @op_rx_nss: Operating Rx NSS
+ *
+ */
+struct sir_dot11f_nss_info {
+	enum mlme_dot11_mode dot11mode;
+	tDot11fIEHTCaps *ht_caps;
+	tDot11fIEVHTCaps *vht_caps;
+	tDot11fIEvendor_vht_ie *vendor_vht_caps;
+	tDot11fIEhe_cap *he_caps;
+	tDot11fIEeht_cap *eht_caps;
+	tDot11fIEExtCap *ext_caps;
+	tDot11fIEOperatingMode *operating_mode;
+	uint8_t cap_tx_nss;
+	uint8_t cap_rx_nss;
+	uint8_t op_tx_nss;
+	uint8_t op_rx_nss;
+};
+
 #ifdef WLAN_FEATURE_11BE_MLO
 struct sir_multi_link_ie {
 	uint8_t num_of_mlo_ie;
@@ -286,7 +299,7 @@ typedef struct sSirProbeRespBeacon {
 	tDot11fIEVHTCaps VHTCaps;
 	tDot11fIEVHTOperation VHTOperation;
 	tDot11fIEVHTExtBssLoad VHTExtBssLoad;
-	tDot11fIEExtCap ext_cap;
+	tDot11fIEExtCap ExtCap;
 	tDot11fIEOperatingMode OperatingMode;
 	uint8_t WiderBWChanSwitchAnnPresent;
 	tDot11fIEWiderBWChanSwitchAnn WiderBWChanSwitchAnn;
@@ -393,7 +406,7 @@ typedef struct sSirAssocReq {
 	uint32_t assocReqFrameLength;
 	uint8_t *assocReqFrame;
 	tDot11fIEVHTCaps VHTCaps;
-	tDot11fIEOperatingMode operMode;
+	tDot11fIEOperatingMode OperatingMode;
 	tDot11fIEExtCap ExtCap;
 	tDot11fIEbss_max_idle_period bss_max_idle_period;
 	tDot11fIEvendor_vht_ie vendor_vht_ie;
@@ -507,7 +520,7 @@ typedef struct sSirAssocRsp {
 	tDot11fIEVHTCaps VHTCaps;
 	tDot11fIEVHTOperation VHTOperation;
 	tDot11fIEExtCap ExtCap;
-	tDot11fIEOperatingMode oper_mode_ntf;
+	tDot11fIEOperatingMode OperatingMode;
 	struct qos_map_set QosMapSet;
 	tDot11fIETimeoutInterval TimeoutInterval;
 	tDot11fIERRMEnabledCap rrm_caps;
@@ -780,6 +793,47 @@ QDF_STATUS
 sir_convert_meas_req_frame2_struct(struct mac_context *, uint8_t *,
 				tpSirMacMeasReqActionFrame, uint32_t);
 #endif
+
+/**
+ * lim_extract_nss_from_mcs_ies() - Extract NSS (Number of Spatial Streams)
+ * information from various MCS (Modulation and Coding Scheme) IEs
+ * @mcs_ies: Pointer to structure containing various MCS IEs and dot11 mode
+ *
+ * This function extracts the capability and operational NSS values for both
+ * transmit and receive from HT, VHT, HE, or EHT capability IEs based on the
+ * dot11 mode. It also considers operating mode notification if present.
+ * The extracted values are stored in the provided mcs_ies structure.
+ *
+ * Return: None
+ */
+void lim_extract_nss_from_mcs_ies(struct sir_dot11f_nss_info *mcs_ies);
+
+#define LIM_PARSE_MCS_IES_FOR_NSS(_mcs_ies, _ptr, _dot11mode) \
+	do { \
+		(_mcs_ies)->dot11mode = _dot11mode; \
+		(_mcs_ies)->ht_caps = \
+			(void *)((uint8_t *)(_ptr) + offsetof(typeof(*(_ptr)), \
+							      HTCaps)); \
+		(_mcs_ies)->vht_caps = \
+			(void *)((uint8_t *)(_ptr) + offsetof(typeof(*(_ptr)), \
+							      VHTCaps));\
+		(_mcs_ies)->vendor_vht_caps = \
+			(void *)((uint8_t *)(_ptr) + offsetof(typeof(*(_ptr)), \
+							      vendor_vht_ie)); \
+		(_mcs_ies)->he_caps = \
+			(void *)((uint8_t *)(_ptr) + offsetof(typeof(*(_ptr)), \
+							      he_cap)); \
+		(_mcs_ies)->eht_caps = \
+			(void *)((uint8_t *)(_ptr) + offsetof(typeof(*(_ptr)), \
+							      eht_cap));\
+		(_mcs_ies)->ext_caps = \
+			(void *)((uint8_t *)(_ptr) + offsetof(typeof(*(_ptr)), \
+							      ExtCap)); \
+		(_mcs_ies)->operating_mode = \
+			(void *)((uint8_t *)(_ptr) + offsetof(typeof(*(_ptr)), \
+							      OperatingMode)); \
+		lim_extract_nss_from_mcs_ies((_mcs_ies)); \
+	} while (0)
 
 /**
  * populate_dot11f_capabilities() -Populated a tDot11fFfCapabilities
@@ -1257,6 +1311,44 @@ ePhyChanBondState wlan_get_cb_mode(struct mac_context *mac,
 
 void lim_log_vht_cap(struct mac_context *mac, tDot11fIEVHTCaps *pDot11f);
 
+/**
+ * lim_extract_ht_caps_txrx_nss() - API to extract Tx/Rx NSS from HT caps
+ * @mcs_set: Pointer to HT MCS-SET
+ * @tx_nss: Pointer to hold extracted Tx NSS
+ * @rx_nss: Pointer to hold extracted Rx NSS
+ *
+ * Return: void
+ */
+void lim_extract_ht_caps_txrx_nss(uint8_t *mcs_set, uint8_t *tx_nss,
+				  uint8_t *rx_nss);
+
+/**
+ * lim_update_dot11f_vht_caps_for_nss() - Update VHT capabilities for NSS
+ * @vht_cap: Pointer to VHT capabilities IE
+ * @tx_nss: Number of Spatial Streams for TX
+ * @rx_nss: Number of Spatial Streams for RX
+ *
+ * This function updates the VHT capabilities IE based on the number of
+ * spatial streams supported for transmission and reception. It disables
+ * MCS rates for NSS values higher than what's supported, and sets the
+ * appropriate data rates based on the supported NSS values.
+ *
+ * Return: None
+ */
+void lim_update_dot11f_vht_caps_for_nss(tDot11fIEVHTCaps *vht_cap,
+					uint8_t tx_nss, uint8_t rx_nss);
+
+/**
+ * lim_extract_vht_caps_txrx_nss() - API to extract Tx/Rx NSS from VHT caps
+ * @vht_caps: Pointer to VHT caps struct
+ * @tx_nss: Pointer to hold extracted Tx NSS
+ * @rx_nss: Pointer to hold extracted Rx NSS
+ *
+ * Return: void
+ */
+void lim_extract_vht_caps_txrx_nss(tDot11fIEVHTCaps *vht_caps, uint8_t *tx_nss,
+				   uint8_t *rx_nss);
+
 QDF_STATUS
 populate_dot11f_vht_caps(struct mac_context *mac, struct pe_session *pe_session,
 			tDot11fIEVHTCaps *pDot11f);
@@ -1266,14 +1358,13 @@ populate_dot11f_vht_operation(struct mac_context *mac,
 			struct pe_session *pe_session,
 			tDot11fIEVHTOperation *pDot11f);
 
-QDF_STATUS
-populate_dot11f_ext_cap(struct mac_context *mac, bool isVHTEnabled,
-			tDot11fIEExtCap *pDot11f, uint8_t vdev_id);
+QDF_STATUS populate_dot11f_ext_cap(struct mac_context *mac, bool isVHTEnabled,
+				   tDot11fIEExtCap *pDot11f, uint8_t vdev_id);
 
 void populate_dot11f_qcn_ie(struct mac_context *mac,
 			    struct pe_session *pe_session,
 			    tDot11fIEqcn_ie *qcn_ie,
-			    uint8_t attr_id);
+			    uint8_t attr_id, enum mgmt_frame_type);
 
 void populate_dot11f_bss_max_idle(struct mac_context *mac,
 				  struct pe_session *session,
@@ -1970,14 +2061,25 @@ static inline uint32_t lim_truncate_ppet(uint8_t *ppet, uint32_t max_len)
 	return max_len;
 }
 
+/**
+ * wlan_parse_bss_description_ies() - API to parse BSS descriptor struct
+ * and extract the beacon frame.
+ * @mac_ctx: Pointer to global MAC context
+ * @bss_desc: Pointer to BSS descriptor
+ *
+ * The API parses the beacon frame pointer at the end of the struct (variable
+ * len array) and saves the extracted buffer in @bcn_ies field in the @bss_desc
+ * If memory is already allocated to @bcn_ies, then same memory will be reused,
+ * else new memory is allocated to hold the extracted beacon IEs
+ *
+ * Incase of error the API clears the memory pointed by @bcn_ies field, else
+ * returns success and caller APIs need to ensure to free the beacon IEs before
+ * freeing the bss desc incase of success.
+ *
+ * Return: QDF_STATUS
+ */
 QDF_STATUS wlan_parse_bss_description_ies(struct mac_context *mac_ctx,
-					  struct bss_description *bss_desc,
-					  tDot11fBeaconIEs *ie_struct);
-
-QDF_STATUS
-wlan_get_parsed_bss_description_ies(struct mac_context *mac_ctx,
-				    struct bss_description *bss_desc,
-				    tDot11fBeaconIEs **ie_struct);
+					  struct bss_description *bss_desc);
 
 void wlan_populate_basic_rates(tSirMacRateSet *rate_set, bool is_ofdm_rates,
 			       bool is_basic_rates);

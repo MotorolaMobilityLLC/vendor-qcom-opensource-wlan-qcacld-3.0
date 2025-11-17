@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2020 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -123,18 +123,7 @@ void lim_handle_del_bss_in_re_assoc_context(struct mac_context *mac,
 		tpSirAssocRsp assocRsp;
 		tpDphHashNode sta;
 		QDF_STATUS retStatus = QDF_STATUS_SUCCESS;
-		tpSchBeaconStruct beacon_struct;
 
-		beacon_struct = qdf_mem_malloc(sizeof(tSchBeaconStruct));
-		if (!beacon_struct) {
-			mlmReassocCnf.resultCode =
-					eSIR_SME_RESOURCES_UNAVAILABLE;
-			mlmReassocCnf.protStatusCode =
-					STATUS_UNSPECIFIED_FAILURE;
-			lim_delete_dph_hash_entry(mac, pe_session->bssId,
-				DPH_STA_HASH_INDEX_PEER, pe_session);
-			goto error;
-		}
 		/* Delete the older STA Table entry */
 		lim_delete_dph_hash_entry(mac, pe_session->bssId,
 				DPH_STA_HASH_INDEX_PEER, pe_session);
@@ -142,10 +131,9 @@ void lim_handle_del_bss_in_re_assoc_context(struct mac_context *mac,
 		 * Add an entry for AP to hash table
 		 * maintained by DPH module
 		 */
-		sta = dph_add_hash_entry(mac,
-				pe_session->limReAssocbssId,
-				DPH_STA_HASH_INDEX_PEER,
-				&pe_session->dph.dphHashTable);
+		sta = dph_add_hash_entry(mac, pe_session->limReAssocbssId,
+					 DPH_STA_HASH_INDEX_PEER,
+					 &pe_session->dph.dphHashTable);
 		if (!sta) {
 			/* Could not add hash table entry */
 			pe_err("could not add hash entry at DPH for BSSID: "QDF_MAC_ADDR_FMT,
@@ -153,47 +141,37 @@ void lim_handle_del_bss_in_re_assoc_context(struct mac_context *mac,
 			mlmReassocCnf.resultCode =
 				eSIR_SME_RESOURCES_UNAVAILABLE;
 			mlmReassocCnf.protStatusCode = eSIR_SME_SUCCESS;
-			qdf_mem_free(beacon_struct);
 			goto error;
 		}
 		/*
 		 * While Processing the ReAssoc Response Frame the Rsp Frame
 		 * is being stored to be used here for sending ADDBSS
 		 */
-		assocRsp =
-			(tpSirAssocRsp) pe_session->limAssocResponseData;
-
+		assocRsp = (tpSirAssocRsp)pe_session->limAssocResponseData;
 		bss_desc = &pe_session->pLimReAssocReq->bssDescription;
-		lim_extract_ap_capabilities(mac,
-			(uint8_t *)bss_desc->ieFields,
-			lim_get_ielen_from_bss_description(bss_desc),
-			beacon_struct);
 
-		lim_update_assoc_sta_datas(mac, sta, assocRsp,
-			pe_session, beacon_struct);
+		lim_update_assoc_sta_datas(mac, sta, assocRsp, pe_session,
+					   bss_desc);
 		lim_update_re_assoc_globals(mac, assocRsp, pe_session);
 		if (mac->lim.gLimProtectionControl !=
 		    MLME_FORCE_POLICY_PROTECTION_DISABLE)
-			lim_decide_sta_protection_on_assoc(mac,
-				beacon_struct,
-				pe_session);
-		if (beacon_struct->erpPresent) {
-			if (beacon_struct->erpIEInfo.barkerPreambleMode)
-				pe_session->beaconParams.fShortPreamble = 0;
-			else
-				pe_session->beaconParams.fShortPreamble = 1;
-		}
+			lim_decide_sta_protection_on_assoc(mac,	pe_session,
+							   bss_desc);
+		if (bss_desc->bcn_ies.ERPInfo.present)
+			pe_session->beaconParams.fShortPreamble =
+				!bss_desc->bcn_ies.ERPInfo.barker_preamble;
+
 		/*
 		 * updateBss flag is false, as in this case, PE is first
 		 * deleting the existing BSS and then adding a new one
 		 */
-		if (QDF_STATUS_SUCCESS !=
-		    lim_sta_send_add_bss(mac, assocRsp, beacon_struct,
-				bss_desc,
-				false, pe_session)) {
+		if (QDF_STATUS_SUCCESS != lim_sta_send_add_bss(mac, assocRsp,
+							       bss_desc, false,
+							       pe_session)) {
 			pe_err("Posting ADDBSS in the ReAssocCtx Failed");
 			retStatus = QDF_STATUS_E_FAILURE;
 		}
+
 		if (retStatus != QDF_STATUS_SUCCESS) {
 			mlmReassocCnf.resultCode =
 				eSIR_SME_RESOURCES_UNAVAILABLE;
@@ -201,13 +179,11 @@ void lim_handle_del_bss_in_re_assoc_context(struct mac_context *mac,
 				STATUS_UNSPECIFIED_FAILURE;
 			qdf_mem_free(assocRsp);
 			mac->lim.gLimAssocResponseData = NULL;
-			qdf_mem_free(beacon_struct);
 			goto error;
 		}
 		qdf_mem_free(assocRsp->sha384_ft_subelem.gtk);
 		qdf_mem_free(assocRsp->sha384_ft_subelem.igtk);
 		qdf_mem_free(assocRsp);
-		qdf_mem_free(beacon_struct);
 		pe_session->limAssocResponseData = NULL;
 	}
 	break;
@@ -256,17 +232,8 @@ void lim_handle_add_bss_in_re_assoc_context(struct mac_context *mac,
 		tpSirAssocRsp assocRsp;
 		tpDphHashNode sta;
 		QDF_STATUS retStatus = QDF_STATUS_SUCCESS;
-		tSchBeaconStruct *pBeaconStruct;
+		struct bss_description *bss_desc;
 
-		pBeaconStruct =
-			qdf_mem_malloc(sizeof(tSchBeaconStruct));
-		if (!pBeaconStruct) {
-			mlmReassocCnf.resultCode =
-				eSIR_SME_RESOURCES_UNAVAILABLE;
-			mlmReassocCnf.protStatusCode =
-				eSIR_SME_RESOURCES_UNAVAILABLE;
-			goto Error;
-		}
 		/* Get the AP entry from DPH hash table */
 		sta =
 			dph_get_hash_entry(mac, DPH_STA_HASH_INDEX_PEER,
@@ -276,44 +243,30 @@ void lim_handle_add_bss_in_re_assoc_context(struct mac_context *mac,
 			mlmReassocCnf.resultCode =
 				eSIR_SME_RESOURCES_UNAVAILABLE;
 			mlmReassocCnf.protStatusCode = eSIR_SME_SUCCESS;
-			qdf_mem_free(pBeaconStruct);
 			goto Error;
 		}
 		/*
 		 * While Processing the ReAssoc Response Frame the Rsp Frame
 		 * is being stored to be used here for sending ADDBSS
 		 */
-		assocRsp =
-			(tpSirAssocRsp) pe_session->limAssocResponseData;
-		lim_extract_ap_capabilities(mac,
-				(uint8_t *)pe_session->pLimReAssocReq->bssDescription.ieFields,
-				lim_get_ielen_from_bss_description
-				(&pe_session->pLimReAssocReq->bssDescription),
-				pBeaconStruct);
+		assocRsp = (tpSirAssocRsp)pe_session->limAssocResponseData;
+		bss_desc = &pe_session->pLimReAssocReq->bssDescription;
 		lim_update_assoc_sta_datas(mac, sta, assocRsp,
-					   pe_session, pBeaconStruct);
+					   pe_session, bss_desc);
 		lim_update_re_assoc_globals(mac, assocRsp, pe_session);
 		if (mac->lim.gLimProtectionControl !=
 		    MLME_FORCE_POLICY_PROTECTION_DISABLE)
-			lim_decide_sta_protection_on_assoc(mac,
-							   pBeaconStruct,
-							   pe_session);
+			lim_decide_sta_protection_on_assoc(mac, pe_session,
+							   bss_desc);
 
-		if (pBeaconStruct->erpPresent) {
-			if (pBeaconStruct->erpIEInfo.barkerPreambleMode)
-				pe_session->beaconParams.
-				fShortPreamble = 0;
-			else
-				pe_session->beaconParams.
-				fShortPreamble = 1;
-		}
+		if (bss_desc->bcn_ies.ERPInfo.present)
+			pe_session->beaconParams.fShortPreamble =
+				!bss_desc->bcn_ies.ERPInfo.barker_preamble;
 
 		pe_session->isNonRoamReassoc = 1;
-		if (QDF_STATUS_SUCCESS !=
-		    lim_sta_send_add_bss(mac, assocRsp, pBeaconStruct,
-					 &pe_session->pLimReAssocReq->
-					 bssDescription, true,
-					 pe_session)) {
+		if (QDF_STATUS_SUCCESS != lim_sta_send_add_bss(mac, assocRsp,
+							       bss_desc, true,
+							       pe_session)) {
 			pe_err("Post ADDBSS in the ReAssocCtxt Failed");
 			retStatus = QDF_STATUS_E_FAILURE;
 		}
@@ -324,14 +277,12 @@ void lim_handle_add_bss_in_re_assoc_context(struct mac_context *mac,
 				STATUS_UNSPECIFIED_FAILURE;
 			qdf_mem_free(assocRsp);
 			mac->lim.gLimAssocResponseData = NULL;
-			qdf_mem_free(pBeaconStruct);
 			goto Error;
 		}
 		qdf_mem_free(assocRsp->sha384_ft_subelem.gtk);
 		qdf_mem_free(assocRsp->sha384_ft_subelem.igtk);
 		qdf_mem_free(assocRsp);
 		pe_session->limAssocResponseData = NULL;
-		qdf_mem_free(pBeaconStruct);
 	}
 	break;
 	default:
