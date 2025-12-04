@@ -3923,7 +3923,6 @@ QDF_STATUS wma_ndi_update_connection_info(uint8_t vdev_id,
 
 	wma_iface_entry->chan_width = ndp_chan_info->ch_width;
 	wma_iface_entry->ch_freq = ndp_chan_info->freq;
-	wma_iface_entry->nss = ndp_chan_info->nss;
 	wlan_mlme_set_vdev_mac_id(wma->pdev, vdev_id, ndp_chan_info->mac_id);
 
 	return QDF_STATUS_SUCCESS;
@@ -4000,12 +3999,6 @@ void wma_update_intf_hw_mode_params(uint32_t vdev_id, uint32_t mac_id,
 		return;
 	}
 	wlan_mlme_set_vdev_mac_id(wma->pdev, vdev_id, mac_id);
-	if (mac_id == 0)
-		wma->interfaces[vdev_id].tx_streams =
-			hw_mode.mac0_tx_ss;
-	else
-		wma->interfaces[vdev_id].tx_streams =
-			hw_mode.mac1_tx_ss;
 }
 
 /**
@@ -4217,9 +4210,10 @@ QDF_STATUS wma_send_vdev_stop_to_fw(t_wma_handle *wma, uint8_t vdev_id)
 	 * and we dont want the config of previous connection to affect the
 	 * current connection.
 	 */
-	qdf_mem_copy(mlme_get_dynamic_vdev_config(iface->vdev),
-		     mlme_get_ini_vdev_config(iface->vdev),
-		     sizeof(struct wlan_mlme_nss_chains));
+	if (wlan_vdev_mlme_get_opmode(iface->vdev) != QDF_STA_MODE)
+		qdf_mem_copy(mlme_get_dynamic_vdev_config(iface->vdev),
+			     mlme_get_ini_vdev_config(iface->vdev),
+			     sizeof(struct wlan_mlme_nss_chains));
 
 	status = vdev_mgr_stop_send(vdev_mlme);
 
@@ -5254,6 +5248,9 @@ static int wma_oem_smem_event_handler(tp_wma_handle wma,
 				      struct mac_context *pmac,
 				      struct oem_data *oem_event_data)
 {
+	wma_debug("Received OEM smem event, suspend type: %d",
+		  pmo_get_wow_suspend_type(wma->psoc));
+
 	if (!cfg_get(wma->psoc, CFG_ENABLE_SMEM_MAILBOX)) {
 		QDF_DEBUG_PANIC("SMEM MAILBOX support not enabled");
 		return QDF_STATUS_E_FAILURE;

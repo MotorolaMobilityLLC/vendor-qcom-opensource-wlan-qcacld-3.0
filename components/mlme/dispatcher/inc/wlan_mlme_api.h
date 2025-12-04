@@ -859,6 +859,28 @@ QDF_STATUS wlan_mlme_configure_chain_mask(struct wlan_objmgr_psoc *psoc,
 bool wlan_mlme_is_chain_mask_supported(struct wlan_objmgr_psoc *psoc);
 
 /**
+ * wlan_mlme_set_chain_mask() - configure chainmask
+ * @psoc: pointer to psoc object
+ * @tx_mask: tx chain mask
+ * @rx_mask: tx chain mask
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS wlan_mlme_set_chain_mask(struct wlan_objmgr_psoc *psoc,
+				    uint8_t tx_mask, uint8_t rx_mask);
+
+/**
+ * wlan_mlme_get_chain_mask() - get configured chainmask
+ * @psoc: pointer to psoc object
+ * @tx_mask: tx chain mask
+ * @rx_mask: tx chain mask
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS wlan_mlme_get_chain_mask(struct wlan_objmgr_psoc *psoc,
+				    uint8_t *tx_mask, uint8_t *rx_mask);
+
+/**
  * wlan_mlme_get_listen_interval() - Get listen interval
  * @psoc: pointer to psoc object
  * @value: Pointer to value that needs to be filled by MLME
@@ -4034,14 +4056,28 @@ wlan_mlme_get_roaming_offload(struct wlan_objmgr_psoc *psoc,
 #endif
 
 /**
+ * wlan_mlme_update_peer_oper_mode_params() - Update peer oper mode params
+ * @psoc: Pointer to psoc object
+ * @data: Peer operational mode event data
+ *
+ * This function updates the peer operation mode parameters including channel
+ * width and notifies the VDEV MLME component about the change.
+ *
+ * Return: QDF_STATUS_SUCCESS on success, error code on failure
+ */
+QDF_STATUS
+wlan_mlme_update_peer_oper_mode_params(struct wlan_objmgr_psoc *psoc,
+				       struct peer_oper_mode_event *data);
+
+/**
  * wlan_mlme_set_peer_indicated_ch_width() - Set peer indicated channel width
- * @psoc: pointer to psoc object
+ * @peer: pointer to peer object
  * @data: Pointer to peer operating mode change event status
  *
  * Return: QDF Status
  */
 QDF_STATUS
-wlan_mlme_set_peer_indicated_ch_width(struct wlan_objmgr_psoc *psoc,
+wlan_mlme_set_peer_indicated_ch_width(struct wlan_objmgr_peer *peer,
 				      struct peer_oper_mode_event *data);
 
 /**
@@ -5912,6 +5948,16 @@ wlan_mlme_get_sap_perf_tuning_enabled(struct wlan_objmgr_psoc *psoc);
 inline bool
 wlan_mlme_get_sap_perf_tuning_serv_cap(struct wlan_objmgr_psoc *psoc);
 #endif
+
+/**
+ * wlan_mlme_get_edca_txop_duration_ms() - query TXOP duration in unit of ms.
+ * @psoc: pointer to psoc
+ *
+ * Return: TXOP duration in unit of ms.
+ */
+uint32_t
+wlan_mlme_get_edca_txop_duration_ms(struct wlan_objmgr_psoc *psoc);
+
 /**
  * wlan_get_mode_index_from_mode() - get CCK opmode index
  * @opmode: qdf opmode

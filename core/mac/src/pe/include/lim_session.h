@@ -673,8 +673,6 @@ struct punc_chan_info {
  * @country_info_present: flag to indicate country code in beacon
  * @add_bss_failed:
  * @obss_ht40_scanparam: OBSS Scan IE Parameters
- * @vdev_nss:
- * @nss:
  * @cap_tx_nss: Session's Tx NSS capability, will be intersected NSS for
  * STA/P2P-CLI mode and will be current operating Tx NSS for SAP/P2P-GO.
  * @cap_rx_nss: Session's Rx NSS capability, will be intersected NSS for
@@ -999,8 +997,6 @@ struct pe_session {
 	uint8_t country_info_present;
 	bool add_bss_failed;
 	struct obss_scanparam obss_ht40_scanparam;
-	uint8_t vdev_nss;
-	uint8_t nss;
 	uint8_t cap_tx_nss;
 	uint8_t cap_rx_nss;
 	bool nss_forced_1x1;
@@ -1253,6 +1249,38 @@ struct pe_session *pe_find_session_by_scan_id(struct mac_context *mac_ctx,
 				       uint32_t scan_id);
 
 uint8_t pe_get_active_session_count(struct mac_context *mac_ctx);
+
+/**
+ * lim_roam_store_nss_from_reassoc_req() - Store NSS parameters from
+ * reassoc request
+ * @mac_ctx: Pointer to global MAC context
+ * @cur_vdev_id: Current VDEV ID
+ * @roam_sync: Pointer to roam sync indication structure
+ *
+ * This function extracts and stores the Number of Spatial Streams (NSS)
+ * parameters from the reassociation request during roaming. It handles both
+ * MLO and non-MLO scenarios, parsing the reassoc frame to determine appropriate
+ * TX and RX NSS values.
+ * For non-MLO devices, it calculates NSS based on self capabilities
+ * and AP capabilities.
+ * For MLO devices, it delegates to a specialized MLO function.
+ *
+ * Return: QDF_STATUS - QDF_STATUS_SUCCESS on success, error code otherwise
+ */
+#ifdef WLAN_FEATURE_ROAM_OFFLOAD
+QDF_STATUS
+lim_roam_store_nss_from_reassoc_req(struct mac_context *mac_ctx,
+				    uint8_t cur_vdev_id,
+				    struct roam_offload_synch_ind *roam_sync);
+#else
+static inline QDF_STATUS
+lim_roam_store_nss_from_reassoc_req(struct mac_context *mac_ctx,
+				    uint8_t cur_vdev_id,
+				    struct roam_offload_synch_ind *roam_sync)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+#endif
 
 /**
  * lim_fill_session_nss_params_on_create() - Fill NSS parameters for a session

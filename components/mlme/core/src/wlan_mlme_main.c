@@ -67,7 +67,7 @@ mlme_get_rx_ops(struct wlan_objmgr_psoc *psoc)
 
 void wlan_mlme_register_rx_ops(struct wlan_mlme_rx_ops *rx_ops)
 {
-	rx_ops->peer_oper_mode_eventid = wlan_mlme_set_peer_indicated_ch_width;
+	rx_ops->peer_oper_mode_eventid = wlan_mlme_update_peer_oper_mode_params;
 }
 
 struct wlan_mlme_psoc_ext_obj *mlme_get_psoc_ext_obj_fl(
@@ -1410,6 +1410,20 @@ static void mlme_init_link_recfg_support(struct wlan_objmgr_psoc *psoc,
 }
 #endif
 
+/**
+ * mlme_init_txop_ini_cfg() - initialize edca txop limit ini
+ * @psoc: Pointer to PSOC
+ * @gen: pointer to generic CFG items
+ *
+ * Return: None
+ */
+static void mlme_init_txop_ini_cfg(struct wlan_objmgr_psoc *psoc,
+				   struct wlan_mlme_generic *gen)
+{
+	gen->edca_txop_limit =
+		cfg_get(psoc, CFG_EDCA_TXOP_LIMIT);
+}
+
 #if defined(WLAN_FEATURE_SR)
 /**
  * mlme_init_sr_ini_cfg() - initialize SR(Spatial Reuse) ini
@@ -1520,6 +1534,7 @@ static void mlme_init_generic_cfg(struct wlan_objmgr_psoc *psoc,
 	gen->tx_retry_multiplier = cfg_get(psoc, CFG_TX_RETRY_MULTIPLIER);
 	gen->enable_he_mcs0_for_6ghz_mgmt =
 		cfg_get(psoc, CFG_ENABLE_HE_MCS0_MGMT_6GHZ);
+	mlme_init_txop_ini_cfg(psoc, gen);
 	mlme_init_sr_ini_cfg(psoc, gen);
 	mlme_init_wds_config_cfg(psoc, gen);
 	mlme_init_mgmt_hw_tx_retry_count_cfg(psoc, gen);
@@ -6147,11 +6162,12 @@ QDF_STATUS wlan_mlme_get_sta_tx_nss(struct wlan_objmgr_psoc *psoc,
 				    struct wlan_objmgr_vdev *vdev,
 				    uint8_t *tx_nss)
 {
-	uint8_t proto_generic_nss;
 	bool dynamic_nss_chains_support;
 	struct wlan_mlme_nss_chains *dynamic_cfg;
 	enum band_info operating_band;
 	QDF_STATUS status;
+	uint8_t conn_cap_tx_nss, conn_cap_rx_nss;
+	uint8_t conn_op_tx_nss, conn_op_rx_nss;
 
 	status = wlan_mlme_cfg_get_dynamic_nss_chains_support
 					(psoc, &dynamic_nss_chains_support);
@@ -6160,7 +6176,17 @@ QDF_STATUS wlan_mlme_get_sta_tx_nss(struct wlan_objmgr_psoc *psoc,
 		return QDF_STATUS_E_INVAL;
 	}
 
-	proto_generic_nss = wlan_vdev_mlme_get_nss(vdev);
+	status = wlan_vdev_mlme_get_bss_nss_params(vdev,
+						   &conn_cap_tx_nss,
+						   &conn_cap_rx_nss,
+						   &conn_op_tx_nss,
+						   &conn_op_rx_nss);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		mlme_debug("Get NSS failed for %d with %d",
+			   wlan_vdev_get_id(vdev), status);
+		return status;
+	}
+
 	if (dynamic_nss_chains_support) {
 		dynamic_cfg = mlme_get_dynamic_vdev_config(vdev);
 		if (!dynamic_cfg) {
@@ -6181,10 +6207,10 @@ QDF_STATUS wlan_mlme_get_sta_tx_nss(struct wlan_objmgr_psoc *psoc,
 			return QDF_STATUS_E_INVAL;
 		}
 
-		if (*tx_nss > proto_generic_nss)
-			*tx_nss = proto_generic_nss;
+		if (*tx_nss > conn_cap_tx_nss)
+			*tx_nss = conn_cap_tx_nss;
 	} else {
-		*tx_nss = proto_generic_nss;
+		*tx_nss = conn_cap_tx_nss;
 	}
 
 	return QDF_STATUS_SUCCESS;
@@ -6423,11 +6449,12 @@ QDF_STATUS wlan_mlme_get_sta_rx_nss(struct wlan_objmgr_psoc *psoc,
 				    struct wlan_objmgr_vdev *vdev,
 				    uint8_t *rx_nss)
 {
-	uint8_t proto_generic_nss;
 	bool dynamic_nss_chains_support;
 	struct wlan_mlme_nss_chains *dynamic_cfg;
 	enum band_info operating_band;
 	QDF_STATUS status;
+	uint8_t conn_cap_tx_nss, conn_cap_rx_nss;
+	uint8_t conn_op_tx_nss, conn_op_rx_nss;
 
 	status = wlan_mlme_cfg_get_dynamic_nss_chains_support
 					(psoc, &dynamic_nss_chains_support);
@@ -6436,7 +6463,17 @@ QDF_STATUS wlan_mlme_get_sta_rx_nss(struct wlan_objmgr_psoc *psoc,
 		return QDF_STATUS_E_INVAL;
 	}
 
-	proto_generic_nss = wlan_vdev_mlme_get_nss(vdev);
+	status = wlan_vdev_mlme_get_bss_nss_params(vdev,
+						   &conn_cap_tx_nss,
+						   &conn_cap_rx_nss,
+						   &conn_op_tx_nss,
+						   &conn_op_rx_nss);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		mlme_debug("Get NSS failed for %d with %d",
+			   wlan_vdev_get_id(vdev), status);
+		return status;
+	}
+
 	if (dynamic_nss_chains_support) {
 		dynamic_cfg = mlme_get_dynamic_vdev_config(vdev);
 		if (!dynamic_cfg) {
@@ -6457,10 +6494,10 @@ QDF_STATUS wlan_mlme_get_sta_rx_nss(struct wlan_objmgr_psoc *psoc,
 			return QDF_STATUS_E_INVAL;
 		}
 
-		if (*rx_nss > proto_generic_nss)
-			*rx_nss = proto_generic_nss;
+		if (*rx_nss > conn_cap_rx_nss)
+			*rx_nss = conn_cap_rx_nss;
 	} else {
-		*rx_nss = proto_generic_nss;
+		*rx_nss = conn_cap_rx_nss;
 	}
 
 	return QDF_STATUS_SUCCESS;

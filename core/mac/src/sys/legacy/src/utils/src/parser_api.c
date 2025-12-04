@@ -1364,7 +1364,6 @@ QDF_STATUS populate_dot11f_ht_caps(struct mac_context *mac,
 		pDot11f->shortGI20MHz = pe_session->ht_config.short_gi_20_mhz;
 		pDot11f->shortGI40MHz = pe_session->ht_config.short_gi_40_mhz;
 		pDot11f->mimoPowerSave = pe_session->ht_config.mimo_power_save;
-		mac->mlme_cfg->ht_caps.smps = pe_session->ht_config.mimo_power_save;
 
 		if (pe_session->cap_tx_nss < NSS_2x2_MODE)
 			pDot11f->txSTBC = 0;
@@ -2774,7 +2773,7 @@ populate_dot11f_tpc_report(struct mac_context *mac,
 			   tDot11fIETPCReport *pDot11f, struct pe_session *pe_session)
 {
 	uint16_t staid;
-	uint8_t tx_power;
+	uint8_t tx_power, reg_power;
 	QDF_STATUS nSirStatus;
 
 	nSirStatus = lim_get_mgmt_staid(mac, &staid, pe_session);
@@ -2783,8 +2782,18 @@ populate_dot11f_tpc_report(struct mac_context *mac,
 			nSirStatus);
 		return QDF_STATUS_E_FAILURE;
 	}
-	tx_power = wlan_reg_get_channel_reg_power_for_freq(
+	reg_power = wlan_reg_get_channel_reg_power_for_freq(
 				mac->pdev, pe_session->curr_op_freq);
+	if (reg_power == 0 || reg_power == REG_INVALID_TXPOWER)
+		return QDF_STATUS_E_FAILURE;
+
+	tx_power = wlan_vdev_mlme_get_txpower(pe_session->vdev);
+	pe_debug("reg max power %d tx max power %d", reg_power, tx_power);
+	if (tx_power)
+		tx_power = QDF_MIN(reg_power, tx_power);
+	else
+		tx_power = reg_power;
+
 	pDot11f->tx_power = tx_power;
 	pDot11f->link_margin = 0;
 	pDot11f->present = 1;
@@ -3967,34 +3976,15 @@ sir_convert_assoc_req_frame2_mlo_struct(uint8_t *pFrame,
 
 enum wlan_status_code
 sir_convert_assoc_req_frame2_struct(struct mac_context *mac,
-				    struct pe_session *session,
-				    uint8_t *pFrame,
-				    uint32_t nFrame, tpSirAssocReq pAssocReq,
-				    tSirMacAddr peer_mac_addr)
+				    uint8_t *pFrame, uint32_t nFrame,
+				    tpSirAssocReq pAssocReq)
 {
 	tDot11fAssocRequest *ar;
 	uint32_t status;
-	struct pe_fils_session *fils_info;
 
 	ar = qdf_mem_malloc(sizeof(tDot11fAssocRequest));
 	if (!ar)
 		return STATUS_UNSPECIFIED_FAILURE;
-
-	/*
-	 * Decrypt the cipher text of Assoc Request
-	 * using AEAD decryption
-	 */
-	fils_info = lim_get_fils_info(session, peer_mac_addr);
-	if (fils_info && fils_info->is_fils_connection) {
-		status = aead_decrypt_assoc_req(mac, session,
-						ar, pFrame, &nFrame,
-						peer_mac_addr);
-		if (!QDF_IS_STATUS_SUCCESS(status)) {
-			pe_err("FILS Assoc Rsp AEAD decrypt fails");
-			qdf_mem_free(ar);
-			return STATUS_UNSPECIFIED_FAILURE;
-		}
-	}
 
 	/* delegate to the framesc-generated code, */
 	status = dot11f_unpack_assoc_request(mac, pFrame, nFrame, ar, false);
@@ -8506,16 +8496,6 @@ QDF_STATUS populate_dot11f_he_caps(struct mac_context *mac_ctx,
 			     sizeof(tDot11fIEhe_cap));
 		return QDF_STATUS_SUCCESS;
 	} else {
-		/* Update HE Dynamic SMPS based on HT SMPS INI config */
-		if (LIM_IS_STA_ROLE(session)) {
-			if (mac_ctx->mlme_cfg->ht_caps.smps ==
-			    SMPS_MODE_DISABLED)
-				session->he_config.he_dynamic_smps = 0;
-			else if (mac_ctx->mlme_cfg->ht_caps.smps ==
-				 DYNAMIC_SMPS_MODE)
-				session->he_config.he_dynamic_smps = 1;
-		}
-
 		/** TODO: String items needs attention. **/
 		qdf_mem_copy(he_cap, &session->he_config, sizeof(*he_cap));
 		populate_dot11f_twt_he_cap(mac_ctx, session->vdev_id, he_cap);
@@ -15014,6 +14994,7 @@ QDF_STATUS populate_rv_mlo_ie(struct wlan_objmgr_vdev *vdev,
 	uint8_t *ppet, cb_mode;
 	uint8_t *eht_cap_ie = NULL;
 	bool sta_prof_he_ie = false;
+	struct wlan_mlo_link_recfg_bss_info *cur_link;
 
 	if (!vdev || !pe_session)
 		return QDF_STATUS_E_NULL_VALUE;
@@ -15202,26 +15183,26 @@ QDF_STATUS populate_rv_mlo_ie(struct wlan_objmgr_vdev *vdev,
 		struct mlo_link_info *ml_link_info;
 		struct qdf_mac_addr *self_link_addr;
 
+		cur_link = &req->del_link_info.link[link];
 		sta_prof = &mlo_ie->sta_profile[num_sta_prof];
 		p_sta_prof = sta_prof->data;
 		len_remaining = sizeof(sta_prof->data);
 		ml_link_info =
 			mlo_mgr_get_ap_link_by_link_id(
 					pe_session->vdev->mlo_dev_ctx,
-					req->del_link_info.link[link].link_id);
+					cur_link->link_id);
 		if (ml_link_info) {
 			self_link_addr = &ml_link_info->link_addr;
 		} else {
 			/* in non-common link case, link info may be overwritten
 			 * before send action frame
 			 */
-			self_link_addr =
-				&req->del_link_info.link[link].self_link_addr;
+			self_link_addr = &cur_link->self_link_addr;
 		}
 
 		pe_debug("Del link id %d ap link addr : " QDF_MAC_ADDR_FMT " self: " QDF_MAC_ADDR_FMT "",
-			 req->del_link_info.link[link].link_id,
-			 QDF_MAC_ADDR_REF(req->del_link_info.link[link].ap_link_addr.bytes),
+			 cur_link->link_id,
+			 QDF_MAC_ADDR_REF(cur_link->ap_link_addr.bytes),
 			 QDF_MAC_ADDR_REF(self_link_addr->bytes));
 
 		/* subelement ID 0, length(sta_prof->num_data - 2) */
@@ -15232,7 +15213,7 @@ QDF_STATUS populate_rv_mlo_ie(struct wlan_objmgr_vdev *vdev,
 		QDF_SET_BITS(*(uint16_t *)(sta_prof->data + MIN_IE_LEN),
 			     WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_LINKID_IDX,
 			     WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_LINKID_BITS,
-			     req->del_link_info.link[link].link_id);
+			     cur_link->link_id);
 		QDF_SET_BITS(*(uint16_t *)(sta_prof->data + MIN_IE_LEN),
 			     WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_CMPLTPROF_IDX,
 			     WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_CMPLTPROF_BITS,
@@ -15304,10 +15285,11 @@ QDF_STATUS populate_rv_mlo_ie(struct wlan_objmgr_vdev *vdev,
 		p_sta_prof = sta_prof->data;
 		len_remaining = sizeof(sta_prof->data);
 
+		cur_link = &req->add_link_info.link[link];
 		pe_debug("Add link id %d link addr : " QDF_MAC_ADDR_FMT " self: " QDF_MAC_ADDR_FMT "",
-			 req->add_link_info.link[link].link_id,
-			 QDF_MAC_ADDR_REF(req->add_link_info.link[link].ap_link_addr.bytes),
-			 QDF_MAC_ADDR_REF(req->add_link_info.link[link].self_link_addr.bytes));
+			 cur_link->link_id,
+			 QDF_MAC_ADDR_REF(cur_link->ap_link_addr.bytes),
+			 QDF_MAC_ADDR_REF(cur_link->self_link_addr.bytes));
 
 		/* subelement ID 0, length(sta_prof->num_data - 2) */
 		*p_sta_prof++ = WLAN_ML_LINFO_SUBELEMID_PERSTAPROFILE;
@@ -15317,7 +15299,7 @@ QDF_STATUS populate_rv_mlo_ie(struct wlan_objmgr_vdev *vdev,
 		QDF_SET_BITS(*(uint16_t *)(sta_prof->data + MIN_IE_LEN),
 			     WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_LINKID_IDX,
 			     WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_LINKID_BITS,
-			     req->add_link_info.link[link].link_id);
+			     cur_link->link_id);
 		QDF_SET_BITS(*(uint16_t *)(sta_prof->data + MIN_IE_LEN),
 			     WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_CMPLTPROF_IDX,
 			     WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_CMPLTPROF_BITS,
@@ -15359,8 +15341,7 @@ QDF_STATUS populate_rv_mlo_ie(struct wlan_objmgr_vdev *vdev,
 			WLAN_ML_BV_LINFO_PERSTAPROF_STAINFO_LENGTH_SIZE;
 
 		/* Copying sta mac address in sta info field */
-		qdf_mem_copy(p_sta_prof,
-			     &req->add_link_info.link[link].self_link_addr.bytes,
+		qdf_mem_copy(p_sta_prof, &cur_link->self_link_addr.bytes,
 			     QDF_MAC_ADDR_SIZE);
 		p_sta_prof += QDF_MAC_ADDR_SIZE;
 		len_remaining -= QDF_MAC_ADDR_SIZE;
@@ -15392,7 +15373,7 @@ QDF_STATUS populate_rv_mlo_ie(struct wlan_objmgr_vdev *vdev,
 		p_sta_prof += WLAN_CAPABILITYINFO_LEN;
 		len_remaining -= WLAN_CAPABILITYINFO_LEN;
 
-		chan_freq = req->add_link_info.link[link].freq;
+		chan_freq = cur_link->freq;
 
 		if (!chan_freq) {
 			pe_debug_rl("Invalid channel freq %d", chan_freq);
@@ -15431,6 +15412,11 @@ QDF_STATUS populate_rv_mlo_ie(struct wlan_objmgr_vdev *vdev,
 				ht_caps.supportedChannelWidthSet = 1;
 				ht_caps.shortGI40MHz = 1;
 			}
+			wlan_mlme_set_ht_mcsset_for_nss(mac_ctx->psoc, &ht_caps,
+							NULL,
+							cur_link->cap_tx_nss,
+							cur_link->cap_rx_nss);
+
 		}
 
 		if (ht_caps.present) {
@@ -15471,8 +15457,12 @@ QDF_STATUS populate_rv_mlo_ie(struct wlan_objmgr_vdev *vdev,
 			len_remaining -= len_consumed;
 		}
 
-		if (!WLAN_REG_IS_6GHZ_CHAN_FREQ(chan_freq))
+		if (!WLAN_REG_IS_6GHZ_CHAN_FREQ(chan_freq)) {
 			populate_dot11f_vht_caps(mac_ctx, NULL, &vht_caps);
+			lim_update_dot11f_vht_caps_for_nss(&vht_caps,
+							   cur_link->cap_tx_nss,
+							   cur_link->cap_rx_nss);
+		}
 		if (vht_caps.present) {
 			len_consumed = 0;
 			dot11f_pack_ie_vht_caps(mac_ctx, &vht_caps, p_sta_prof,
@@ -15483,6 +15473,9 @@ QDF_STATUS populate_rv_mlo_ie(struct wlan_objmgr_vdev *vdev,
 
 		populate_dot11f_he_caps_by_band(mac_ctx, is_2g, &he_caps,
 						pe_session->vdev_id);
+		wlan_mlme_set_he_mcsset_for_nss(mac_ctx->mlme_cfg, &he_caps,
+						cur_link->cap_tx_nss,
+						cur_link->cap_rx_nss);
 		if (he_caps.ppet_present) {
 			value = WNI_CFG_HE_PPET_LEN;
 			if (!is_2g)
@@ -15523,6 +15516,9 @@ QDF_STATUS populate_rv_mlo_ie(struct wlan_objmgr_vdev *vdev,
 
 		populate_dot11f_eht_caps_by_band(mac_ctx, is_2g, &eht_caps,
 						 NULL);
+		wlan_mlme_set_eht_mcsset_for_nss(&eht_caps,
+						 cur_link->cap_tx_nss,
+						 cur_link->cap_rx_nss);
 		if (!WLAN_REG_IS_6GHZ_CHAN_FREQ(chan_freq))
 			eht_caps.support_320mhz_6ghz = 0;
 

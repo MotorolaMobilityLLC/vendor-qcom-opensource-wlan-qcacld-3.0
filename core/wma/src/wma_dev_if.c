@@ -1417,9 +1417,6 @@ QDF_STATUS wma_vdev_start_resp_handler(struct vdev_mlme_obj *vdev_mlme,
 	}
 
 	if (rsp->status == QDF_STATUS_SUCCESS) {
-		wma->interfaces[rsp->vdev_id].tx_streams =
-			rsp->cfgd_tx_streams;
-
 		if (wlan_res_cfg->use_pdev_id) {
 			if (rsp->mac_id == OL_TXRX_PDEV_ID) {
 				wma_err("soc level id received for mac id");
@@ -4559,7 +4556,10 @@ wma_vdev_set_bss_params(tp_wma_handle wma, int vdev_id,
 		wma_err("Failed to set BEACON/DTIM_PERIOD/PWRLIMIT/SLOTTIME/PROTECTION params");
 		goto error;
 	}
-	mlme_set_max_reg_power(intr[vdev_id].vdev, maxTxPower);
+	if (maxTxPower && maxTxPower != INVALID_TXPOWER) {
+		wma_debug("vdev %d set max reg power %d", vdev_id, maxTxPower);
+		mlme_set_max_reg_power(intr[vdev_id].vdev, maxTxPower);
+	}
 	wlan_mlme_get_sta_keep_alive_period(wma->psoc,
 					    &keep_alive_period);
 	wma_get_keep_sta_alive_method(wma->psoc, &keep_alive_method);
@@ -5534,7 +5534,6 @@ static void wma_add_sta_req_ap_mode(tp_wma_handle wma, tpAddStaParams add_sta)
 		  QDF_MAC_ADDR_REF(add_sta->staMac), state);
 	cdp_peer_state_update(soc, add_sta->staMac, state);
 
-	add_sta->nss    = wma_objmgr_get_peer_mlme_nss(wma, add_sta->staMac);
 	add_sta->status = QDF_STATUS_SUCCESS;
 send_rsp:
 	/* Do not send add stat resp when peer assoc cnf is enabled */
@@ -6022,7 +6021,6 @@ rel_ref:
 	} else {
 		wma_debug("listen interval offload is not set");
 	}
-	params->nss = iface->nss;
 out:
 	iface->aid = params->assocId;
 
@@ -7138,7 +7136,7 @@ static QDF_STATUS wma_vdev_mgmt_perband_tx_rate(struct dev_set_param *info)
 	return QDF_STATUS_SUCCESS;
 }
 
-#define MAX_VDEV_CREATE_PARAMS 23
+#define MAX_VDEV_CREATE_PARAMS 24
 /* params being sent:
  * 1.wmi_vdev_param_wmm_txop_enable
  * 2.wmi_vdev_param_disconnect_th
@@ -7163,6 +7161,7 @@ static QDF_STATUS wma_vdev_mgmt_perband_tx_rate(struct dev_set_param *info)
  * 21.wmi_vdev_param_disable_2g_twt
  * 22.wmi_vdev_param_disable_twt_info_frame
  * 23.wmi_vdev_param_disable_scan_start_twt
+ * 24.wmi_vdev_param_su_txop_burst_limit_us
  */
 
 QDF_STATUS wma_vdev_create_set_param(struct wlan_objmgr_vdev *vdev)
@@ -7183,6 +7182,7 @@ QDF_STATUS wma_vdev_create_set_param(struct wlan_objmgr_vdev *vdev)
 	bool is_twt_disabled_on_scan;
 	enum QDF_OPMODE opmode;
 	tp_wma_handle wma;
+	uint32_t edca_txop_duration_us;
 
 	wma = cds_get_context(QDF_MODULE_ID_WMA);
 	if (!wma)
@@ -7490,6 +7490,20 @@ QDF_STATUS wma_vdev_create_set_param(struct wlan_objmgr_vdev *vdev)
 	if (QDF_IS_STATUS_ERROR(status)) {
 		wma_debug("failed to set wmi_vdev_param_disable_scan_start_twt");
 		goto error;
+	}
+
+	if (opmode == QDF_STA_MODE) {
+		edca_txop_duration_us =
+			wlan_mlme_get_edca_txop_duration_ms(mac->psoc) * 1024;
+		status = mlme_check_index_setparam(
+				setparam,
+				wmi_vdev_param_su_txop_burst_limit_us,
+				edca_txop_duration_us,
+				index++, MAX_VDEV_CREATE_PARAMS);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			wma_debug("failed to set wmi_vdev_param_su_txop_burst_limit_us");
+			goto error;
+		}
 	}
 
 	status = wma_send_multi_pdev_vdev_set_params(MLME_VDEV_SETPARAM,
