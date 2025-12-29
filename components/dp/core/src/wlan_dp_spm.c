@@ -33,13 +33,6 @@ uint8_t wlan_dp_spm_flow_evict_check(struct wlan_dp_spm_flow_info *flow)
 	uint64_t add_ts = flow->flow_add_ts;
 	uint64_t cur_ts = qdf_sched_clock();
 
-	/*
-	 * flow_entry with id=0 is an invalid entry and hence marked as
-	 * is_populated=1. This entry should never be retired.
-	 */
-	if (flow->is_reserved)
-		return DP_EVICT_DENIED;
-
 	if (cur_ts < active_ts || cur_ts < add_ts)
 		return DP_EVICT_DENIED;
 
@@ -824,53 +817,57 @@ void wlan_dp_spm_event_post(enum wlan_dp_spm_event_type type, void *data)
 {
 }
 
-static void dp_spm_add_flow_to_freelist(qdf_rcu_head_t *rp)
+/**
+ * dp_spm_flow_retire_nolock() - Retire an existing flow entry for reuse
+ * @spm_intf: SPM interface context
+ * @flow_idx: Index of the flow to be retired
+ * @clear_table: Flag to indicate if table should be cleared
+ *
+ * Return: Pointer to the retired flow record if successful, NULL if the
+ *         flow cannot be retired or if flow_idx is invalid
+ */
+static inline struct wlan_dp_spm_flow_info *
+dp_spm_flow_retire_nolock(struct wlan_dp_spm_intf_context *spm_intf,
+			  uint16_t flow_idx, bool clear_table)
 {
 	struct wlan_dp_psoc_context *dp_ctx = dp_get_context();
-	struct wlan_dp_spm_flow_info *flow_rec =
-			container_of(rp, struct wlan_dp_spm_flow_info, rcu);
+	struct wlan_dp_spm_flow_info *flow_rec;
 	uint16_t flow_id;
+	uint8_t flow_evict_success_code;
 
-	if (!dp_ctx)
-		return;
+	if (flow_idx == SAWFISH_INVALID_FLOW_ID)
+		return NULL;
 
-	flow_id = flow_rec->id;
-	qdf_spinlock_acquire(&dp_ctx->flow_list_lock);
-	qdf_mem_zero(flow_rec, sizeof(struct wlan_dp_spm_flow_info));
-	flow_rec->id = flow_id;
-	qdf_list_insert_back(&dp_ctx->o_flow_rec_freelist, &flow_rec->node);
-	qdf_spinlock_release(&dp_ctx->flow_list_lock);
+	flow_rec = &dp_ctx->gl_flow_recs[flow_idx];
+	flow_evict_success_code = wlan_dp_spm_flow_evict_check(flow_rec);
+	if (clear_table || flow_evict_success_code) {
+		wlan_dp_stc_tx_flow_retire_ind(dp_ctx, flow_rec->classified,
+					       flow_rec->c_flow_id,
+					       flow_evict_success_code);
+		flow_id = flow_rec->id;
+		qdf_mem_zero(flow_rec, sizeof(struct wlan_dp_spm_flow_info));
+		flow_rec->id = flow_id;
+
+		spm_intf->o_stats.active--;
+		spm_intf->o_stats.deleted++;
+	} else {
+		flow_rec = NULL;
+	}
+
+	return flow_rec;
 }
 
 static void wlan_dp_spm_flow_retire(struct wlan_dp_spm_intf_context *spm_intf,
 				    bool clear_tbl)
 {
 	struct wlan_dp_psoc_context *dp_ctx = dp_get_context();
-	struct qdf_ht *ht_node;
-	struct qdf_ht_entry *tmp;
-	struct wlan_dp_spm_flow_info *flow_rec;
-	uint8_t flow_evict_success_code;
 	int i;
 
 	qdf_spinlock_acquire(&dp_ctx->flow_list_lock);
-	for (i = 0; i < WLAN_DP_SPM_HASH_TBL_MAX; i++) {
-		ht_node = &spm_intf->origin_aft_hlist[i];
-		qdf_hl_for_each_entry_safe(flow_rec, tmp, ht_node, hnode) {
-			flow_evict_success_code =
-					wlan_dp_spm_flow_evict_check(flow_rec);
-			if (clear_tbl || flow_evict_success_code) {
-				wlan_dp_stc_tx_flow_retire_ind(dp_ctx,
-						flow_rec->classified,
-						flow_rec->c_flow_id,
-						flow_evict_success_code);
-				qdf_hl_del_rcu(&flow_rec->hnode);
-				qdf_call_rcu(&flow_rec->rcu,
-					     dp_spm_add_flow_to_freelist);
-				spm_intf->o_stats.active--;
-				spm_intf->o_stats.deleted++;
-			}
-		}
-	}
+
+	for (i = 0; i < WLAN_DP_SPM_FLOW_REC_TBL_MAX; i++)
+		dp_spm_flow_retire_nolock(spm_intf, i, clear_tbl);
+
 	qdf_spinlock_release(&dp_ctx->flow_list_lock);
 
 	dp_info_rl("post retire count: %u",
@@ -1024,27 +1021,24 @@ uint16_t wlan_dp_spm_svc_get_metadata(struct wlan_dp_intf *dp_intf,
 				      qdf_nbuf_t nbuf, uint16_t flow_id,
 				      uint64_t cookie)
 {
-	struct wlan_dp_spm_intf_context *spm_intf = dp_intf->spm_intf_ctx;
-	struct qdf_ht *ht_node = &spm_intf->origin_aft_hlist[flow_id];
+	struct wlan_dp_psoc_context *dp_ctx = dp_intf->dp_ctx;
 	struct wlan_dp_spm_flow_info *flow;
+	uint32_t hash = qdf_nbuf_get_hash(nbuf);
 
-	qdf_rcu_read_lock_bh();
-	qdf_hl_for_each_entry_rcu(flow, ht_node, hnode) {
-		if (flow->cookie == cookie) {
-			qdf_rcu_read_unlock_bh();
-			wlan_dp_spm_update_flow_features(dp_intf, flow, nbuf);
-			if (DP_STC_IS_CLASSIFIED_KNOWN(flow->classified) &&
-			    flow->ul_tid != WLAN_DP_STC_UL_TID_INVALID) {
-				nbuf->mark =
-				      WLAN_DP_STC_ENCRYPT_UL_TID(flow->ul_tid);
-				return QDF_STATUS_SUCCESS;
-			}
-			return QDF_STATUS_E_CANCELED;
-		}
+	flow = &dp_ctx->gl_flow_recs[flow_id];
+
+	if (qdf_unlikely(flow->hash != hash))
+		return QDF_STATUS_E_INVAL;
+
+	wlan_dp_spm_update_flow_features(dp_intf, flow, nbuf);
+
+	if (DP_STC_IS_CLASSIFIED_KNOWN(flow->classified) &&
+	    flow->ul_tid != WLAN_DP_STC_UL_TID_INVALID) {
+		nbuf->mark = WLAN_DP_STC_ENCRYPT_UL_TID(flow->ul_tid);
+		return QDF_STATUS_SUCCESS;
 	}
-	qdf_rcu_read_unlock_bh();
 
-	return QDF_STATUS_E_NOENT;
+	return QDF_STATUS_E_CANCELED;
 }
 #endif
 
@@ -1135,18 +1129,6 @@ void wlan_dp_spm_flow_table_attach(struct wlan_dp_psoc_context *dp_ctx)
 		flow_rec = &dp_ctx->gl_flow_recs[i];
 		qdf_mem_zero(flow_rec, sizeof(struct wlan_dp_spm_flow_info));
 		flow_rec->id = i;
-		/* flow_id 0 is invalid and hence do not add it to freelist.
-		 * But it is necessary to have the indexing start from 0 for
-		 * consistent/contiguous indexing in global Tx flow table.
-		 *
-		 * Global Tx flow table index will be (intf_id << 6 | idx)
-		 */
-		if (!(i & SAWFISH_FLOW_ID_MAX)) {
-			flow_rec->is_reserved = 1;
-			continue;
-		}
-		qdf_list_insert_back(&dp_ctx->o_flow_rec_freelist,
-				     &flow_rec->node);
 	}
 
 }
@@ -1286,39 +1268,109 @@ bool wlan_dp_spm_flow_screening(struct wlan_dp_intf *dp_intf,
 	return rate_met;
 }
 
-QDF_STATUS wlan_dp_spm_get_flow_id_origin(struct wlan_dp_intf *dp_intf,
-					  uint16_t *flow_id,
-					  struct flow_info *flow_info,
-					  uint64_t cookie_sk, uint16_t peer_id)
+uint16_t dp_spm_get_tx_flow_id(struct wlan_dp_intf *dp_intf, qdf_nbuf_t nbuf,
+			       struct flow_info *flow_info)
 {
-	struct wlan_dp_spm_intf_context *spm_intf;
-	struct wlan_dp_spm_flow_info *flow_rec = NULL;
 	struct wlan_dp_psoc_context *dp_ctx = dp_intf->dp_ctx;
-	uint16_t ht_idx;
+	struct wlan_dp_spm_flow_info *flow_rec;
+	uint16_t hash_idx, flow_idx;
+	uint32_t hash;
+	uint8_t skid = 0;
 
-	if (!dp_intf->spm_intf_ctx) {
-		dp_info("Feature not supported");
-		return QDF_STATUS_E_NOSUPPORT;
-	}
+	hash = qdf_nbuf_get_hash(nbuf);
+	hash_idx = hash & WLAN_DP_SPM_NUM_FLOW_ENTRIES_MASK;
+
+	do {
+		flow_idx = hash_idx + skid;
+		flow_idx &= WLAN_DP_SPM_NUM_FLOW_ENTRIES_MASK;
+		flow_rec = &dp_ctx->gl_flow_recs[flow_idx];
+		if (flow_rec->is_populated && flow_rec->hash == hash &&
+		    dp_flow_info_exact_match(&flow_rec->info, flow_info))
+			return flow_rec->id;
+
+		skid++;
+	} while (skid < WLAN_DP_SPM_SKID_MAX);
+
+	return SAWFISH_INVALID_FLOW_ID;
+}
+
+/**
+ * dp_spm_find_free_flow_entry() - Find free flow entry using hash-based
+ * @dp_ctx: DP PSOC context containing the global flow records
+ * @hash_idx: Starting hash index for the search
+ * @lru_idx: Pointer to store the LRU (Least Recently Used) flow index
+ *
+ * Return: Pointer to free flow entry if available, NULL if no free entry.
+ */
+static inline struct wlan_dp_spm_flow_info *
+dp_spm_find_free_flow_entry(struct wlan_dp_psoc_context *dp_ctx,
+			    uint16_t hash_idx, uint16_t *lru_idx)
+{
+	struct wlan_dp_spm_flow_info *flow_rec;
+	uint16_t flow_idx;
+	uint8_t skid = 0;
+	uint64_t lru_ts = 0;
+	uint64_t cur_ts = qdf_sched_clock();
+
+	do {
+		flow_idx = hash_idx + skid;
+		flow_idx &= WLAN_DP_SPM_NUM_FLOW_ENTRIES_MASK;
+		flow_rec = &dp_ctx->gl_flow_recs[flow_idx];
+
+		if (!flow_rec->is_populated)
+			return flow_rec;
+
+		if (flow_rec->active_ts > lru_ts &&
+		    dp_stc_is_remove_flow_allowed(flow_rec->classified,
+						  flow_rec->selected_to_sample,
+						  flow_rec->inactivity_timeout,
+						  flow_rec->active_ts,
+						  cur_ts))
+			*lru_idx = flow_rec->id;
+
+		skid++;
+	} while (skid < WLAN_DP_SPM_SKID_MAX);
+
+	return NULL;
+}
+
+QDF_STATUS dp_spm_add_tx_flow(struct wlan_dp_intf *dp_intf, qdf_nbuf_t nbuf,
+			      uint16_t *tx_flow_id, struct flow_info *flow_info,
+			      uint16_t peer_id)
+{
+	struct wlan_dp_psoc_context *dp_ctx = dp_intf->dp_ctx;
+	struct wlan_dp_spm_intf_context *spm_intf;
+	struct wlan_dp_spm_flow_info *flow_rec;
+	uint32_t hash;
+	uint16_t hash_idx, lru_idx = SAWFISH_INVALID_FLOW_ID;
+	uint8_t buf[BUF_LEN_MAX];
 
 	spm_intf = dp_intf->spm_intf_ctx;
+	hash = qdf_nbuf_get_hash(nbuf);
+	hash_idx = hash & WLAN_DP_SPM_NUM_FLOW_ENTRIES_MASK;
 
 	qdf_spinlock_acquire(&dp_ctx->flow_list_lock);
-	qdf_list_remove_front(&dp_ctx->o_flow_rec_freelist,
-			      (qdf_list_node_t **)&flow_rec);
+	flow_rec = dp_spm_find_free_flow_entry(dp_ctx, hash_idx, &lru_idx);
 	if (!flow_rec) {
-		qdf_spinlock_release(&dp_ctx->flow_list_lock);
-		*flow_id = SAWFISH_INVALID_FLOW_ID;
-		wlan_dp_spm_flow_retire(dp_intf->spm_intf_ctx, false);
-		return QDF_STATUS_E_EMPTY;
+		*tx_flow_id = SAWFISH_INVALID_FLOW_ID;
+
+		dp_info("STC: No free entry found for (%s), lru_idx %u",
+			dp_print_tuple_to_str(flow_info, buf, BUF_LEN_MAX),
+			lru_idx);
+
+		/* Try if retiring of flow is success */
+		flow_rec = dp_spm_flow_retire_nolock(dp_intf->spm_intf_ctx,
+						     lru_idx, false);
+
+		if (!flow_rec) {
+			qdf_spinlock_release(&dp_ctx->flow_list_lock);
+			return QDF_STATUS_E_EMPTY;
+		}
 	}
 
-	ht_idx = flow_rec->id & SAWFISH_FLOW_ID_MAX;
-	qdf_hl_add_head_rcu(&flow_rec->hnode,
-			    &spm_intf->origin_aft_hlist[ht_idx]);
 	flow_rec->flags |= DP_SPM_FLOW_FLAG_IN_USE;
-	flow_rec->cookie = cookie_sk;
-	*flow_id = ht_idx;
+	flow_rec->hash = hash;
+	*tx_flow_id = flow_rec->id;
 	qdf_spinlock_release(&dp_ctx->flow_list_lock);
 
 	/* Copy data to flow record */

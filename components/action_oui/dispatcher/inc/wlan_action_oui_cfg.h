@@ -1060,6 +1060,40 @@
 
 /*
  * <ini>
+ * gActionOUIEnableAmsdu2G - Used to enable AMSDU for 2.4 GHz STA connections
+ * with specified APs
+ * @Default: ""
+ *
+ * This ini is used to specify AP OUIs for which AMSDU should be enabled
+ * in ADDBA response frames for 2.4 GHz STA connections. By default, AMSDU is
+ * only enabled for HE mode on 2.4 GHz or all modes on 5GHz. This action OUI
+ * allows enabling AMSDU for HT/VHT (non-HE) STA connections on 2.4 GHz with
+ * specific APs.
+ *
+ * Example:
+ * To enable AMSDU for AP with OUI 00-11-22:
+ * gActionOUIEnableAmsdu2G="001122 00 01"
+ *
+ * To enable AMSDU for multiple APs:
+ * gActionOUIEnableAmsdu2G="001122 00 01 334455 00 01"
+ *
+ * Related: None
+ *
+ * Supported Feature: Action OUIs
+ *
+ * Usage: External
+ *
+ * </ini>
+ */
+#define CFG_ACTION_OUI_ENABLE_AMSDU_2G CFG_INI_STRING( \
+	"gActionOUIEnableAmsdu2G", \
+	0, \
+	ACTION_OUI_MAX_STR_LEN, \
+	"", \
+	"Enable AMSDU for 2.4 GHz STA connections with specified APs")
+
+/*
+ * <ini>
  * CFG_ACTION_OUI_DISABLE_DYNAMIC_SMPS_V2 - Used to disable Dynamic SMPS
  * capability for specified AP.
  *
@@ -1084,6 +1118,37 @@
 	ACTION_OUI_MAX_STR_LEN, \
 	"F832E4 00 01", \
 	"disable dynamic SMPS capability for specified AP")
+
+/*
+ * <ini>
+ * CFG_ACTION_OUI_EARLY_RX - Used to enable early RX feature for specified APs
+ *
+ * This ini is used to specify AP OUIs for which early RX feature should be
+ * enabled to account for the drift in beacon reception.
+ *
+ * Default OUIs: (All values in Hex)
+ * OUI 1: 000ce7
+ *  OUI data Len: 00
+ *  Info Mask : 03 - 0000 0011 - OUI and mac address present in Info mask
+ *  Mac address : 3E:D2:E5:xx:xx:xx
+ *  Mac mask : E0 - 1110 0000 - First three bytes of AP mac address
+ *
+ * Refer to gEnableActionOUI for more detail about the format.
+ *
+ * Related: gEnableActionOUI
+ *
+ * Supported Feature: Action OUIs
+ *
+ * Usage: External
+ *
+ * </ini>
+ */
+#define CFG_ACTION_OUI_EARLY_RX CFG_INI_STRING( \
+	"gActionOUIEarlyRx", \
+	0, \
+	ACTION_OUI_MAX_STR_LEN, \
+	"000CE7 00 03 3ED2E5000000 E0", \
+	"Used to enable early RX feature for specified APs")
 
 #define CFG_ACTION_OUI \
 	CFG(CFG_ACTION_OUI_CCKM_1X1) \
@@ -1111,8 +1176,10 @@
 	CFG(CFG_ACTION_OUI_DISABLE_AUX_LISTEN) \
 	CFG(CFG_ACTION_OUI_DISABLE_DYNAMIC_SMPS) \
 	CFG(CFG_ACTION_OUI_EXT_MLD_CAP_OP) \
+	CFG(CFG_ACTION_OUI_ENABLE_AMSDU_2G) \
 	CFG(CFG_ACTION_OUI_SKIP_BCN_CH_MISMATCH_CHK) \
 	CFG(CFG_ACTION_OUI_FORCE_TX_NULL_FRAME_ON_P2P) \
+	CFG(CFG_ACTION_OUI_EARLY_RX) \
 	CFG(CFG_ENABLE_ACTION_OUI)
 
 /* Action OUI V2 ini use different name format XXX_V2, support operator

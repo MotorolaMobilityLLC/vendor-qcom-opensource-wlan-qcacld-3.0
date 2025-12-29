@@ -589,6 +589,7 @@ typedef enum {
 	NET_DEV_HOLD_LOCAL_PKT_CAPTURE = 65,
 	NET_DEV_HOLD_SENT_FRAME_TO_USERSPACE = 66,
 	NET_DEV_HOLD_SYSFS_APFMODE_STORE = 67,
+	NET_DEV_HOLD_CH_AVOID_UPDATED = 68,
 
 	/* Keep it at the end */
 	NET_DEV_HOLD_ID_MAX
@@ -1735,12 +1736,16 @@ struct fw_log_info {
  * @HDD_ANTENNA_MODE_INVALID: Invalid mode place holder
  * @HDD_ANTENNA_MODE_1X1: Number of TX/RX chains equals 1
  * @HDD_ANTENNA_MODE_2X2: Number of TX/RX chains equals 2
+ * @HDD_ANTENNA_MODE_3X3: Number of TX/RX chains equals 3
+ * @HDD_ANTENNA_MODE_4X4: Number of TX/RX chains equals 4
  * @HDD_ANTENNA_MODE_MAX: Place holder for max mode
  */
 enum antenna_mode {
 	HDD_ANTENNA_MODE_INVALID,
 	HDD_ANTENNA_MODE_1X1,
 	HDD_ANTENNA_MODE_2X2,
+	HDD_ANTENNA_MODE_3X3,
+	HDD_ANTENNA_MODE_4X4,
 	HDD_ANTENNA_MODE_MAX
 };
 
@@ -3462,6 +3467,14 @@ QDF_STATUS hdd_stop_adapter(struct hdd_context *hdd_ctx,
 void hdd_set_station_ops(struct net_device *dev);
 
 /**
+ * hdd_wdev_get_netdev() - Safely obtain net_device from wireless_dev
+ * @wdev: Pointer to wireless_dev structure
+ *
+ * Return: Pointer to net_device or NULL
+ */
+struct net_device *hdd_wdev_get_netdev(struct wireless_dev *wdev);
+
+/**
  * wlan_hdd_get_intf_addr() - Get address for the interface
  * @hdd_ctx: Pointer to hdd context
  * @interface_type: type of the interface for which address is queried
@@ -3970,6 +3983,22 @@ QDF_STATUS hdd_unsafe_channel_restart_sap(struct hdd_context *hdd_ctx);
 void hdd_ch_avoid_ind(struct hdd_context *hdd_ctxt,
 		      struct unsafe_ch_list *unsafe_chan_list,
 		      struct ch_avoid_ind_type *avoid_freq_list);
+
+/**
+ * hdd_ch_avoid_safe_ch_sap_update() - check restart sap or not if sap is
+ * on safe channel
+ * @hdd_ctx: hdd context pointer
+ * @schedule_wk: schedule csa workqueue or not
+ *
+ * This API will be called after ch avoid event indicated to driver,
+ * it will check all safe channel sap on 2.4 GHz and if 5 GHz ACS range is
+ * marked to safe again by ch avoid event, then trigger sap channel change
+ * workqueue to do CSA to 5 GHz band
+ *
+ * Return - none
+ */
+void hdd_ch_avoid_safe_ch_sap_update(struct hdd_context *hdd_ctx,
+				     bool schedule_wk);
 #else
 static inline
 QDF_STATUS hdd_unsafe_channel_restart_sap(struct hdd_context *hdd_ctx)
@@ -3981,6 +4010,12 @@ static inline
 void hdd_ch_avoid_ind(struct hdd_context *hdd_ctxt,
 		      struct unsafe_ch_list *unsafe_chan_list,
 		      struct ch_avoid_ind_type *avoid_freq_list)
+{
+}
+
+static inline
+void hdd_ch_avoid_safe_ch_sap_update(struct hdd_context *hdd_ctx,
+				     bool schedule_wk)
 {
 }
 #endif
@@ -4205,6 +4240,7 @@ struct hdd_adapter *hdd_get_adapter_by_iface_name(struct hdd_context *hdd_ctx,
  */
 struct hdd_adapter *hdd_get_adapter_by_ifindex(struct hdd_context *hdd_ctx,
 					       uint32_t if_index);
+
 
 enum phy_ch_width hdd_map_nl_chan_width(enum nl80211_chan_width ch_width);
 

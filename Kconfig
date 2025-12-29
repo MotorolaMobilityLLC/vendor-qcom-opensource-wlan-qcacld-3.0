@@ -1452,6 +1452,14 @@ config WLAN_FASTPATH
 	bool "Enable fastpath for datapackets"
 	default n
 
+config WLAN_FASTPATH_NON_RHINE
+	bool "Enable fastpath for non-Rhine chipsets"
+	depends on WLAN_FASTPATH && !RHINE
+	default y if WLAN_FASTPATH && !RHINE
+	help
+	  Enable fastpath compilation only when CONFIG_WLAN_FASTPATH is enabled
+	  and CONFIG_RHINE is NOT enabled.
+
 config WLAN_FASTPATH_LEGACY
 	bool "WLAN_FASTPATH_LEGACY"
 	default n
@@ -1668,6 +1676,10 @@ config WLAN_FEATURE_RX_SOFTIRQ_TIME_LIMIT
 
 config WLAN_FEATURE_SAE
 	bool "Enable WLAN_FEATURE_SAE"
+	default n
+
+config WLAN_FEATURE_SA_QUERY_OFFLOAD
+	bool "Enable SA Query offload feature"
 	default n
 
 config WLAN_FEATURE_SAP_ACS_OPTIMIZE
@@ -2248,6 +2260,10 @@ config NL80211_TESTMODE
 
 config DYNAMIC_DEBUG
 	bool "enable CONFIG_DYNAMIC_DEBUG"
+	default n
+
+config WLAN_DIAG_DEBUG_FEATURE
+	bool "enable DEBUG diag events"
 	default n
 
 config CONFIG_WLAN_DUMP_IN_PROGRESS
@@ -3067,4 +3083,9 @@ config BMI_SDIO
 config AR6320_PCI
 	bool "ROME with PCIe interface"
 	default n
+
+config SCAN_RANDOM_MAC_ADDR
+       bool "Enable SCAN Random MAC addr"
+       default n
+
 endif # QCA_CLD_WLAN

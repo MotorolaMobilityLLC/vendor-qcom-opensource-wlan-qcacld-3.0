@@ -959,6 +959,13 @@ int hdd_reg_set_band(struct net_device *dev, uint32_t band_bitmap)
 
 	hdd_debug("change band to %u", band_bitmap);
 
+	if (!(band_bitmap & BIT(REG_BAND_2G)) &&
+	    ucfg_is_nan_disc_active(hdd_ctx->psoc)) {
+		hdd_err("NAN is enabled. Failed to set the band bitmap value to %u",
+			band_bitmap);
+		return -EINVAL;
+	}
+
 	if (ucfg_reg_get_band(hdd_ctx->pdev, &current_band) !=
 	    QDF_STATUS_SUCCESS) {
 		hdd_debug("Failed to get current band config");
@@ -992,13 +999,6 @@ int hdd_reg_set_band(struct net_device *dev, uint32_t band_bitmap)
 	if (QDF_IS_STATUS_ERROR(ucfg_reg_set_band(hdd_ctx->pdev,
 						  band_bitmap))) {
 		hdd_err("Failed to set the band bitmap value to %u",
-			band_bitmap);
-		return -EINVAL;
-	}
-
-	if (!(band_bitmap & BIT(REG_BAND_2G)) &&
-	    ucfg_is_nan_disc_active(hdd_ctx->psoc)) {
-		hdd_err("NAN is enabled. Failed to set the band bitmap value to %u",
 			band_bitmap);
 		return -EINVAL;
 	}
@@ -1360,6 +1360,7 @@ void hdd_ch_avoid_ind(struct hdd_context *hdd_ctxt,
 	uint16_t local_unsafe_list_count;
 	uint32_t restriction_mask;
 	uint8_t i;
+	QDF_STATUS status;
 
 	/* Basic sanity */
 	if (!hdd_ctxt) {
@@ -1426,15 +1427,20 @@ void hdd_ch_avoid_ind(struct hdd_context *hdd_ctxt,
 	wlan_hdd_send_avoid_freq_event(hdd_ctxt, avoid_freq_list);
 
 	if (!hdd_ctxt->unsafe_channel_count) {
-		hdd_debug("no unsafe channels - not restarting SAP");
+		hdd_debug("no unsafe channel");
 		qdf_mem_free(local_unsafe_list);
+		hdd_ch_avoid_safe_ch_sap_update(hdd_ctxt, true);
 		return;
 	}
 	if (hdd_local_unsafe_channel_updated(hdd_ctxt,
 					    local_unsafe_list,
 					    local_unsafe_list_count,
-					    restriction_mask))
-		hdd_unsafe_channel_restart_sap(hdd_ctxt);
+					    restriction_mask)) {
+		status = hdd_unsafe_channel_restart_sap(hdd_ctxt);
+		hdd_ch_avoid_safe_ch_sap_update(
+				hdd_ctxt,
+				status != QDF_STATUS_E_PENDING);
+	}
 	qdf_mem_free(local_unsafe_list);
 
 }
@@ -1746,6 +1752,7 @@ static void hdd_country_change_update_sta(struct hdd_context *hdd_ctx)
 	struct wlan_objmgr_pdev *pdev = NULL;
 	uint32_t new_phy_mode;
 	bool freq_changed, phy_changed, width_changed;
+	bool sync_sta_disconnect;
 	qdf_freq_t oper_freq;
 	wlan_net_dev_ref_dbgid dbgid = NET_DEV_HOLD_COUNTRY_CHANGE_UPDATE_STA;
 	struct wlan_hdd_link_info *link_info;
@@ -1801,6 +1808,14 @@ static void hdd_country_change_update_sta(struct hdd_context *hdd_ctx)
 							    new_phy_mode))
 					phy_changed = true;
 
+				sync_sta_disconnect = false;
+				if (freq_changed &&
+				    !policy_mgr_is_hw_dbs_capable(hdd_ctx->psoc) &&
+				    policy_mgr_is_sta_sap_scc(hdd_ctx->psoc, oper_freq, false)) {
+					hdd_debug("disconnect STA synchronously");
+					sync_sta_disconnect = true;
+				}
+
 				if (phy_changed || freq_changed ||
 				    width_changed) {
 					hdd_debug("changed: phy %d, freq %d, width %d",
@@ -1814,7 +1829,7 @@ static void hdd_country_change_update_sta(struct hdd_context *hdd_ctx)
 						wlan_hdd_cm_issue_disconnect(
 								link_info,
 								REASON_UNSPEC_FAILURE,
-								false);
+								sync_sta_disconnect);
 					hdd_set_vdev_phy_mode(adapter,
 							      vendor_phy_mode);
 					sta_ctx->reg_phymode = new_phy_mode;

@@ -1633,8 +1633,25 @@ void ucfg_dp_tx_timeout(struct wlan_objmgr_vdev *vdev)
 	dp_tx_timeout(dp_intf);
 }
 
+bool ucfg_dp_softap_init_tx_exc_metadata(struct wlan_objmgr_vdev *vdev,
+					 qdf_nbuf_t nbuf,
+					 struct cdp_tx_exception_metadata *tem)
+{
+	struct wlan_dp_link *dp_link;
+
+	dp_link = dp_get_vdev_priv_obj(vdev);
+	if (unlikely(!dp_link)) {
+		dp_err_rl("DP link not found");
+		return false;
+	}
+
+	return dp_softap_init_tx_exc_metadata(dp_link, nbuf, tem);
+}
+
 QDF_STATUS
-ucfg_dp_softap_start_xmit(qdf_nbuf_t nbuf, struct wlan_objmgr_vdev *vdev)
+ucfg_dp_softap_start_xmit(qdf_nbuf_t nbuf, struct wlan_objmgr_vdev *vdev,
+			  struct cdp_tx_exception_metadata *tx_exc_param,
+			  bool exception)
 {
 	struct wlan_dp_intf *dp_intf;
 	struct wlan_dp_link *dp_link;
@@ -1648,7 +1665,7 @@ ucfg_dp_softap_start_xmit(qdf_nbuf_t nbuf, struct wlan_objmgr_vdev *vdev)
 
 	dp_intf = dp_link->dp_intf;
 	qdf_atomic_inc(&dp_intf->num_active_task);
-	status = dp_softap_start_xmit(nbuf, dp_link);
+	status = dp_softap_start_xmit(nbuf, dp_link, tx_exc_param, exception);
 	qdf_atomic_dec(&dp_intf->num_active_task);
 
 	return status;
@@ -3197,6 +3214,25 @@ void ucfg_dp_haps_clear_stats(struct wlan_objmgr_psoc *psoc)
 	return dp_clear_haps_stats(psoc);
 }
 
+void ucfg_dp_haps_set_fail_safe_timeout(qdf_netdev_t dev, bool is_default,
+					uint16_t timeout)
+{
+	struct wlan_dp_psoc_context *dp_ctx;
+	struct wlan_dp_intf *dp_intf;
+
+	dp_ctx = dp_get_context();
+	if (!dp_ctx)
+		return;
+
+	dp_intf = dp_get_intf_by_netdev(dp_ctx, dev);
+	if (!dp_intf) {
+		dp_err("Unable to get DP interface");
+		return;
+	}
+
+	return dp_haps_set_fail_safe_timeout(dp_intf, is_default, timeout);
+}
+
 QDF_STATUS ucfg_dp_txrx_set_cpu_mask(ol_txrx_soc_handle soc,
 				     qdf_cpu_mask *new_mask)
 {
@@ -3336,6 +3372,39 @@ ucfg_dp_rx_aggr_dis_req(struct wlan_objmgr_vdev *vdev,
 	wlan_dp_rx_aggr_dis_req(dp_link->dp_intf, id, disable);
 }
 
+#ifdef WLAN_FEATURE_TSF_UPLINK_DELAY
+void
+ucfg_dp_dump_periodic_custom_stats_enable_req(struct wlan_objmgr_vdev *vdev,
+					      bool enable)
+{
+	struct wlan_dp_link *dp_link;
+
+	dp_link = dp_get_vdev_priv_obj(vdev);
+	if (unlikely(!dp_link)) {
+		dp_err("DP link Null, vdev_id: %u enable:%u",
+		       wlan_vdev_get_id(vdev), enable);
+		return;
+	}
+
+	wlan_dp_dump_periodic_custom_stats_enable_req(dp_link, enable);
+}
+
+bool
+ucfg_dp_get_dump_periodic_custom_stats_enable(struct wlan_objmgr_vdev *vdev)
+{
+	struct wlan_dp_link *dp_link;
+
+	dp_link = dp_get_vdev_priv_obj(vdev);
+	if (unlikely(!dp_link)) {
+		dp_err("DP link Null, vdev_id: %u",
+		       wlan_vdev_get_id(vdev));
+		return false;
+	}
+
+	return dp_link->dp_intf->dump_periodic_custom_stats;
+}
+#endif
+
 bool ucfg_dp_ipa_ctrl_debug_supported(struct wlan_objmgr_psoc *psoc)
 {
 	uint8_t is_ipa_ctrl_debug_supported =
@@ -3474,3 +3543,19 @@ ucfg_dp_qos_latency_get_stats(struct wlan_objmgr_vdev *vdev,
 					  def_link->link_id, stats);
 }
 
+#ifdef QCA_SUPPORT_WDS_EXTENDED
+QDF_STATUS ucfg_dp_softap_wds_ext_rx_handler(struct wlan_objmgr_vdev *vdev,
+					     struct net_device *dev,
+					     qdf_nbuf_t nbuf)
+{
+	struct wlan_dp_link *dp_link;
+
+	dp_link = dp_get_vdev_priv_obj(vdev);
+	if (unlikely(!dp_link)) {
+		dp_err_rl("DP link not found");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	return dp_softap_wds_ext_rx_handler(dp_link, dev, nbuf);
+}
+#endif /* QCA_SUPPORT_WDS_EXTENDED */

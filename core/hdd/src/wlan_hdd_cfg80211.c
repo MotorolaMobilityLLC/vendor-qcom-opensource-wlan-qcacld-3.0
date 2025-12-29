@@ -932,21 +932,6 @@ static const struct ieee80211_iface_limit
 };
 #endif /* WLAN_FEATURE_NAN */
 
-/* SAP + SAP + STA combination */
-static const struct ieee80211_iface_limit
-	wlan_hdd_sap_sap_sta_iface_limit[] = {
-	{
-		/* SAP + SAP */
-		.max = 2,
-		.types = BIT(NL80211_IFTYPE_AP)
-	},
-	{
-		/* STA */
-		.max = 1,
-		.types = BIT(NL80211_IFTYPE_STATION),
-	},
-};
-
 /* STA + STA + SAP + SAP combination */
 static const struct ieee80211_iface_limit
 	wlan_hdd_sta_sta_sap_sap_iface_limit[] = {
@@ -1106,14 +1091,6 @@ static struct ieee80211_iface_combination
 		.beacon_int_infra_match = true,
 	},
 #endif /* WLAN_FEATURE_NAN */
-	/* SAP + SAP + STA */
-	{
-		.limits = wlan_hdd_sap_sap_sta_iface_limit,
-		.num_different_channels = 2,
-		.max_interfaces = 3,
-		.n_limits = ARRAY_SIZE(wlan_hdd_sap_sap_sta_iface_limit),
-		.beacon_int_infra_match = true,
-	},
 	/* STA + STA + SAP + SAP */
 	{
 		.limits = wlan_hdd_sta_sta_sap_sap_iface_limit,
@@ -5051,6 +5028,7 @@ __wlan_hdd_cfg80211_get_supported_features(struct wiphy *wiphy,
 	char buf[MAX_FEATURES_STR_LEN];
 	size_t pos = 0, buf_len = MAX_FEATURES_STR_LEN;
 	uint8_t i;
+	bool is_ie_allowlist_enable = false;
 
 	/* ENTER_DEV() intentionally not used in a frequently invoked API */
 
@@ -5190,6 +5168,13 @@ __wlan_hdd_cfg80211_get_supported_features(struct wiphy *wiphy,
 		/* Support for aggressive roaming */
 		wlan_hdd_set_supported_features_extn(fset_extn,
 						     WIFI_FEATURE_ROAMING_MODE_CONTROL);
+	}
+
+	ucfg_fwol_get_ie_allowlist(hdd_ctx->psoc, &is_ie_allowlist_enable);
+	if (is_ie_allowlist_enable) {
+		fset |= WIFI_FEATURE_IE_ALLOWLIST;
+		wlan_hdd_set_supported_features_extn(fset_extn,
+						     WIFI_FEATURE_IE_ALLOWLIST);
 	}
 
 	if (hdd_scan_random_mac_addr_supported()) {
@@ -9437,60 +9422,6 @@ end:
 }
 #endif
 
-#ifdef WLAN_CFR_ENABLE
-void hdd_cfr_data_send_nl_event(uint8_t vdev_id, uint32_t pid,
-				const void *data, uint32_t data_len)
-{
-	uint32_t len, ret;
-	struct sk_buff *vendor_event;
-	struct hdd_context *hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
-	struct wlan_hdd_link_info *link_info;
-	struct nlmsghdr *nlhdr;
-
-	if (!hdd_ctx) {
-		hdd_err("HDD context is NULL");
-		return;
-	}
-
-	link_info = hdd_get_link_info_by_vdev(hdd_ctx, vdev_id);
-	if (!link_info) {
-		hdd_err("adapter NULL for vdev id %d", vdev_id);
-		return;
-	}
-
-	hdd_debug("vdev id %d pid %d data len %d", vdev_id, pid, data_len);
-	len = nla_total_size(data_len) + NLMSG_HDRLEN;
-	vendor_event = wlan_cfg80211_vendor_event_alloc(
-			hdd_ctx->wiphy, &link_info->adapter->wdev, len,
-			QCA_NL80211_VENDOR_SUBCMD_PEER_CFR_CAPTURE_CFG_INDEX,
-			qdf_mem_malloc_flags());
-
-	if (!vendor_event) {
-		hdd_err("wlan_cfg80211_vendor_event_alloc failed vdev id %d, data len %d",
-			vdev_id, data_len);
-		return;
-	}
-
-	ret = nla_put(vendor_event,
-		      QCA_WLAN_VENDOR_ATTR_PEER_CFR_RESP_DATA,
-		      data_len, data);
-	if (ret) {
-		hdd_err("CFR event put fails status %d", ret);
-		wlan_cfg80211_vendor_free_skb(vendor_event);
-		return;
-	}
-
-	if (pid) {
-		nlhdr = nlmsg_hdr(vendor_event);
-		if (nlhdr)
-			nlhdr->nlmsg_pid = pid;
-		else
-			hdd_err_rl("nlhdr is null");
-	}
-
-	wlan_cfg80211_vendor_event(vendor_event, qdf_mem_malloc_flags());
-}
-#endif
 
 #ifdef WLAN_FEATURE_ROAM_OFFLOAD
 void hdd_send_roam_scan_ch_list_event(struct hdd_context *hdd_ctx,
@@ -10862,9 +10793,8 @@ static int hdd_config_tx_rx_nss(struct wlan_hdd_link_info *link_info,
 	tx_nss = nla_get_u8(tx_attr);
 	rx_nss = nla_get_u8(rx_attr);
 	hdd_debug("tx_nss %d rx_nss %d", tx_nss, rx_nss);
-	/* Only allow NSS for tx_rx_nss for 1x1, 1x2, 2x2 */
-	if (!((tx_nss == 1 && rx_nss == 2) || (tx_nss == 1 && rx_nss == 1) ||
-	      (tx_nss == 2 && rx_nss == 2))) {
+	/* Only allow NSS tx nss is lesser or equal to rx nss*/
+	if (tx_nss > rx_nss) {
 		hdd_err("Setting tx_nss %d rx_nss %d not allowed", tx_nss,
 			rx_nss);
 		return -EINVAL;
@@ -11058,25 +10988,22 @@ static int hdd_config_tx_rx_nss_per_band(struct wlan_hdd_link_info *link_info,
 	hdd_debug("5/6GHz Band: tx_nss %d rx_nss %d", tx_nss_5g, rx_nss_5g);
 
 	/* Only allow NSS for tx_rx_nss for 1x1, 1x2, 2x2 */
-	if (!((tx_nss_2g == 1 && rx_nss_2g == 2) ||
-	      (tx_nss_2g == 1 && rx_nss_2g == 1) ||
-	      (tx_nss_2g == 2 && rx_nss_2g == 2))) {
+	if (tx_nss_2g > rx_nss_2g) {
 		hdd_err("Invalid Tx_Rx_Nss for 2.4GHz band (%d, %d)",
 			tx_nss_2g, rx_nss_2g);
 		return -EINVAL;
 	}
 
-	if (!((tx_nss_5g == 1 && rx_nss_5g == 2) ||
-	      (tx_nss_5g == 1 && rx_nss_5g == 1) ||
-	      (tx_nss_5g == 2 && rx_nss_5g == 2))) {
+	if (tx_nss_5g > rx_nss_5g) {
 		hdd_err("Invalid Tx_Rx_Nss for 5/6GHz band (%d, %d)",
 			tx_nss_5g, rx_nss_5g);
 		return -EINVAL;
 	}
 
-	if ((tx_nss_2g == 2 || rx_nss_2g || tx_nss_5g || rx_nss_5g == 2) &&
-	    hdd_ctx->num_rf_chains != 2) {
-		hdd_err("No support for 2 spatial streams");
+	if (rx_nss_2g > hdd_ctx->num_rf_chains ||
+	    rx_nss_5g > hdd_ctx->num_rf_chains) {
+		hdd_err("No support for RX NSS 2 GHz = %d , RX NSS 5 GHz = %d as num RF chains = %d",
+			rx_nss_2g, rx_nss_5g, hdd_ctx->num_rf_chains);
 		return -EINVAL;
 	}
 
@@ -11926,6 +11853,9 @@ static int hdd_config_power(struct wlan_hdd_link_info *link_info,
 
 		if (ret)
 			return ret;
+
+		ucfg_dp_haps_set_fail_safe_timeout(adapter->dev, false,
+						   ps_params.spec_wake);
 	}
 
 	if (opm_mode == QCA_WLAN_VENDOR_OPM_MODE_LATENCY_BASED) {
@@ -11947,13 +11877,18 @@ static int hdd_config_power(struct wlan_hdd_link_info *link_info,
 
 		if (ret)
 			return ret;
+
+		ucfg_dp_haps_set_fail_safe_timeout(adapter->dev, false,
+						   ps_params.spec_wake);
 	}
 
 	if ((opm_mode == QCA_WLAN_VENDOR_OPM_MODE_USER_DEFINED) ||
-	    (opm_mode == QCA_WLAN_VENDOR_OPM_MODE_LATENCY_BASED))
+	    (opm_mode == QCA_WLAN_VENDOR_OPM_MODE_LATENCY_BASED)) {
 		ucfg_pmo_set_ps_params(vdev, &ps_params);
-	else
+	} else {
 		ucfg_pmo_core_vdev_set_ps_opm_mode(vdev, ps_params.opm_mode);
+		ucfg_dp_haps_set_fail_safe_timeout(adapter->dev, true, 0);
+	}
 
 	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_POWER_ID);
 	return 0;
@@ -17695,13 +17630,6 @@ __wlan_hdd_cfg80211_set_wifi_test_config(struct wiphy *wiphy,
 	cmd_id = QCA_WLAN_VENDOR_ATTR_WIFI_TEST_CONFIG_SET_HE_TESTBED_DEFAULTS;
 	if (tb[cmd_id]) {
 		hdd_disable_runtime_pm_for_user(hdd_ctx);
-		wfa_param.vdev_id = link_info->vdev_id;
-		wfa_param.value = 1;
-		wfa_param.cmd = WFA_IGNORE_TWT_BCAST_ID;
-		hdd_info("send wfa WFA_IGNORE_TWT_BCAST_ID config %d",
-			 wfa_param.value);
-		ret_val = ucfg_send_wfatest_cmd(link_info->vdev,
-						&wfa_param);
 		cfg_val = nla_get_u8(tb[cmd_id]);
 		hdd_debug("Configure HE testbed defaults %d", cfg_val);
 		if (!cfg_val)
@@ -18130,6 +18058,13 @@ __wlan_hdd_cfg80211_set_wifi_test_config(struct wiphy *wiphy,
 
 	cmd_id = QCA_WLAN_VENDOR_ATTR_WIFI_TEST_CONFIG_SET_EHT_TESTBED_DEFAULTS;
 	if (tb[cmd_id]) {
+		wfa_param.vdev_id = link_info->vdev_id;
+		wfa_param.value = 1;
+		wfa_param.cmd = WFA_IGNORE_TWT_BCAST_ID;
+		hdd_info("send wfa WFA_IGNORE_TWT_BCAST_ID config %d",
+			 wfa_param.value);
+		ret_val = ucfg_send_wfatest_cmd(link_info->vdev,
+						&wfa_param);
 		cfg_val = nla_get_u8(tb[cmd_id]);
 		hdd_debug("Configure EHT testbed defaults %d", cfg_val);
 		if (!cfg_val)
@@ -26800,8 +26735,8 @@ static void wlan_hdd_update_lfr_wiphy(struct hdd_context *hdd_ctx)
 }
 #endif
 
-#if defined (CFG80211_SA_QUERY_OFFLOAD_SUPPORT) || \
-	    (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 17, 0))
+#if defined(CFG80211_SA_QUERY_OFFLOAD_SUPPORT) && \
+	defined(WLAN_FEATURE_SA_QUERY_OFFLOAD)
 /**
  * wlan_hdd_set_sa_query_offload_wiphy() - set sa query offload cap in sme cap
  * @hdd_ctx: HDD context
@@ -34380,13 +34315,14 @@ static int __wlan_hdd_cfg80211_set_chainmask(struct wiphy *wiphy,
 	if (ret)
 		return -EINVAL;
 
-	if (hdd_ctx->num_rf_chains != HDD_ANTENNA_MODE_2X2 ||
+	if (hdd_ctx->num_rf_chains == HDD_ANTENNA_MODE_1X1 ||
 	    !ucfg_mlme_is_chain_mask_supported(hdd_ctx->psoc)) {
 		hdd_info_rl("Chainmask can't be configured, num of rf chain %d",
 			    hdd_ctx->num_rf_chains);
 		return -ENOTSUPP;
 	}
-	chains = HDD_CHAIN_MODE_2X2;
+
+	chains = hdd_ctx->num_rf_chains;
 	if (!tx_mask || tx_mask > chains || !rx_mask || rx_mask > chains) {
 		hdd_err_rl("Invalid masks. txMask: %d rxMask: %d num_rf_chains: %d",
 			   tx_mask, rx_mask, hdd_ctx->num_rf_chains);

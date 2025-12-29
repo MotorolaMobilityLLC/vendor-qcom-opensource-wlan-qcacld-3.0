@@ -4834,7 +4834,7 @@ bool lim_isconnected_on_dfs_freq(struct mac_context *mac_ctx,
 		return false;
 }
 
-#ifdef CFG80211_SA_QUERY_OFFLOAD_SUPPORT
+#ifdef WLAN_FEATURE_SA_QUERY_OFFLOAD
 static void lim_get_ap_ocv_cap(struct pe_session *session,
 			       bool *is_ap_ovc_enabled)
 {
@@ -4993,7 +4993,7 @@ void lim_post_csa_ocv_sa_query_check(struct mac_context *mac,
 		pe_debug("Post CSA OCV SA Query waiting timer started");
 	}
 }
-#endif /* CFG80211_SA_QUERY_OFFLOAD_SUPPORT */
+#endif /* WLAN_FEATURE_SA_QUERY_OFFLOAD */
 
 void lim_pmf_sa_query_timer_handler(void *pMacGlobal, uint32_t param)
 {
@@ -5915,6 +5915,12 @@ static void lim_populate_mcs_set_vht_per_vdev(struct mac_context *mac_ctx,
 	qdf_freq_t freq;
 	uint8_t tx_nss, rx_nss;
 	tSirVhtMcsInfo *vht_mcs;
+	union {
+		uint16_t		       u_value;
+		tSirMacVHTRxSupDataRateInfo    vht_rx_supp_rate;
+		tSirMacVHTTxSupDataRateInfo    vht_tx_supp_rate;
+	} u_vht_data_rate_info;
+
 	struct wlan_objmgr_vdev *vdev =
 			wlan_objmgr_get_vdev_by_id_from_psoc(mac_ctx->psoc,
 							     vdev_id,
@@ -5937,9 +5943,16 @@ static void lim_populate_mcs_set_vht_per_vdev(struct mac_context *mac_ctx,
 					sizeof(tSirMacVHTCapabilityInfo)];
 	/* Populate VHT MCS Information */
 	vht_mcs->txMcsMap |= VHT_DISABLE_MCS_OVER_NSS(tx_nss);
-	vht_mcs->txHighest = VHT_GET_DATARATE_FOR_NSS_AND_GI(tx_nss, true);
+	u_vht_data_rate_info.u_value = vht_mcs->txHighest;
+	u_vht_data_rate_info.vht_tx_supp_rate.txSupDataRate =
+		VHT_GET_DATARATE_FOR_NSS_AND_GI(tx_nss, true);
+	vht_mcs->txHighest = u_vht_data_rate_info.u_value;
+
 	vht_mcs->rxMcsMap |= VHT_DISABLE_MCS_OVER_NSS(rx_nss);
-	vht_mcs->rxHighest = VHT_GET_DATARATE_FOR_NSS_AND_GI(rx_nss, true);
+	u_vht_data_rate_info.u_value = vht_mcs->rxHighest;
+	u_vht_data_rate_info.vht_rx_supp_rate.rxSupDataRate =
+		VHT_GET_DATARATE_FOR_NSS_AND_GI(rx_nss, true);
+	vht_mcs->rxHighest = u_vht_data_rate_info.u_value;
 
 end:
 	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_SB_ID);

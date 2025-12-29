@@ -390,14 +390,32 @@ void ucfg_dp_tx_timeout(struct wlan_objmgr_vdev *vdev);
 void ucfg_dp_softap_tx_timeout(struct wlan_objmgr_vdev *vdev);
 
 /**
+ * ucfg_dp_softap_init_tx_exc_metadata() - Init tx exception metadata for xmit
+ * @vdev: vdev mapped to SAP DP interface
+ * @nbuf: network socket buffer to xmit
+ * @tem: pointer of struct cdp_tx_exception_metadata
+ *
+ * Return: true if xmit exception with tx exception metadata being set. False
+ *	   for regular xmit.
+ */
+bool ucfg_dp_softap_init_tx_exc_metadata(struct wlan_objmgr_vdev *vdev,
+					 qdf_nbuf_t nbuf,
+					 struct cdp_tx_exception_metadata *tem);
+
+/**
  * ucfg_dp_softap_start_xmit() - Transmit packet on SAP interface
  * @nbuf: n/w buffer to transmitted
  * @vdev: vdev mapped to SAP DP interface
+ * @tx_exc_param: struct cdp_tx_exception_metadata
+ * @exception: boolean flag to indicate whether @nbuf is transmitted as an
+ *	       exception packet
  *
  * Return: 0 on success and non zero on failure.
  */
 QDF_STATUS
-ucfg_dp_softap_start_xmit(qdf_nbuf_t nbuf, struct wlan_objmgr_vdev *vdev);
+ucfg_dp_softap_start_xmit(qdf_nbuf_t nbuf, struct wlan_objmgr_vdev *vdev,
+			  struct cdp_tx_exception_metadata *tx_exc_param,
+			  bool exception);
 
 /**
  * ucfg_dp_get_dev_stats() - Get netdev stats info
@@ -1726,6 +1744,16 @@ QDF_STATUS ucfg_dp_haps_dump_stats(struct wlan_objmgr_psoc *psoc);
 void ucfg_dp_haps_clear_stats(struct wlan_objmgr_psoc *psoc);
 
 /**
+ * ucfg_dp_haps_set_fail_safe_timeout - set haps fail safe timer timeout
+ * @dev: netdev
+ * @is_default: is it default or user defined
+ * @timeout: latency tolerance provided by user
+ *
+ * Return: none
+ */
+void ucfg_dp_haps_set_fail_safe_timeout(qdf_netdev_t dev, bool is_default,
+					uint16_t timeout);
+/**
  * ucfg_dp_txrx_set_cpu_mask() - set CPU mask for RX threads
  * @soc: ol_txrx_soc_handle object
  * @new_mask: New CPU mask pointer
@@ -2072,6 +2100,30 @@ void
 ucfg_dp_rx_aggr_dis_req(struct wlan_objmgr_vdev *vdev,
 			enum ctrl_rx_aggr_client_id id, bool disable);
 
+#ifdef WLAN_FEATURE_TSF_UPLINK_DELAY
+/**
+ * ucfg_dp_dump_periodic_custom_stats_enable_req() - Request dump periodic
+ *						     custom stats enable/disable
+ * @vdev: vdev mapped to DP interface
+ * @enable: Enable or disable dump periodic custom stats
+ *
+ * Return: None
+ */
+void
+ucfg_dp_dump_periodic_custom_stats_enable_req(struct wlan_objmgr_vdev *vdev,
+					      bool enable);
+
+/**
+ * ucfg_dp_get_dump_periodic_custom_stats_enable() - Get dump periodic custom
+ *						     stats enable status
+ * @vdev: vdev mapped to DP interface
+ *
+ * Return: true if dump periodic custom stats is enabled, false otherwise
+ */
+bool
+ucfg_dp_get_dump_periodic_custom_stats_enable(struct wlan_objmgr_vdev *vdev);
+#endif
+
 #ifdef WLAN_DP_FEATURE_STC
 /**
  * ucfg_dp_flow_classify_result() - Indicate Flow classify result
@@ -2237,4 +2289,19 @@ ucfg_dp_update_bss_peer_info_for_tdls_ctrl(struct wlan_objmgr_psoc *psoc,
 	return QDF_STATUS_SUCCESS;
 }
 #endif /* CONFIG_BORON */
+
+#ifdef QCA_SUPPORT_WDS_EXTENDED
+/**
+ * ucfg_dp_softap_wds_ext_rx_handler() - Rx handler for wds_ext interface
+ * @vdev: pointer of vdev objmgr
+ * @dev: pointer of net_device struct
+ * @nbuf: RX socket buffer
+ *
+ * Return: QDF_STATUS_SUCCESS for success and otherwise failure
+ */
+QDF_STATUS ucfg_dp_softap_wds_ext_rx_handler(struct wlan_objmgr_vdev *vdev,
+					     struct net_device *dev,
+					     qdf_nbuf_t nbuf);
+#endif /* QCA_SUPPORT_WDS_EXTENDED */
+
 #endif /* _WLAN_DP_UCFG_API_H_ */
