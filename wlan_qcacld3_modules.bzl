@@ -1,6 +1,7 @@
-load("//build/bazel_common_rules/dist:dist.bzl", "copy_to_dist_dir")
 load("//build/kernel/kleaf:kernel.bzl", "ddk_module")
 load(":target_variants.bzl", "get_all_variants")
+load("@rules_pkg//pkg:install.bzl", "pkg_install")
+load("@rules_pkg//pkg:mappings.bzl", "pkg_files", "strip_prefix")
 
 _target_chipset_map = {
     "seraph": [
@@ -198,6 +199,8 @@ _fixed_ipaths = [
     "cmn/gpio/core/inc",
     "cmn/gpio/dispatcher/inc",
     "cmn/hal/wifi3.0",
+    "cmn/hal/wifi3.0/dal",
+    "cmn/hal/wifi3.0/dal/be",
     "cmn/hif/inc",
     "cmn/hif/src",
     "cmn/hif/src/ce",
@@ -466,7 +469,6 @@ _fixed_srcs = [
     "cmn/hif/src/hif_exec.c",
     "cmn/hif/src/hif_main.c",
     "cmn/hif/src/hif_runtime_pm.c",
-    "cmn/hif/src/mp_dev.c",
     "cmn/htc/htc.c",
     "cmn/htc/htc_recv.c",
     "cmn/htc/htc_send.c",
@@ -814,6 +816,15 @@ _conditional_srcs = {
         True: [
             #TODO: need SYSFS-specific flag
             "core/hdd/src/wlan_hdd_sysfs_runtime_pm.c",
+        ],
+    },
+    "CONFIG_FEATURE_DAL_DP_SUPPORT": {
+        True: [
+            "cmn/dp/wifi3.0/dal/dp_dal.c",
+            "cmn/dp/wifi3.0/dal/dp_dal_rx.c",
+            "cmn/dp/wifi3.0/dal/dp_dal_tx.c",
+	    "cmn/hal/wifi3.0/dal/dal_vndr_hal_api.c",
+	    "cmn/hal/wifi3.0/dal/be/dal_vndr_hal_be.c",
         ],
     },
     "CONFIG_CM_UTF_ENABLE": {
@@ -2752,6 +2763,14 @@ def _define_module_for_target_variant_chipset(target, variant, chipset):
         cmd = "cat $(SRCS) > $@",
     )
     native.genrule(
+        name = "configs/{}_defconfig_generate_defconfig".format(tvc),
+        outs = ["configs/{}_defconfig.generated_defconfig".format(tvc)],
+        srcs = [
+            "configs/{}_gki_{}_defconfig".format(target, chipset),
+        ],
+        cmd = "cat $(SRCS) > $@",
+    )
+    native.genrule(
         name = "configs/{}_defconfig_generate_debug-defconfig".format(tvc),
         outs = ["configs/{}_defconfig.generated_debug-defconfig".format(tvc)],
         srcs = [
@@ -2855,26 +2874,31 @@ def define_dist(target, variant, chipsets):
         tvc = "{}_{}_{}".format(target, variant, c)
         name = "{}_qca_cld_{}".format(tv, c)
         dataList.append(":{}".format(name))
-        copy_to_dist_dir(
-            name = "{}_modules_dist".format(tvc),
-            data = [":{}".format(name)],
-            dist_dir = "out/target/product/{}/dlkm/lib/modules/".format(target),
-            flat = True,
-            wipe_dist_dir = False,
-            allow_duplicate_filenames = False,
-            mode_overrides = {"**/*": "644"},
-            log = "info",
+
+        pkg_files(
+            name = tvc + "_dist_files",
+            srcs = [":{}".format(name)],
+            visibility = ["//visibility:private"],
+            strip_prefix = strip_prefix.files_only(),
         )
+        pkg_install(
+            name = "{}_modules_dist".format(tvc),
+            srcs = [":{}_dist_files".format(tvc)],
+            destdir = "out/target/product/{}/dlkm/lib/modules/".format(target),
+        )
+
     if target != "sdxkova" and target != "alor-le":
-        copy_to_dist_dir(
+        pkg_files(
+            name = tv + "_dist_files",
+            srcs = dataList,
+            visibility = ["//visibility:private"],
+            strip_prefix = strip_prefix.files_only(),
+        )
+
+        pkg_install(
             name = "{}_all_modules_dist".format(tv),
-            data = dataList,
-            dist_dir = "out/target/product/{}/dlkm/lib/modules/".format(target),
-            flat = True,
-            wipe_dist_dir = False,
-            allow_duplicate_filenames = False,
-            mode_overrides = {"**/*": "644"},
-            log = "info",
+            srcs = [":{}_dist_files".format(tv)],
+            destdir = "out/target/product/{}/dlkm/lib/modules/".format(target),
         )
 
 def define_modules():

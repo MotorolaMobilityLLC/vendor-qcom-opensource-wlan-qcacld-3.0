@@ -567,6 +567,14 @@ config FEATURE_TSO
 	bool "Enable TCP Segmentation Offload"
 	default n
 
+config FEATURE_DAL_DP_SUPPORT
+	bool "enable FEATURE_DAL_DP_SUPPORT"
+	default n
+
+config FEATURE_DP_DAL_OE_SUPPORT
+	bool "enable FEATURE_DAL_DP_SUPPORT"
+	default n
+
 config FEATURE_TSO_DEBUG
 	bool "Enable TCP Segmentation Offload with debug"
 	depends on FEATURE_TSO
@@ -739,6 +747,10 @@ config ICMP_DISABLE_PS
 
 config QCACLD_FEATURE_SON
 	bool "Enable easymesh for QCACLD"
+	default n
+
+config QCA_SUPPORT_WDS_EXTENDED
+	bool "Enable WDS EXTENDED for SON"
 	default n
 
 config WLAN_FEATURE_MC_BC_4_ADDR
@@ -3087,5 +3099,9 @@ config AR6320_PCI
 config SCAN_RANDOM_MAC_ADDR
        bool "Enable SCAN Random MAC addr"
        default n
+
+config TARGET_DUMP_FOR_NON_QC_PLATFORM
+	bool "dump control when msm subsystem is not defined"
+	default n
 
 endif # QCA_CLD_WLAN

@@ -94,6 +94,7 @@
 #include "son_api.h"
 #include "wlan_hdd_tx_powerboost.h"
 #include "wlan_hdd_ioctl.h"
+#include "wlan_pmo_ucfg_api.h"
 
 /* Preprocessor definitions and constants */
 #ifdef QCA_WIFI_EMULATION
@@ -189,6 +190,9 @@ static void hdd_enable_gtk_offload(struct wlan_objmgr_vdev *vdev)
 {
 	QDF_STATUS status;
 
+	if (wlan_vdev_is_open_mode(vdev))
+		return;
+
 	status = ucfg_pmo_enable_gtk_offload_in_fwr(vdev);
 	if (status != QDF_STATUS_SUCCESS)
 		hdd_debug("Failed to enable gtk offload");
@@ -281,6 +285,20 @@ static void hdd_disable_igmp_offload(struct hdd_adapter *adapter,
 {
 	QDF_STATUS status;
 
+	uint8_t vdev_id;
+	struct wlan_objmgr_psoc *psoc;
+
+	psoc = wlan_vdev_get_psoc(vdev);
+	if (!psoc)
+		return;
+
+	vdev_id =  wlan_vdev_get_id(vdev);
+
+	if (ucfg_pmo_is_wow_optimization_enabled(psoc)) {
+		hdd_debug("WOW enhanced cap enabled- skip IGMP DISABLE, vdev_id: %d",
+			  vdev_id);
+		return;
+	}
 	status = hdd_send_igmp_offload_params(adapter, vdev, false);
 	if (status != QDF_STATUS_SUCCESS)
 		hdd_debug("Failed to disable igmp offload");
@@ -316,6 +334,23 @@ static void hdd_disable_gtk_offload(struct hdd_adapter *adapter,
 {
 	struct pmo_gtk_rsp_req gtk_rsp_request;
 	QDF_STATUS status;
+	uint8_t vdev_id;
+	struct wlan_objmgr_psoc *psoc;
+
+	psoc = wlan_vdev_get_psoc(vdev);
+	if (!psoc)
+		return;
+
+	vdev_id =  wlan_vdev_get_id(vdev);
+
+	if (ucfg_pmo_is_wow_optimization_enabled(psoc)) {
+		hdd_debug("WOW enhanced offload enabled- skip GTK DISABLE, vdev_id: %d",
+			  vdev_id);
+		return;
+	}
+
+	if (wlan_vdev_is_open_mode(vdev))
+		return;
 
 	/* ensure to get gtk rsp first before disable it*/
 	gtk_rsp_request.callback = wlan_hdd_cfg80211_update_replay_counter_cb;
@@ -371,6 +406,10 @@ static void __wlan_hdd_ipv6_changed(struct net_device *net_dev,
 	int errno;
 
 	hdd_enter_dev(net_dev);
+
+	if (net_dev->ieee80211_ptr &&
+	    wlan_hdd_wdev_is_ap_vlan(net_dev->ieee80211_ptr))
+		goto exit;
 
 	errno = hdd_validate_adapter(adapter);
 	if (errno || adapter->dev != net_dev)
@@ -843,6 +882,7 @@ void hdd_enable_host_offloads(struct hdd_adapter *adapter,
 	enum pmo_offload_trigger trigger)
 {
 	struct wlan_objmgr_vdev *vdev;
+	struct wlan_objmgr_psoc *psoc;
 
 	hdd_enter();
 
@@ -864,16 +904,24 @@ void hdd_enable_host_offloads(struct hdd_adapter *adapter,
 		goto put_vdev;
 	}
 
+	psoc = wlan_vdev_get_psoc(vdev);
+	if (!psoc) {
+		hdd_err("psoc is NULL");
+		goto put_vdev;
+	}
+
 	hdd_debug("enable offloads");
 	hdd_enable_arp_offload(adapter, vdev, trigger);
 	hdd_enable_ns_offload(adapter, vdev, trigger);
 	hdd_enable_mc_addr_filtering(adapter, trigger);
 	if (adapter->device_mode == QDF_STA_MODE)
 		hdd_enable_igmp_offload(adapter, vdev);
-
-	if (adapter->device_mode != QDF_NDI_MODE)
-		hdd_enable_hw_filter(vdev);
 	hdd_enable_action_frame_patterns(vdev);
+
+	if (!ucfg_pmo_is_wow_optimization_enabled(psoc)) {
+		if (adapter->device_mode != QDF_NDI_MODE)
+			hdd_enable_hw_filter(vdev);
+	}
 put_vdev:
 	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_POWER_ID);
 out:
@@ -885,6 +933,7 @@ void hdd_disable_host_offloads(struct hdd_adapter *adapter,
 	enum pmo_offload_trigger trigger)
 {
 	struct wlan_objmgr_vdev *vdev;
+	struct wlan_objmgr_psoc *psoc;
 
 	hdd_enter();
 
@@ -906,6 +955,12 @@ void hdd_disable_host_offloads(struct hdd_adapter *adapter,
 		goto put_vdev;
 	}
 
+	psoc = wlan_vdev_get_psoc(vdev);
+	if (!psoc) {
+		hdd_err("psoc is NULL");
+		goto put_vdev;
+	}
+
 	hdd_debug("disable offloads");
 	hdd_disable_gtk_offload(adapter, vdev);
 	hdd_disable_arp_offload(adapter, vdev, trigger);
@@ -913,9 +968,12 @@ void hdd_disable_host_offloads(struct hdd_adapter *adapter,
 	hdd_disable_mc_addr_filtering(adapter, trigger);
 	if (adapter->device_mode == QDF_STA_MODE)
 		hdd_disable_igmp_offload(adapter, vdev);
-	if (adapter->device_mode != QDF_NDI_MODE)
-		hdd_disable_hw_filter(vdev);
 	hdd_disable_action_frame_patterns(vdev);
+
+	if (!ucfg_pmo_is_wow_optimization_enabled(psoc)) {
+		if (adapter->device_mode != QDF_NDI_MODE)
+			hdd_disable_hw_filter(vdev);
+	}
 
 put_vdev:
 	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_POWER_ID);
@@ -1167,6 +1225,10 @@ static void __wlan_hdd_ipv4_changed(struct net_device *net_dev)
 	struct wlan_hdd_link_info *link_info;
 
 	hdd_enter_dev(net_dev);
+
+	if (net_dev->ieee80211_ptr &&
+	    wlan_hdd_wdev_is_ap_vlan(net_dev->ieee80211_ptr))
+		goto exit;
 
 	errno = hdd_validate_adapter(adapter);
 	if (errno || adapter->dev != net_dev)
@@ -1871,11 +1933,14 @@ static void wlan_hdd_set_twt_responder(struct hdd_context *hdd_ctx,
 				       struct hdd_adapter *adapter)
 {
 	bool twt_responder;
+	eCsrPhyMode sap_hw_mode;
 
 	twt_responder =
 		adapter->deflink->session.ap.sap_config.cfg80211_twt_responder;
+	sap_hw_mode = adapter->deflink->session.ap.sap_config.SapHw_mode;
 	wlan_hdd_configure_twt_responder(hdd_ctx, twt_responder,
-					 adapter->deflink->vdev_id);
+					 adapter->deflink->vdev_id,
+					 sap_hw_mode);
 }
 #else
 static inline void wlan_hdd_set_twt_responder(struct hdd_context *hdd_ctx,
@@ -2056,8 +2121,6 @@ QDF_STATUS hdd_wlan_shutdown(void)
 	if (soc)
 		cdp_flush_cache_rx_queue(soc);
 
-	/* De-register the HDD callbacks */
-	hdd_deregister_cb(hdd_ctx);
 
 	hdd_wlan_stop_modules(hdd_ctx, false);
 
@@ -3514,6 +3577,9 @@ static int __wlan_hdd_cfg80211_get_txpower(struct wiphy *wiphy,
 		hdd_err("Command not allowed in FTM mode");
 		return -EINVAL;
 	}
+
+	if (wlan_hdd_wdev_is_ap_vlan(wdev))
+		return -EINVAL;
 
 	*dbm = 0;
 

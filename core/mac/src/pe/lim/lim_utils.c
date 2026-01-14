@@ -5770,12 +5770,27 @@ void lim_set_stads_rtt_cap(tpDphHashNode sta_ds, struct s_ext_cap *ext_cap,
 #ifdef WLAN_SUPPORT_TWT
 void lim_set_peer_twt_cap(struct pe_session *session, struct s_ext_cap *ext_cap)
 {
+	struct wlan_objmgr_psoc *psoc;
+	bool twt_ht_vht_sup = false;
+
+	psoc = wlan_vdev_get_psoc(session->vdev);
+	if (!psoc)
+		return;
+
 	if (session->enable_session_twt_support) {
-		session->peer_twt_requestor = ext_cap->twt_requestor_support;
+		wlan_twt_cfg_get_req_support_for_ht_vht(psoc, &twt_ht_vht_sup);
+		if (session->dot11mode < MLME_DOT11_MODE_11AX &&
+		    !twt_ht_vht_sup)
+			session->peer_twt_requestor = 0;
+		else
+			session->peer_twt_requestor =
+					ext_cap->twt_requestor_support;
+
 		session->peer_twt_responder = ext_cap->twt_responder_support;
 	}
 
-	pe_debug("Ext Cap peer TWT requestor: %d, responder: %d, enable_twt %d",
+	pe_debug("Dot11mode: %d, Ext Cap peer TWT requestor: %d, responder: %d, enable_twt %d",
+		 session->dot11mode,
 		 ext_cap->twt_requestor_support,
 		 ext_cap->twt_responder_support,
 		 session->enable_session_twt_support);
@@ -7535,6 +7550,8 @@ void lim_decide_he_op(struct mac_context *mac_ctx, uint32_t *mlme_he_ops,
 
 	if (he_ops_from_ie->bss_color) {
 		he_ops.bss_color = he_ops_from_ie->bss_color;
+		pe_debug("BSS color value from HE OP IE 0x%x",
+			 he_ops_from_ie->bss_color);
 	} else {
 		qdf_get_random_bytes(&color, sizeof(color));
 		/* make sure color is within 1-63*/
@@ -12220,6 +12237,29 @@ lim_cleanup_power_change(struct mac_context *mac_ctx,
 	wlan_set_tpc_update_required_for_sta(sap_session->vdev, false);
 }
 
+QDF_STATUS lim_get_6g_power_type_with_bw(
+	struct mac_context *mac,
+	struct pe_session *session,
+	qdf_freq_t chan_freq,
+	enum reg_6g_ap_type *power_type_6g)
+{
+	qdf_freq_t center_320 = 0;
+
+	if (session->ch_center_freq_seg1 &&
+	    session->ch_width == CH_WIDTH_320MHZ)
+		center_320 = wlan_reg_chan_band_to_freq(
+			mac->pdev, session->ch_center_freq_seg1,
+			BIT(REG_BAND_6G));
+
+	return wlan_reg_get_best_6g_power_type_for_bw(
+		mac->psoc, mac->pdev,
+		power_type_6g,
+		session->ap_defined_power_type_6g,
+		chan_freq,
+		center_320,
+		session->ch_width);
+}
+
 void
 lim_update_tx_pwr_on_ctry_change_cb(uint8_t vdev_id)
 {
@@ -12244,11 +12284,11 @@ lim_update_tx_pwr_on_ctry_change_cb(uint8_t vdev_id)
 	if (!wlan_reg_is_6ghz_chan_freq(session->curr_op_freq))
 		goto set_tpc;
 
-	status = wlan_reg_get_best_6g_power_type(
-					mac_ctx->psoc, mac_ctx->pdev,
-					&power_type_6g,
-					session->ap_defined_power_type_6g,
-					session->curr_op_freq);
+	status = lim_get_6g_power_type_with_bw(
+					mac_ctx,
+					session,
+					session->curr_op_freq,
+					&power_type_6g);
 	if ((QDF_IS_STATUS_ERROR(status))) {
 		if (lim_is_sb_disconnect_allowed(session)) {
 			pe_err("No power type found for connection frequency, trigger DISCONNECT");
@@ -12302,12 +12342,11 @@ lim_recompute_sta_cli_tpc(struct mac_context *mac,
 		 !wlan_reg_is_indoor_ap_detected(mac->pdev))
 		session->ap_defined_power_type_6g = REG_VERY_LOW_POWER_AP;
 
-	status = wlan_reg_get_best_6g_power_type(
-				mac->psoc, mac->pdev,
-				&power_type_6g,
-				session->ap_defined_power_type_6g,
-				session->curr_op_freq);
-
+	status = lim_get_6g_power_type_with_bw(
+					mac,
+					session,
+					session->curr_op_freq,
+					&power_type_6g);
 	if (QDF_IS_STATUS_ERROR(status))
 		return;
 

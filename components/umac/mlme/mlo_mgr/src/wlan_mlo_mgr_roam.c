@@ -90,7 +90,8 @@ end:
 }
 
 static void
-mlo_cleanup_link(struct wlan_objmgr_vdev *vdev, uint8_t num_setup_links)
+mlo_cleanup_link(struct wlan_objmgr_vdev *vdev,
+		 uint8_t num_setup_links, bool is_roaming_vdev)
 {
 	/*
 	 * Cleanup the non-assoc link link in below cases,
@@ -98,9 +99,12 @@ mlo_cleanup_link(struct wlan_objmgr_vdev *vdev, uint8_t num_setup_links)
 	 * 2. Roamed to an MLO AP but 4-way handshake is offloaded to
 	 *    userspace, i.e.auth_status = ROAM_AUTH_STATUS_CONNECTED
 	 * 3. Roamed to non-MLO AP(num_setup_links = 0)
+	 * 4. Cross-vdev Roaming cleanup the old assoc vdev
+	 *    to clear the MLO vdev that is not ROAMING
 	 * This covers all supported combinations. So cleanup the link always.
 	 */
-	if (wlan_vdev_mlme_is_mlo_link_vdev(vdev))
+	if (wlan_vdev_mlme_is_mlo_link_vdev(vdev) ||
+	    (!is_roaming_vdev && wlan_vdev_mlme_is_mlo_vdev(vdev)))
 		cm_cleanup_mlo_link(vdev);
 	/*
 	 * Clear the MLO vdev flag when roam to a non-MLO AP to prepare the
@@ -118,6 +122,7 @@ mlo_update_vdev_after_roam(struct wlan_objmgr_psoc *psoc,
 	struct wlan_mlo_dev_context *mlo_dev_ctx;
 	uint8_t i;
 	struct wlan_objmgr_vdev *vdev, *tmp_vdev;
+	bool is_roaming_vdev = false;
 
 	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc,
 						    vdev_id,
@@ -136,7 +141,9 @@ mlo_update_vdev_after_roam(struct wlan_objmgr_psoc *psoc,
 			continue;
 
 		tmp_vdev = mlo_dev_ctx->wlan_vdev_list[i];
-		mlo_cleanup_link(tmp_vdev, num_setup_links);
+		is_roaming_vdev = (wlan_vdev_get_id(tmp_vdev) == vdev_id);
+		mlo_cleanup_link(tmp_vdev, num_setup_links,
+				 is_roaming_vdev);
 	}
 
 end:
@@ -188,7 +195,8 @@ mlo_update_vdev_after_roam(struct wlan_objmgr_psoc *psoc,
 {}
 
 static inline void
-mlo_cleanup_link(struct wlan_objmgr_vdev *vdev, uint8_t num_setup_links)
+mlo_cleanup_link(struct wlan_objmgr_vdev *vdev,
+		 uint8_t num_setup_links, bool is_roaming_vdev)
 {}
 
 static inline void
@@ -212,6 +220,36 @@ mlo_roam_abort_req(struct wlan_objmgr_psoc *psoc,
 #endif
 
 /**
+ * mlo_mgr_get_link_info_by_vdev_id() - Get link_info by vdev_id
+ * and mac addr
+ * @mlo_dev_ctx: MLO device context
+ * @vdev_id: Vdev ID to fetch mac addr
+ *
+ * Helper function to get link_info by vdev_id and mac addr.
+ *
+ * Return: Pointer to link_info, NULL on failure
+ */
+static struct mlo_link_info *
+mlo_mgr_get_link_info_by_vdev_id(struct wlan_mlo_dev_context *mlo_dev_ctx,
+				 uint8_t vdev_id)
+{
+	uint8_t i;
+	struct mlo_link_info *link_info;
+
+	/*
+	 * Note: If the @vdev_id argument equals WLAN_INVALID_VDEV_ID more than
+	 * one entry in link may match based on the number of VDEVs and links
+	 */
+	for (i = 0; i < WLAN_MAX_ML_BSS_LINKS; i++) {
+		link_info = &mlo_dev_ctx->link_ctx->links_info[i];
+		if (link_info->vdev_id == vdev_id)
+			return link_info;
+	}
+
+	return NULL;
+}
+
+/**
  * mlo_roam_update_all_vdev_macaddr() - Update all mlo vdev mac addr when
  * ROAM SYNCH event is received from firmware
  * @psoc: Pointer to soc
@@ -225,76 +263,98 @@ mlo_roam_abort_req(struct wlan_objmgr_psoc *psoc,
  *
  * Return: void
  */
-static void
+static QDF_STATUS
 mlo_roam_update_all_vdev_macaddr(struct wlan_objmgr_psoc *psoc,
 				 struct roam_offload_synch_ind *sync_ind)
 {
-	struct wlan_objmgr_vdev *vdev;
-	struct qdf_mac_addr *old_self_mac, *new_self_mac;
-	uint8_t *self_mac;
+	struct qdf_mac_addr old_self_mac, *new_self_mac;
 	uint8_t i, link_vdev_id, roamed_vdev_id;
-	QDF_STATUS status = QDF_STATUS_E_INVAL;
+	struct wlan_objmgr_vdev *roamed_vdev;
+	struct wlan_mlo_dev_context *mlo_dev_ctx;
+	struct mlo_link_info *link_info;
+	QDF_STATUS status = QDF_STATUS_SUCCESS;
 	QDF_STATUS (*cb)(struct wlan_objmgr_vdev *vdev,
+			 uint8_t vdev_id,
 			 struct qdf_mac_addr *old_self_mac,
 			 struct qdf_mac_addr *new_self_mac);
 	struct mlo_mgr_context *g_mlo_ctx = wlan_objmgr_get_mlo_ctx();
 
-	if (!g_mlo_ctx) {
-		mlo_err("Invalid mlo ctx");
-		return;
+	if (!g_mlo_ctx || !g_mlo_ctx->osif_ops ||
+	    !g_mlo_ctx->osif_ops->mlo_roam_osif_update_mac_addr) {
+		mlo_err("Invalid global mlo ctx or osif_ops or callback");
+		return QDF_STATUS_E_INVAL;
 	}
 
-	/* Update the link address received from fw to vdev */
+	cb = g_mlo_ctx->osif_ops->mlo_roam_osif_update_mac_addr;
+
 	roamed_vdev_id = sync_ind->roamed_vdev_id;
+	roamed_vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc,
+							   roamed_vdev_id,
+							   WLAN_MLO_MGR_ID);
+	if (!roamed_vdev) {
+		mlo_err("Failed to get roamed vdev %d", roamed_vdev_id);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	mlo_dev_ctx = roamed_vdev->mlo_dev_ctx;
+	if (!mlo_dev_ctx || !mlo_dev_ctx->link_ctx) {
+		mlo_err("Invalid mlo_dev_ctx for vdev %d", roamed_vdev_id);
+		status = QDF_STATUS_E_INVAL;
+		goto rel_ref;
+	}
+
 	for (i = 0; i < sync_ind->num_setup_links; i++) {
-		link_vdev_id = sync_ind->ml_link[i].vdev_id;
-		if (link_vdev_id == INVALID_VDEV_ID)
-			continue;
 		new_self_mac = &sync_ind->ml_link[i].self_link_addr;
 		if (qdf_is_macaddr_zero(new_self_mac) ||
 		    qdf_is_macaddr_broadcast(new_self_mac))
 			continue;
 
-		vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc,
-							    link_vdev_id,
-							    WLAN_MLO_MGR_ID);
-		if (!vdev) {
-			mlo_err("Invalid vdev %d", link_vdev_id);
+		link_vdev_id = sync_ind->ml_link[i].vdev_id;
+		link_info = mlo_mgr_get_link_info_by_vdev_id(mlo_dev_ctx,
+							     link_vdev_id);
+		if (!link_info) {
+			mlo_err("Failed to get link_info for vdev %d",
+				link_vdev_id);
 			continue;
 		}
 
-		/* self link address of assoc vdev shouldn't be changed */
-		if (link_vdev_id  == roamed_vdev_id)
-			goto rel_ref;
+		if (qdf_is_macaddr_equal(&link_info->link_addr, new_self_mac))
+			continue;
 
-		self_mac = wlan_vdev_mlme_get_linkaddr(vdev);
-		old_self_mac = (struct qdf_mac_addr *)self_mac;
-		if (qdf_is_macaddr_equal(new_self_mac, old_self_mac))
-			goto rel_ref;
+		/* Save old MAC address before updating */
+		qdf_copy_macaddr(&old_self_mac, &link_info->link_addr);
 
-		cb = g_mlo_ctx->osif_ops->mlo_roam_osif_update_mac_addr;
-		status = cb(vdev, old_self_mac, new_self_mac);
-		if (QDF_IS_STATUS_ERROR(status))
-			mlo_err("vdev id %d failed to change self mac "
-				QDF_MAC_ADDR_FMT " to "
-				QDF_MAC_ADDR_FMT, link_vdev_id,
-				QDF_MAC_ADDR_REF(old_self_mac->bytes),
-				QDF_MAC_ADDR_REF(new_self_mac->bytes));
-		wlan_vdev_mlme_set_linkaddr(vdev, new_self_mac->bytes);
+		status = cb(roamed_vdev, link_vdev_id,
+			    &link_info->link_addr, new_self_mac);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			mlo_err("OSIF callback failed for vdev %d, status %d",
+				link_info->vdev_id, status);
+			goto rel_ref;
+		}
+		/* Update link_info with new MAC address */
+		qdf_copy_macaddr(&link_info->link_addr, new_self_mac);
+		mlo_debug("Updated vdev %d MAC from "
+			  QDF_MAC_ADDR_FMT " to " QDF_MAC_ADDR_FMT,
+			  link_info->vdev_id,
+			  QDF_MAC_ADDR_REF(old_self_mac.bytes),
+			  QDF_MAC_ADDR_REF(new_self_mac->bytes));
+	}
 
 rel_ref:
-		wlan_vdev_mlme_set_macaddr(vdev, new_self_mac->bytes);
-		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLO_MGR_ID);
-	}
+	wlan_objmgr_vdev_release_ref(roamed_vdev, WLAN_MLO_MGR_ID);
+
+	return status;
 }
 
-static void mlo_roam_update_vdev_macaddr(struct wlan_objmgr_psoc *psoc,
-					 struct roam_offload_synch_ind *sync_ind,
-					 uint8_t vdev_id,
-					 bool is_non_ml_connection)
+static QDF_STATUS
+mlo_roam_update_vdev_macaddr(struct wlan_objmgr_psoc *psoc,
+			     struct roam_offload_synch_ind *sync_ind,
+			     uint8_t vdev_id,
+			     bool is_non_ml_connection)
 {
 	struct wlan_objmgr_vdev *vdev;
 	struct qdf_mac_addr *mld_mac;
+	QDF_STATUS status = QDF_STATUS_SUCCESS;
 
 	if (is_non_ml_connection) {
 		vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc,
@@ -302,7 +362,7 @@ static void mlo_roam_update_vdev_macaddr(struct wlan_objmgr_psoc *psoc,
 							    WLAN_MLO_MGR_ID);
 		if (!vdev) {
 			mlo_err("VDEV is null");
-			return;
+			return QDF_STATUS_E_INVAL;
 		}
 		mld_mac = (struct qdf_mac_addr *)wlan_vdev_mlme_get_mldaddr(vdev);
 		if (!qdf_is_macaddr_zero(mld_mac))
@@ -312,10 +372,12 @@ static void mlo_roam_update_vdev_macaddr(struct wlan_objmgr_psoc *psoc,
 			   QDF_MAC_ADDR_REF(wlan_vdev_mlme_get_macaddr(vdev)));
 		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLO_MGR_ID);
 
-		return;
+		return QDF_STATUS_SUCCESS;
 	}
 
-	mlo_roam_update_all_vdev_macaddr(psoc, sync_ind);
+	status = mlo_roam_update_all_vdev_macaddr(psoc, sync_ind);
+
+	return status;
 }
 
 QDF_STATUS mlo_fw_roam_sync_req(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
@@ -349,7 +411,11 @@ QDF_STATUS mlo_fw_roam_sync_req(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 		mlo_set_single_link_ml_roaming(psoc, vdev_id, false);
 	}
 
-	mlo_roam_update_vdev_macaddr(psoc, sync_ind, vdev_id, is_non_mlo_ap);
+	status = mlo_roam_update_vdev_macaddr(psoc, sync_ind,
+					      vdev_id, is_non_mlo_ap);
+	if (QDF_IS_STATUS_ERROR(status))
+		return status;
+
 	ml_nlink_conn_change_notify(
 		psoc, vdev_id, ml_nlink_roam_sync_start_evt, NULL);
 
@@ -360,6 +426,7 @@ QDF_STATUS mlo_fw_roam_sync_req(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_SB_ID);
 	}
 
+	wlan_cm_set_cross_vdev_roam(vdev);
 	status = cm_fw_roam_sync_req(psoc, vdev_id, event, event_data_len);
 
 	if (QDF_IS_STATUS_ERROR(status))
@@ -458,6 +525,13 @@ QDF_STATUS mlo_cm_roam_sync_cb(struct wlan_objmgr_vdev *vdev,
 	struct wlan_objmgr_vdev *link_vdev = NULL;
 	uint8_t i;
 	uint8_t vdev_id;
+	bool is_cross_vdev_roam = false;
+	struct mlo_mgr_context *g_mlo_ctx = wlan_objmgr_get_mlo_ctx();
+
+	if (!g_mlo_ctx) {
+		mlo_err("Invalid mlo ctx");
+		return QDF_STATUS_E_FAILURE;
+	}
 
 	sync_ind = (struct roam_offload_synch_ind *)event;
 	vdev_id = wlan_vdev_get_id(vdev);
@@ -475,6 +549,11 @@ QDF_STATUS mlo_cm_roam_sync_cb(struct wlan_objmgr_vdev *vdev,
 					   sync_ind->num_setup_links);
 	}
 
+	is_cross_vdev_roam = wlan_cm_is_cross_vdev_roaming(vdev);
+	if (is_cross_vdev_roam && g_mlo_ctx->osif_ops &&
+	    g_mlo_ctx->osif_ops->mlo_roam_osif_update_deflink)
+		g_mlo_ctx->osif_ops->mlo_roam_osif_update_deflink(vdev,
+								  vdev_id);
 	/* If EAPOL is offloaded to supplicant, link vdev/s are not up
 	 * at FW, in that case complete roam sync on assoc vdev
 	 * link vdev will be initialized after set key is complete.

@@ -4579,10 +4579,6 @@ cm_roam_switch_to_deinit(struct wlan_objmgr_pdev *pdev,
 	case WLAN_ROAM_INIT:
 		break;
 
-	case WLAN_MLO_ROAM_SYNCH_IN_PROG:
-		mlme_set_roam_state(psoc, vdev_id, WLAN_ROAM_DEINIT);
-		break;
-
 	case WLAN_ROAM_DEINIT:
 	/*
 	 * Already the roaming module is de-initialized at fw,
@@ -5232,58 +5228,6 @@ cm_record_state_change(struct wlan_objmgr_pdev *pdev,
 #endif
 
 #ifdef WLAN_FEATURE_11BE_MLO
-/**
- * cm_mlo_roam_switch_for_link() - roam state handling during mlo roam
- *  for link/s.
- * @pdev: pdev pointer
- * @vdev_id: vdev id
- * @reason: reason for changing roam state for the requested vdev id
- *
- * This function is used for WLAN_MLO_ROAM_SYNCH_IN_PROG roam state handling
- *
- * Return: QDF_STATUS
- */
-static QDF_STATUS
-cm_mlo_roam_switch_for_link(struct wlan_objmgr_pdev *pdev,
-			    uint8_t vdev_id, uint8_t reason)
-{
-	struct wlan_objmgr_psoc *psoc = wlan_pdev_get_psoc(pdev);
-	enum roam_offload_state cur_state = mlme_get_roam_state(psoc, vdev_id);
-
-	if (reason != REASON_ROAM_HANDOFF_DONE &&
-	    reason != REASON_ROAM_ABORT &&
-	    reason != REASON_ROAM_LINK_SWITCH_ASSOC_VDEV_CHANGE) {
-		mlo_debug("CM_RSO: link vdev:%d state switch received with invalid reason:%d",
-			  vdev_id, reason);
-		return QDF_STATUS_E_FAILURE;
-	}
-
-	/*
-	 * change roam state to deinit for assoc vdev that has now changed to
-	 * link vdev
-	 */
-	if (reason == REASON_ROAM_LINK_SWITCH_ASSOC_VDEV_CHANGE) {
-		mlme_set_roam_state(psoc, vdev_id, WLAN_ROAM_DEINIT);
-		return QDF_STATUS_SUCCESS;
-	}
-
-	switch (cur_state) {
-	case WLAN_ROAM_DEINIT:
-		/* Only used for link vdev during MLO roaming */
-		mlme_set_roam_state(psoc, vdev_id, WLAN_MLO_ROAM_SYNCH_IN_PROG);
-		break;
-	case WLAN_MLO_ROAM_SYNCH_IN_PROG:
-		mlme_set_roam_state(psoc, vdev_id, WLAN_ROAM_DEINIT);
-		break;
-	default:
-		mlme_err("ROAM: vdev:%d MLO Roam synch not allowed in [%d] state reason:%d",
-			 vdev_id, cur_state, reason);
-		return QDF_STATUS_E_FAILURE;
-	}
-
-	return QDF_STATUS_SUCCESS;
-}
-
 QDF_STATUS
 cm_handle_mlo_rso_state_change(struct wlan_objmgr_pdev *pdev, uint8_t *vdev_id,
 			       enum roam_offload_state requested_state,
@@ -5357,10 +5301,9 @@ cm_handle_mlo_rso_state_change(struct wlan_objmgr_pdev *pdev, uint8_t *vdev_id,
 		goto end;
 
 	if (reason == REASON_ROAM_HANDOFF_DONE || reason == REASON_ROAM_ABORT) {
-		status = cm_mlo_roam_switch_for_link(pdev, *vdev_id, reason);
-		mlme_debug("MLO ROAM: update rso state on link vdev %d",
-			   *vdev_id);
-			*is_rso_skip = true;
+		mlme_debug("MLO ROAM: update rso state on link vdev %d for reason %d",
+			   *vdev_id, reason);
+		*is_rso_skip = true;
 	} else if ((reason == REASON_DISCONNECTED ||
 		    reason == REASON_DRIVER_DISABLED) &&
 		   cm_is_vdev_disconnecting(vdev)) {
@@ -5399,6 +5342,7 @@ cm_roam_state_change(struct wlan_objmgr_pdev *pdev,
 	bool is_rso_skip = false;
 	enum roam_offload_state cur_state;
 	struct wlan_objmgr_psoc *psoc = wlan_pdev_get_psoc(pdev);
+	bool is_cross_vdev_roam = false;
 
 	if (!psoc)
 		return QDF_STATUS_E_INVAL;
@@ -5412,10 +5356,13 @@ cm_roam_state_change(struct wlan_objmgr_pdev *pdev,
 		is_up = mlo_check_if_all_vdev_up(vdev);
 	else
 		is_up = QDF_IS_STATUS_SUCCESS(wlan_vdev_is_up(vdev));
+
+	is_cross_vdev_roam = wlan_cm_is_cross_vdev_roaming(vdev);
 	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_NB_ID);
 
 	if ((requested_state != WLAN_ROAM_DEINIT &&
-	     requested_state != WLAN_ROAM_RSO_STOPPED) && !is_up) {
+	     requested_state != WLAN_ROAM_RSO_STOPPED) &&
+	     !is_up && !is_cross_vdev_roam) {
 		mlme_debug("ROAM: roam state(%d) change requested in non-connected state",
 			   requested_state);
 		goto end;
@@ -6566,7 +6513,8 @@ QDF_STATUS cm_start_roam_invoke(struct wlan_objmgr_psoc *psoc,
 		goto send_evt;
 	}
 
-	if (cm_dlm_is_bssid_in_reject_list(psoc, bssid, vdev_id)) {
+	if (source != CM_ROAMING_USER &&
+	    cm_dlm_is_bssid_in_reject_list(psoc, bssid, vdev_id)) {
 		mlme_debug("BSSID is in reject list, aborting roam invoke");
 		qdf_mem_free(cm_req);
 		return QDF_STATUS_E_FAILURE;
@@ -6641,10 +6589,57 @@ send_evt:
 #if (defined(CONNECTIVITY_DIAG_EVENT) || \
 	defined(WLAN_FEATURE_CONNECTIVITY_LOGGING)) && \
 	defined(WLAN_FEATURE_ROAM_OFFLOAD)
-static bool wlan_is_valid_frequency(uint32_t freq, uint32_t band_capability,
-				    uint32_t band_mask)
+/**
+ * wlan_is_valid_roam_frequency() - Validate frequency for roam scan
+ * @psoc: Pointer to psoc object
+ * @vdev_id: Vdev identifier
+ * @freq: Frequency to validate (in MHz)
+ * @band_capability: Device band capability mask
+ * @band_mask: Allowed band mask for roaming
+ *
+ * This function validates if a given frequency is allowed for roam scanning
+ * based on:
+ * 1. Current regulatory domain rules
+ * 2. Device band capabilities
+ * 3. Configured roaming band restrictions
+ *
+ * Return: true if frequency is valid for roaming, false otherwise
+ */
+static bool
+wlan_is_valid_roam_frequency(struct wlan_objmgr_psoc *psoc,
+			     uint8_t vdev_id, uint32_t freq,
+			     uint32_t band_capability,
+			     uint32_t band_mask)
 {
 	bool is_2g_band, is_5g_band, is_6g_band;
+	struct wlan_objmgr_vdev *vdev;
+	struct wlan_objmgr_pdev *pdev;
+	bool freq_enabled;
+
+	/* Get vdev and pdev objects */
+	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
+						    WLAN_MLME_CM_ID);
+	if (!vdev) {
+		mlme_err("vdev_id %d: Failed to get vdev object", vdev_id);
+		return false;
+	}
+
+	pdev = wlan_vdev_get_pdev(vdev);
+	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
+
+	if (!pdev) {
+		mlme_err("vdev_id %d: Failed to get pdev object", vdev_id);
+		return false;
+	}
+
+	/* Check if frequency is enabled based on country regulatory rules.
+	 * REG_CURRENT_PWR_MODE checks against the current power mode
+	 * (LPI/SP/VLP for 6GHz, standard for 2G/5G)
+	 */
+	freq_enabled = wlan_reg_is_freq_enabled(pdev, freq,
+						REG_CURRENT_PWR_MODE);
+	if (!freq_enabled)
+		return false;
 
 	if (band_capability == REG_BAND_MASK_ALL &&
 	    band_mask == REG_BAND_MASK_ALL)
@@ -6825,8 +6820,6 @@ void cm_roam_scan_info_event(struct wlan_objmgr_psoc *psoc,
 		band_mask = policy_mgr_get_connected_roaming_vdev_band_mask(
 							psoc, vdev_id);
 
-		mlme_debug("mask:%d, capability:%d, scan_type:%d, num_chan:%d",
-			   band_mask, band_capability, scan->type, num_chan);
 		if (scan->type == ROAM_STATS_SCAN_TYPE_HIGHER_BAND_6GHZ)
 			scan_band_mask = BIT(REG_BAND_6G);
 		else if (scan->type ==
@@ -6837,9 +6830,10 @@ void cm_roam_scan_info_event(struct wlan_objmgr_psoc *psoc,
 			band_mask &= scan_band_mask;
 
 		for (i = 0; i < num_chan; i++) {
-			if (!wlan_is_valid_frequency(chan_freq[i],
-						     band_capability,
-						     band_mask))
+			if (!wlan_is_valid_roam_frequency(psoc, vdev_id,
+							  chan_freq[i],
+							  band_capability,
+							  band_mask))
 				continue;
 
 			wlan_diag_event->scan_freq[count] = chan_freq[i];
@@ -6847,6 +6841,9 @@ void cm_roam_scan_info_event(struct wlan_objmgr_psoc *psoc,
 		}
 
 		wlan_diag_event->num_scanned_freq = count;
+		mlme_debug("mask:%d, capability:%d, scan_type:%d, num_chan:%d num_scanned_freq:%d",
+			   band_mask, band_capability, scan->type, num_chan,
+			   wlan_diag_event->num_scanned_freq);
 	} else {
 		if (scan->num_chan > MAX_ROAM_SCAN_CHAN)
 			scan->num_chan = MAX_ROAM_SCAN_CHAN;

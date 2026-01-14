@@ -1643,6 +1643,55 @@ QDF_STATUS ucfg_dp_fisa_suspend(ol_txrx_soc_handle soc, uint8_t pdev_id);
  */
 QDF_STATUS ucfg_dp_bus_resume(ol_txrx_soc_handle soc, uint8_t pdev_id);
 
+#ifdef FEATURE_DAL_DP_SUPPORT
+/**
+ * ucfg_dp_dal_notify_suspend() - DAL suspend notification wrapper
+ * @soc: CDP SoC handle
+ *
+ * This is a ucfg wrapper for cdp_dal_notify_suspend() to maintain
+ * the layering between HDD and DP components.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS ucfg_dp_dal_notify_suspend(ol_txrx_soc_handle soc);
+
+/**
+ * ucfg_dp_dal_notify_resume() - DAL resume notification wrapper
+ * @soc: CDP SoC handle
+ *
+ * This is a ucfg wrapper for cdp_dal_notify_resume() to maintain
+ * the layering between HDD and DP components.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS ucfg_dp_dal_notify_resume(ol_txrx_soc_handle soc);
+
+/**
+ * ucfg_dp_dal_ssr_notify() - DAL SSR notification wrapper
+ * @soc: CDP SoC handle
+ *
+ * This is a ucfg wrapper for cdp_dal_ssr_notify() to maintain
+ * the layering between HDD and DP components.
+ *
+ * Return: None
+ */
+void ucfg_dp_dal_ssr_notify(void *soc);
+#else
+static inline QDF_STATUS ucfg_dp_dal_notify_suspend(ol_txrx_soc_handle soc)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline QDF_STATUS ucfg_dp_dal_notify_resume(ol_txrx_soc_handle soc)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline void ucfg_dp_dal_ssr_notify(ol_txrx_soc_handle soc)
+{
+}
+#endif /* FEATURE_DAL_DP_SUPPORT */
+
 /**
  * ucfg_dp_txrx_soc_attach() - Datapath soc attach
  * @params: SoC attach params

@@ -45,6 +45,7 @@
 #include "wlan_pmo_ucfg_api.h"
 #include "hif.h"
 #include "target_type.h"
+#include "target_if.h"
 
 /**
  * pmo_core_get_vdev_dtim_period() - Get vdev dtim period
@@ -1211,6 +1212,12 @@ QDF_STATUS pmo_core_psoc_bus_runtime_suspend(struct wlan_objmgr_psoc *psoc,
 		goto resume_txrx;
 	}
 
+	status = cdp_dal_notify_suspend(cds_get_context(QDF_MODULE_ID_SOC));
+	if (QDF_IS_STATUS_ERROR(status)) {
+		pmo_debug("Prevent suspend, dal suspend rejected");
+		goto resume_txrx;
+	}
+
 	if (pld_cb) {
 		begin = qdf_get_log_timestamp_usecs();
 		ret = pld_cb();
@@ -1220,7 +1227,7 @@ QDF_STATUS pmo_core_psoc_bus_runtime_suspend(struct wlan_objmgr_psoc *psoc,
 
 		if (ret) {
 			status = qdf_status_from_os_return(ret);
-			goto resume_txrx;
+			goto resume_dal;
 		}
 	}
 
@@ -1236,7 +1243,7 @@ QDF_STATUS pmo_core_psoc_bus_runtime_suspend(struct wlan_objmgr_psoc *psoc,
 			hif_rtpm_suspend_unlock();
 			pmo_err("Target wake up received before suspend completion");
 			status = QDF_STATUS_E_BUSY;
-			goto resume_txrx;
+			goto resume_dal;
 		}
 		hif_process_runtime_suspend_success();
 		hif_rtpm_suspend_unlock();
@@ -1247,11 +1254,13 @@ QDF_STATUS pmo_core_psoc_bus_runtime_suspend(struct wlan_objmgr_psoc *psoc,
 	if (hif_try_prevent_ep_vote_access(hif_ctx)) {
 		pmo_debug("Prevent suspend, ep work pending");
 		status = QDF_STATUS_E_BUSY;
-		goto resume_txrx;
+		goto resume_dal;
 	}
 
 	goto dec_psoc_ref;
 
+resume_dal:
+	cdp_dal_notify_resume(cds_get_context(QDF_MODULE_ID_SOC));
 resume_txrx:
 	PMO_CORE_PSOC_RUNTIME_PM_QDF_BUG(QDF_STATUS_SUCCESS !=
 		pmo_core_txrx_resume(psoc));
@@ -1352,6 +1361,12 @@ QDF_STATUS pmo_core_psoc_bus_runtime_resume(struct wlan_objmgr_psoc *psoc,
 	if (status != QDF_STATUS_SUCCESS)
 		goto fail;
 
+	status = cdp_dal_notify_resume(cds_get_context(QDF_MODULE_ID_SOC));
+	if (QDF_IS_STATUS_ERROR(status)) {
+		pmo_debug("Prevent resume, dal resume rejected");
+		goto fail;
+	}
+
 	status = pmo_core_txrx_resume(psoc);
 	if (QDF_IS_STATUS_ERROR(status))
 		goto fail;
@@ -1376,7 +1391,6 @@ QDF_STATUS pmo_core_psoc_bus_runtime_resume(struct wlan_objmgr_psoc *psoc,
 	status = wlan_dp_runtime_resume(dp_soc, pdev_id);
 	if (status != QDF_STATUS_SUCCESS)
 		goto fail;
-
 fail:
 	if (status != QDF_STATUS_SUCCESS)
 		qdf_trigger_self_recovery(psoc, QDF_RESUME_TIMEOUT);
@@ -1794,6 +1808,7 @@ pmo_core_enable_igmp_offload(struct wlan_objmgr_vdev *vdev,
 	enum QDF_OPMODE op_mode;
 	struct pmo_vdev_priv_obj *vdev_ctx;
 	uint32_t version_support;
+	struct wlan_objmgr_psoc *psoc;
 
 	if (wlan_vdev_is_up(vdev) != QDF_STATUS_SUCCESS)
 		return QDF_STATUS_E_INVAL;
@@ -1805,6 +1820,9 @@ pmo_core_enable_igmp_offload(struct wlan_objmgr_vdev *vdev,
 	}
 
 	vdev_ctx = pmo_vdev_get_priv(vdev);
+	psoc = wlan_vdev_get_psoc(vdev);
+	if (!psoc)
+		return QDF_STATUS_E_INVAL;
 	qdf_spin_lock_bh(&vdev_ctx->pmo_vdev_lock);
 	if (!vdev_ctx->pmo_psoc_ctx->psoc_cfg.igmp_offload_enable) {
 		pmo_debug("igmp offload not supported");
@@ -1817,6 +1835,27 @@ pmo_core_enable_igmp_offload(struct wlan_objmgr_vdev *vdev,
 	vdev_id = pmo_vdev_get_id(vdev);
 	pmo_igmp_req->vdev_id = vdev_id;
 	pmo_igmp_req->version_support = version_support;
+
+	if (pmo_core_is_wow_optimization_enabled(psoc)) {
+		if (!pmo_igmp_req->enable) {
+			pmo_debug("IGMP offload disable - FW handles on resume");
+			return QDF_STATUS_SUCCESS;
+		}
+
+		if (vdev_ctx->vdev_igmp_req.enable &&
+		    vdev_ctx->vdev_igmp_req.num_grp_ip_address ==
+				pmo_igmp_req->num_grp_ip_address &&
+		    !qdf_mem_cmp(vdev_ctx->vdev_igmp_req.grp_ip_address,
+				 pmo_igmp_req->grp_ip_address,
+				 pmo_igmp_req->num_grp_ip_address *
+							sizeof(uint32_t))) {
+			pmo_debug("IGMP offload request unchanged, using cache");
+			return QDF_STATUS_SUCCESS;
+		}
+		qdf_mem_copy(&vdev_ctx->vdev_igmp_req, pmo_igmp_req,
+			     sizeof(struct pmo_igmp_offload_req));
+		pmo_debug("IGMP offload config changed, updating cache and FW");
+	}
 	status = pmo_tgt_send_igmp_offload_req(vdev, pmo_igmp_req);
 
 	return status;
@@ -2037,7 +2076,6 @@ void pmo_core_system_resume(struct wlan_objmgr_psoc *psoc)
 }
 #endif
 
-#ifdef FEATURE_WLAN_WOW_OPTIMIZATION_SUPPORT
 bool pmo_core_is_wow_optimization_enabled(struct wlan_objmgr_psoc *psoc)
 {
 	wmi_unified_t wmi_handle;
@@ -2054,6 +2092,5 @@ bool pmo_core_is_wow_optimization_enabled(struct wlan_objmgr_psoc *psoc)
 	}
 
 	return wmi_service_enabled(wmi_handle,
-			wmi_service_wow_timeline_optimization_support);
+			wmi_service_wow_sta_ps_param_cache_support);
 }
-#endif

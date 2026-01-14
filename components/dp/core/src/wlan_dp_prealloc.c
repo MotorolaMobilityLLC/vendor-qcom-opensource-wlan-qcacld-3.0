@@ -543,7 +543,8 @@ static struct dp_page_pool_t g_dp_tx_pp_allocs[] = {
 };
 
 struct dp_page_pool_t*
-dp_prealloc_get_page_pool(enum qdf_dp_tx_pp_type type, uint32_t pool_size)
+dp_prealloc_get_page_pool(enum qdf_dp_tx_pp_type type, uint32_t pool_size,
+			  bool dynamic_pp_request)
 {
 	struct dp_page_pool_t *base_pp;
 	struct dp_page_pool_t *pp_t;
@@ -572,7 +573,7 @@ dp_prealloc_get_page_pool(enum qdf_dp_tx_pp_type type, uint32_t pool_size)
 			pools_allocated++;
 
 		if (type == pp_t->type && !pp_t->in_use &&
-		    pool_size == pp_t->pool_size) {
+		    (dynamic_pp_request || pool_size == pp_t->pool_size)) {
 			pp_t->in_use = true;
 			dp_info("get page pool %d type %d size %d success",
 				i, type, pp_t->pool_size);
@@ -734,6 +735,9 @@ void dp_prealloc_page_pool_init(struct cdp_ctrl_objmgr_psoc *ctrl_psoc)
 	int max_rx_pp_alloc;
 	int align;
 	int i;
+	uint32_t pp_size = 0;
+	uint32_t pp_buf_count;
+	bool dynamic_pp_enabled;
 
 	if (!qdf_ctx)
 		return;
@@ -803,6 +807,31 @@ tx_pp_alloc:
 	if (!tx_pp_en)
 		return;
 
+	dynamic_pp_enabled = wlan_cfg_get_tx_dynamic_pp_enabled(ctrl_psoc);
+	if (dynamic_pp_enabled) {
+		/* Get prealloc buffer count from configuration */
+		pp_buf_count =
+			wlan_cfg_get_tx_dynamic_pp_prealloc_buf(ctrl_psoc);
+		if (pp_buf_count) {
+			/* If ini is set, use ini value rounded to nearest
+			 * multiple of 16 for prealloc pool
+			 */
+			pp_size = qdf_align(pp_buf_count, TX_POOL_ALIGNMENT);
+		}
+	} else {
+		/* Calculate pool size with 25% headroom and round to nearest
+		 * multiple of 16
+		 */
+		pp_size = qdf_align(wlan_cfg_psoc_get_num_tx_desc(ctrl_psoc) *
+				  (100 + TX_POOL_HEADROOM_PERCENT) / 100,
+				  TX_POOL_ALIGNMENT);
+	}
+
+	if (!pp_size) {
+		dp_info("Skip Tx prealloc pool");
+		return;
+	}
+
 	for (i = 0; i < QDF_ARRAY_SIZE(g_dp_tx_pp_allocs); i++) {
 		pp_t = &g_dp_tx_pp_allocs[i];
 
@@ -811,14 +840,7 @@ tx_pp_alloc:
 			continue;
 		}
 
-		/* Calculate pool size with 25% headroom and round to nearest
-		 * multiple of 16
-		 */
-		pp_t->pool_size =
-			qdf_align(wlan_cfg_psoc_get_num_tx_desc(ctrl_psoc) *
-				  (100 + TX_POOL_HEADROOM_PERCENT) / 100,
-				  TX_POOL_ALIGNMENT);
-
+		pp_t->pool_size = pp_size;
 		pp_t->pp = dp_prealloc_page_pool_create(qdf_ctx,
 							pp_t->pool_size,
 							DP_TX_PAGE_POOL_BUFSIZE,

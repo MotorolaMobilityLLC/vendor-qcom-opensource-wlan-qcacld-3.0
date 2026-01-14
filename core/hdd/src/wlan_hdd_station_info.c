@@ -45,7 +45,7 @@
 #include <cdp_txrx_peer_ops.h>
 #include <cdp_txrx_host_stats.h>
 #include <osif_cm_util.h>
-
+#include <wlan_cp_stats_ucfg_api.h>
 #include "wlan_hdd_stats.h"
 
 /*
@@ -1083,16 +1083,65 @@ fail:
 }
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 7, 0))
-static inline int32_t remote_station_put_u64(struct sk_buff *skb,
-					     int32_t attrtype,
-					     uint64_t value)
+static inline
+int32_t remote_station_put_u64(struct sk_buff *skb,
+			       int32_t attrtype,
+			       uint64_t value)
 {
 	return nla_put_u64_64bit(skb, attrtype, value, REMOTE_PAD);
+}
+
+/**
+ * remote_station_put_mcs_pkt_u64 - Add a 64-bit MCS packet count to netlink skb
+ * @skb: Pointer to netlink socket buffer
+ * @attrtype: Netlink attribute type for this value
+ * @value: 64-bit value to report (typically per-MCS packet statistics)
+ *
+ * Helper for reporting 64-bit values (e.g. MCS packet counts) to userspace,
+ * using proper padding required by nl80211 vendor extensions. The padding is
+ * QCA_WLAN_VENDOR_ATTR_MCS_PKT_PAD for newer kernels (>= 4.7.0), allowing
+ * 64-bit values to be properly aligned in netlink messages. For older kernels,
+ * no special padding is applied.
+ *
+ * Returns: 0 on success, negative errno on failure.
+ */
+static inline
+int32_t remote_station_put_mcs_pkt_u64(struct sk_buff *skb,
+				       int32_t attrtype,
+				       uint64_t value)
+{
+	return nla_put_u64_64bit(skb, attrtype, value,
+				 QCA_WLAN_VENDOR_ATTR_MCS_PKT_PAD);
+}
+
+static inline
+int32_t remote_station_put_bw_pkt_u64(struct sk_buff *skb,
+				      int32_t attrtype,
+				      uint64_t value)
+{
+	return nla_put_u64_64bit(skb, attrtype, value,
+				 QCA_WLAN_VENDOR_ATTR_BW_PKT_PAD);
 }
 #else
 static inline int32_t remote_station_put_u64(struct sk_buff *skb,
 					     int32_t attrtype,
 					     uint64_t value)
+{
+	return nla_put_u64(skb, attrtype, value);
+}
+
+static inline
+int32_t remote_station_put_mcs_pkt_u64(struct sk_buff *skb,
+				       int32_t attrtype,
+				       uint64_t value)
+{
+	return nla_put_u64(skb, attrtype, value);
+}
+
+static inline
+int32_t remote_station_put_bw_pkt_u64(struct sk_buff *skb,
+				      int32_t attrtype,
+				      uint64_t value)
 {
 	return nla_put_u64(skb, attrtype, value);
 }
@@ -1704,6 +1753,25 @@ static int hdd_get_station_remote(struct wlan_hdd_link_info *link_info,
 					mac_addr.bytes,
 					STA_INFO_HDD_GET_STATION_REMOTE,
 					STA_INFO_MATCH_STA_OR_MLD_MAC);
+	struct wlan_objmgr_peer *peer = NULL;
+
+	if (stainfo) {
+		/* Fetch cached remote sta info if peer object not present */
+		peer = wlan_objmgr_get_peer_by_mac(hdd_ctx->psoc,
+						   stainfo->sta_mac.bytes,
+						   WLAN_OSIF_STATS_ID);
+		if (!peer) {
+			hdd_err("Peer not found with MAC " QDF_MAC_ADDR_FMT,
+				QDF_MAC_ADDR_REF(stainfo->sta_mac.bytes));
+			hdd_put_sta_info_ref(&adapter->sta_info_list,
+					     &stainfo, true,
+					     STA_INFO_HDD_GET_STATION_REMOTE);
+			stainfo = NULL;
+		} else {
+			wlan_objmgr_peer_release_ref(peer, WLAN_OSIF_STATS_ID);
+		}
+	}
+
 
 	if (!stainfo) {
 		status = hdd_get_cached_station_remote(hdd_ctx, adapter,
@@ -2538,6 +2606,10 @@ static int hdd_get_station_remote_ex(struct hdd_context *hdd_ctx,
 	return status;
 }
 
+#define MCS_COUNT_MAX 16
+#define BW_COUNT_MAX 5
+#define SS_COUNT_JITTER 4
+
 /**
  * hdd_get_station_info_ex() - send STA info to userspace, for STA mode only
  * @link_info: Pointer of link info in HDD adapter.
@@ -2557,6 +2629,7 @@ static int hdd_get_station_info_ex(struct wlan_hdd_link_info *link_info)
 	struct hdd_station_info *stainfo = NULL;
 	struct qdf_mac_addr *peer_mac_addr;
 	struct wlan_objmgr_vdev *vdev;
+	bool is_enhanced_stats_support;
 
 	hdd_sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(link_info);
 	ucfg_mc_cp_get_big_data_fw_support(hdd_ctx->psoc, &big_data_fw_support);
@@ -2581,7 +2654,6 @@ static int hdd_get_station_info_ex(struct wlan_hdd_link_info *link_info)
 		hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_ID);
 		return -EBUSY;
 	}
-	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_STATS_ID);
 
 	if (wlan_hdd_get_station_stats(link_info))
 		hdd_err_rl("wlan_hdd_get_station_stats fail");
@@ -2613,6 +2685,30 @@ static int hdd_get_station_info_ex(struct wlan_hdd_link_info *link_info)
 	nl_buf_len += hdd_get_uplink_delay_len(adapter);
 	if (stainfo)
 		nl_buf_len += hdd_add_peer_stats_get_len(stainfo);
+
+	/* Add length for QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_NSS_PKT_COUNT */
+	nl_buf_len += NLA_HDRLEN * SS_COUNT_JITTER;
+	nl_buf_len += nla_total_size(0) +
+		      SS_COUNT_JITTER * (nla_total_size(sizeof(uint8_t)) +
+					 nla_total_size(sizeof(uint64_t)) +
+					 nla_total_size(sizeof(uint64_t)));
+
+	/* Add length for QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_MCS_PKT_COUNT */
+	nl_buf_len += NLA_HDRLEN * MCS_COUNT_MAX;
+	nl_buf_len += nla_total_size(0) +
+		      MCS_COUNT_MAX * (nla_total_size(sizeof(uint8_t)) +
+				       nla_total_size(sizeof(uint64_t)) +
+				       nla_total_size(sizeof(uint64_t)) +
+				       nla_total_size(sizeof(uint64_t)));
+
+	/* Add length for QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_BW_PKT_COUNT */
+	nl_buf_len += NLA_HDRLEN * BW_COUNT_MAX;
+	nl_buf_len += nla_total_size(0) +
+		      BW_COUNT_MAX * (nla_total_size(sizeof(uint8_t)) +
+				      nla_total_size(sizeof(uint64_t)) +
+				      nla_total_size(sizeof(uint64_t)) +
+				      nla_total_size(sizeof(uint64_t)));
+
 	if (!nl_buf_len) {
 		hdd_err_rl("Failed to get bcn pmf stats");
 		goto free_sta_info;
@@ -2654,6 +2750,18 @@ static int hdd_get_station_info_ex(struct wlan_hdd_link_info *link_info)
 		goto error;
 	}
 
+	is_enhanced_stats_support =
+		ucfg_cp_stats_get_enhanced_stats_support(hdd_ctx->psoc);
+	if (is_enhanced_stats_support) {
+		if (QDF_IS_STATUS_ERROR(wlan_cfg80211_enhance_cp_stats(
+						hdd_ctx->psoc, vdev, skb))) {
+			hdd_err_rl("hdd_get_mcs_bw_pkt_count fail");
+			goto error;
+		}
+	} else {
+		hdd_debug("FW enhanced_stats_support is disabled");
+	}
+
 	if (stainfo && QDF_IS_STATUS_ERROR(hdd_add_peer_stats(skb, stainfo))) {
 		hdd_err_rl("hdd_add_peer_stats fail");
 		goto error;
@@ -2669,6 +2777,7 @@ static int hdd_get_station_info_ex(struct wlan_hdd_link_info *link_info)
 	if (stainfo)
 		qdf_mem_free(stainfo);
 
+	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_STATS_ID);
 	return ret;
 
 error:
@@ -2679,6 +2788,8 @@ free_sta_info:
 		hdd_free_tx_rx_pkts_per_mcs(stainfo);
 		qdf_mem_free(stainfo);
 	}
+
+	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_STATS_ID);
 	return -EINVAL;
 }
 
@@ -2787,4 +2898,3 @@ end:
 
 	return errno;
 }
-

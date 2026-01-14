@@ -395,6 +395,32 @@ wlan_dp_get_free_sampling_table_entry(struct wlan_dp_stc *dp_stc)
 	return NULL;
 }
 
+struct wlan_dp_stc_flow_table_entry *
+wlan_dp_stc_get_flow_entry_from_sampling_entry(struct wlan_dp_stc *dp_stc,
+					       struct wlan_dp_stc_sampling_table_entry *s_entry)
+{
+	/* Get flow entry from either TX or RX flow table */
+	if (s_entry->flags & WLAN_DP_SAMPLING_FLAGS_RX_FLOW_VALID)
+		return &dp_stc->rx_flow_table->entries[s_entry->rx_flow_id];
+	else if (s_entry->flags & WLAN_DP_SAMPLING_FLAGS_TX_FLOW_VALID)
+		return &dp_stc->tx_flow_table->entries[s_entry->tx_flow_id];
+
+	return NULL;
+}
+
+static inline bool
+wlan_dp_stc_is_stage_2_traffic_type(enum qca_traffic_type traffic_type)
+{
+	return (traffic_type == QCA_TRAFFIC_TYPE_BROWSING ||
+		traffic_type == QCA_TRAFFIC_TYPE_APERIODIC_BURSTS);
+}
+
+static inline bool
+wlan_dp_stc_is_stage_3_traffic_type(enum qca_traffic_type traffic_type)
+{
+	return (traffic_type == QCA_TRAFFIC_TYPE_STREAMING);
+}
+
 static inline bool
 wlan_dp_txrx_samples_ready(struct wlan_dp_stc_sampling_table_entry *s_entry)
 {
@@ -1260,6 +1286,55 @@ wlan_dp_stc_process_classified_flow(struct wlan_dp_stc *dp_stc,
 	}
 }
 
+/**
+ * wlan_dp_stc_update_flow_pkt_rate() - Update packet rate for a flow
+ * @dp_ctx: DP context
+ * @rx_flow_id: RX flow ID
+ * @curr_pkt_ts: Current packet timestamp
+ *
+ * Updates the 3-second sliding window packet rate tracking for
+ * reclassification. The circular buffer pkt_count_last_3sec[] stores packet
+ * counts for each of the last 3 seconds, with index [0] being the most
+ * recent second.
+ *
+ * Return: None
+ */
+static inline void
+wlan_dp_stc_update_flow_pkt_rate(struct wlan_dp_psoc_context *dp_ctx,
+				 uint16_t rx_flow_id,
+				 uint64_t curr_pkt_ts)
+{
+	struct wlan_dp_stc *dp_stc = dp_ctx->dp_stc;
+	struct dp_fisa_rx_sw_ft *rx_flow;
+	struct wlan_dp_stc_flow_table_entry *flow_entry;
+	uint64_t time_delta;
+	uint64_t current_pkt_count;
+	uint32_t pkts_in_last_period;
+
+	rx_flow = wlan_dp_get_rx_flow_hdl(dp_ctx, rx_flow_id);
+	flow_entry = &dp_stc->rx_flow_table->entries[rx_flow_id];
+
+	current_pkt_count = rx_flow->num_pkts;
+
+	time_delta = curr_pkt_ts - flow_entry->pkt_rate_last_update_ts;
+
+	/* Rotate buffer every second */
+	if (time_delta >= QDF_NSEC_PER_SEC) {
+		pkts_in_last_period = current_pkt_count -
+					flow_entry->last_tracked_pkt_count;
+
+		/* Shift the buffer: [2] = [1], [1] = [0], [0] = new count */
+		flow_entry->pkt_count_last_3sec[2] =
+					flow_entry->pkt_count_last_3sec[1];
+		flow_entry->pkt_count_last_3sec[1] =
+					flow_entry->pkt_count_last_3sec[0];
+		flow_entry->pkt_count_last_3sec[0] = pkts_in_last_period;
+
+		flow_entry->pkt_rate_last_update_ts = curr_pkt_ts;
+		flow_entry->last_tracked_pkt_count = current_pkt_count;
+	}
+}
+
 static inline bool
 wlan_dp_stc_is_traffic_type_known(enum qca_traffic_type traffic_type)
 {
@@ -1467,9 +1542,12 @@ static void wlan_dp_stc_flow_monitor_work_handler(void *arg)
 		/* loop through entire FISA table */
 		rx_flow = wlan_dp_get_rx_flow_hdl(dp_ctx, rx_flow_id);
 		if (!rx_flow->is_populated ||
-		    rx_flow->selected_to_sample ||
-		    rx_flow->classified ||
 		    rx_flow->peer_id == DP_STC_INVALID_PEER_ID)
+			continue;
+
+		wlan_dp_stc_update_flow_pkt_rate(dp_ctx, rx_flow_id, cur_ts);
+
+		if (rx_flow->selected_to_sample || rx_flow->classified)
 			continue;
 
 		if (cur_ts - rx_flow->flow_init_ts <
@@ -2274,6 +2352,108 @@ static inline bool wlan_dp_is_flow_exact_match(struct flow_info *tuple1,
 	return true;
 }
 
+static inline void
+wlan_dp_stc_save_classify_insights(struct wlan_dp_stc *dp_stc,
+				   struct wlan_dp_stc_flow_classify_result *flow_classify_result,
+				   struct wlan_dp_stc_sampling_table_entry *s_entry,
+				   struct flow_info *flow_tuple)
+{
+	struct wlan_dp_stc_flow_table_entry *flow_entry;
+	struct wlan_dp_stc_classify_insights *classify_results;
+	uint8_t buf[BUF_LEN_MAX];
+	uint8_t stage_idx;
+	uint8_t stage_flag;
+	uint8_t i;
+
+	if (flow_classify_result->insight_count == 0)
+		return;
+
+	/* Get flow entry using helper API */
+	flow_entry = wlan_dp_stc_get_flow_entry_from_sampling_entry(dp_stc,
+								    s_entry);
+	if (!flow_entry)
+		return;
+
+	classify_results = &flow_entry->classify_results;
+
+	/*
+	 * Determine stage based on insight_count and traffic type:
+	 * - Stage 1: Multiple samples (insight_count > 1)
+	 * - Stage 2: Single sample with Stage 2 traffic type
+	 * - Stage 3: Single sample with Stage 3 traffic type
+	 */
+	if (flow_classify_result->insight_count > 1) {
+		stage_idx = WLAN_DP_STC_CLASSIFY_STAGE_1;
+		stage_flag = WLAN_DP_STC_CLASSIFY_INSIGHT_STAGE_1_VALID;
+	} else if (flow_classify_result->insight_count == 1) {
+		if (wlan_dp_stc_is_stage_2_traffic_type(
+		    flow_classify_result->probable_types[0])) {
+			stage_idx = WLAN_DP_STC_CLASSIFY_STAGE_2;
+			stage_flag =
+				WLAN_DP_STC_CLASSIFY_INSIGHT_STAGE_2_VALID;
+		} else if (wlan_dp_stc_is_stage_3_traffic_type(
+			   flow_classify_result->probable_types[0])) {
+			stage_idx = WLAN_DP_STC_CLASSIFY_STAGE_3;
+			stage_flag =
+				WLAN_DP_STC_CLASSIFY_INSIGHT_STAGE_3_VALID;
+		} else {
+			dp_info("STC: Unmatched traffic type %u for tuple (%s)",
+				flow_classify_result->probable_types[0],
+				dp_print_tuple_to_str(flow_tuple, buf,
+						      BUF_LEN_MAX));
+			return;
+		}
+	} else {
+		return;
+	}
+
+	/* Check if this stage is already processed */
+	if (classify_results->stage_valid_flags & stage_flag)
+		return;
+
+	/* Mark stage as valid and save sample count */
+	classify_results->stage_valid_flags |= stage_flag;
+	classify_results->sample_count[stage_idx] =
+					flow_classify_result->insight_count;
+
+	/* Loop through all insights and save them */
+	for (i = 0; i < flow_classify_result->insight_count &&
+	     i < MAX_STAGE_SAMPLES; i++) {
+		classify_results->probable_types[stage_idx][i] =
+			flow_classify_result->probable_types[i];
+		classify_results->probabilities[stage_idx][i] =
+			flow_classify_result->probabilities[i];
+	}
+
+	/* Log the saved results */
+	if (flow_classify_result->insight_count > 1) {
+		uint8_t samples_str[BUF_LEN_MAX];
+		uint16_t len = 0;
+
+		/* Build samples string for multiple insights */
+		for (i = 0; i < flow_classify_result->insight_count &&
+		     i < MAX_STAGE_SAMPLES; i++) {
+			len += scnprintf(samples_str + len,
+					 sizeof(samples_str) - len,
+					 " [%u: Type=%u Prob=%u%%]",
+					 i,
+					 flow_classify_result->probable_types[i],
+					 flow_classify_result->probabilities[i]);
+		}
+
+		dp_info("STC: Saved Stage %u results for tuple (%s) - Sample Count: %u Samples:%s",
+			stage_idx + 1,
+			dp_print_tuple_to_str(flow_tuple, buf, BUF_LEN_MAX),
+			flow_classify_result->insight_count, samples_str);
+	} else if (flow_classify_result->insight_count == 1) {
+		dp_info("STC: Saved Stage %u results for tuple (%s) - Type: %u, Probability: %u",
+			stage_idx + 1,
+			dp_print_tuple_to_str(flow_tuple, buf, BUF_LEN_MAX),
+			classify_results->probable_types[stage_idx][0],
+			classify_results->probabilities[stage_idx][0]);
+	}
+}
+
 void
 wlan_dp_stc_handle_flow_classify_result(struct wlan_dp_stc_flow_classify_result *flow_classify_result)
 {
@@ -2319,12 +2499,18 @@ wlan_dp_stc_handle_flow_classify_result(struct wlan_dp_stc_flow_classify_result 
 		 * The classification result is for this flow only.
 		 */
 		s_entry->traffic_type = flow_classify_result->traffic_type;
-		dp_info("STC: sampling flow %d tuple (%s) result %d ul_tid %u sample_start_ts %llu current stage %u",
+
+		/* Save classification insights for different stages */
+		wlan_dp_stc_save_classify_insights(dp_stc, flow_classify_result,
+						   s_entry, flow_tuple);
+
+		dp_info("STC: sampling flow %d tuple (%s) result %d ul_tid %u sample_start_ts %llu current stage %u samples %d",
 			i, dp_print_tuple_to_str(flow_tuple, buf, BUF_LEN_MAX),
 			flow_classify_result->traffic_type,
 			flow_classify_result->ul_tid,
 			s_entry->sampling_start_ts,
-			s_entry->flow_samples.curr_stats_stage);
+			s_entry->flow_samples.curr_stats_stage,
+			flow_classify_result->insight_count);
 		/*
 		 * 1) Indicate to TX and RX flow
 		 * 2) Change state to classified,

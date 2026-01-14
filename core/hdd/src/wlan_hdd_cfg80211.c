@@ -9913,6 +9913,8 @@ wlan_hdd_wifi_test_config_policy[
 			.type = NLA_U8},
 		[QCA_WLAN_VENDOR_ATTR_WIFI_TEST_CONFIG_EHT_BTM_RECOMM_MULTI_AP_SUPPORT] = {
 			.type = NLA_U8},
+		[QCA_WLAN_VENDOR_ATTR_WIFI_TEST_CONFIG_EHT_SET_MLE_RESERVED_FIELDS] = {
+			.type = NLA_U8},
 
 };
 
@@ -11781,7 +11783,7 @@ static int hdd_config_power(struct wlan_hdd_link_info *link_info,
 		tb[QCA_WLAN_VENDOR_ATTR_CONFIG_OPM_LEVEL];
 	struct nlattr *ps_latency_tolerance_attr =
 		tb[QCA_WLAN_VENDOR_ATTR_CONFIG_OPM_LATENCY_TOLERANCE];
-	int ret;
+	int ret = 0;
 
 	hdd_enter_dev(adapter->dev);
 
@@ -11839,8 +11841,10 @@ static int hdd_config_power(struct wlan_hdd_link_info *link_info,
 		ps_params.spec_wake = nla_get_u16(spec_wake_attr);
 		ps_params.ps_opm_level = curr_ps_params.ps_opm_level;
 
-		if (!ps_params.ps_ito)
-			return -EINVAL;
+		if (!ps_params.ps_ito) {
+			ret = -EINVAL;
+			goto err;
+		}
 
 		hdd_debug("ps_ito %d spec_wake %d opm_mode %d",
 			  ps_params.ps_ito, ps_params.spec_wake,
@@ -11852,7 +11856,7 @@ static int hdd_config_power(struct wlan_hdd_link_info *link_info,
 						  ps_params.spec_wake);
 
 		if (ret)
-			return ret;
+			goto err;
 
 		ucfg_dp_haps_set_fail_safe_timeout(adapter->dev, false,
 						   ps_params.spec_wake);
@@ -11863,8 +11867,10 @@ static int hdd_config_power(struct wlan_hdd_link_info *link_info,
 		ps_params.spec_wake = nla_get_u16(ps_latency_tolerance_attr);
 		ps_params.ps_ito = curr_ps_params.ps_ito;
 
-		if (!ps_params.ps_opm_level)
-			return -EINVAL;
+		if (!ps_params.ps_opm_level) {
+			ret = -EINVAL;
+			goto err;
+		}
 
 		hdd_debug("ps_opm_level %d latency_tolerance %d opm_mode %d",
 			  ps_params.ps_opm_level, ps_params.spec_wake,
@@ -11876,7 +11882,7 @@ static int hdd_config_power(struct wlan_hdd_link_info *link_info,
 						  ps_params.spec_wake);
 
 		if (ret)
-			return ret;
+			goto err;
 
 		ucfg_dp_haps_set_fail_safe_timeout(adapter->dev, false,
 						   ps_params.spec_wake);
@@ -11890,8 +11896,9 @@ static int hdd_config_power(struct wlan_hdd_link_info *link_info,
 		ucfg_dp_haps_set_fail_safe_timeout(adapter->dev, true, 0);
 	}
 
+err:
 	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_POWER_ID);
-	return 0;
+	return ret;
 }
 
 static int hdd_config_stats_avg_factor(struct wlan_hdd_link_info *link_info,
@@ -16722,6 +16729,9 @@ __wlan_hdd_cfg80211_wifi_configuration_set(struct wiphy *wiphy,
 		return -EPERM;
 	}
 
+	if (wlan_hdd_wdev_is_ap_vlan(wdev))
+		return -EPERM;
+
 	errno = wlan_hdd_validate_context(hdd_ctx);
 	if (errno)
 		return errno;
@@ -16819,6 +16829,9 @@ __wlan_hdd_cfg80211_wifi_configuration_get(struct wiphy *wiphy,
 		hdd_err("Command not allowed in FTM mode");
 		return -EPERM;
 	}
+
+	if (wlan_hdd_wdev_is_ap_vlan(wdev))
+		return -EPERM;
 
 	errno = wlan_hdd_validate_context(hdd_ctx);
 	if (errno)
@@ -18419,6 +18432,19 @@ BTM_REQ_RESP_DONE:
 		}
 	}
 
+	cmd_id = QCA_WLAN_VENDOR_ATTR_WIFI_TEST_CONFIG_EHT_SET_MLE_RESERVED_FIELDS;
+	if (tb[cmd_id]) {
+		cfg_val = nla_get_u8(tb[cmd_id]);
+		hdd_debug("Set reserved fields in MLO IE: %d", cfg_val);
+		if (cfg_val) {
+			ret_val =
+			wlan_mlme_set_eht_mlo_reserved_fields(hdd_ctx->psoc,
+							      true);
+			if (ret_val)
+				hdd_err("Failed to set MLO IE reserved fields");
+		}
+	}
+
 	if (update_sme_cfg)
 		sme_update_config(mac_handle, sme_config);
 
@@ -19232,6 +19258,13 @@ __wlan_hdd_cfg80211_set_ns_offload(struct wiphy *wiphy,
 	struct wlan_objmgr_vdev *vdev;
 
 	hdd_enter_dev(wdev->netdev);
+
+	/* Flush any scheduled inet change notifier work
+	 * This is to make sure set NS offload params
+	 * sent to FW are serialized to avoid race condition
+	 */
+	flush_work(&adapter->ipv4_notifier_work);
+	hdd_adapter_flush_ipv6_notifier_work(adapter);
 
 	if (QDF_GLOBAL_FTM_MODE == hdd_get_conparam()) {
 		hdd_err("Command not allowed in FTM mode");
@@ -26332,6 +26365,50 @@ static void wlan_hdd_set_ap_pmksa_caching_feature_flag(struct wiphy *wiphy)
 }
 #endif
 
+#ifdef QCA_SUPPORT_WDS_EXTENDED
+/**
+ * wlan_hdd_set_ap_vlan_mode() - Configure AP VLAN mode support in wiphy
+ * @psoc: Pointer to PSOC object
+ * @wiphy: Pointer to wiphy structure
+ *
+ * This function configures the wiphy to support AP VLAN interface mode
+ * when WDS (Wireless Distribution System) extended functionality is enabled.
+ * It sets the necessary flags to enable 4-address frame format support
+ * and adds AP VLAN to the supported interface modes.
+ *
+ * The function checks if WDS extended mode is enabled via configuration
+ * before enabling AP VLAN support. AP VLAN interfaces are used to support
+ * bridging functionality in wireless networks.
+ *
+ * Return: None
+ */
+static inline void wlan_hdd_set_ap_vlan_mode(struct wlan_objmgr_psoc *psoc,
+					     struct wiphy *wiphy)
+{
+	if (!cfg_get(psoc, CFG_SAP_ENABLE_WDS_EXT))
+		return;
+
+	wiphy->flags |= WIPHY_FLAG_4ADDR_AP;
+	wiphy->interface_modes |= BIT(NL80211_IFTYPE_AP_VLAN);
+}
+#else
+/**
+ * wlan_hdd_set_ap_vlan_mode() - Configure AP VLAN mode support in wiphy
+ * @psoc: Pointer to PSOC object
+ * @wiphy: Pointer to wiphy structure
+ *
+ * This function is a stub implementation when QCA_SUPPORT_WDS_EXTENDED
+ * is not enabled. In this case, AP VLAN functionality is not supported
+ * and no configuration changes are made to the wiphy.
+ *
+ * Return: None
+ */
+static inline void wlan_hdd_set_ap_vlan_mode(struct wlan_objmgr_psoc *psoc,
+					     struct wiphy *wiphy)
+{
+}
+#endif
+
 /*
  * FUNCTION: wlan_hdd_cfg80211_init
  * This function is called by hdd_wlan_startup()
@@ -26391,6 +26468,8 @@ int wlan_hdd_cfg80211_init(struct device *dev,
 				 | BIT(NL80211_IFTYPE_P2P_GO)
 				 | BIT(NL80211_IFTYPE_AP)
 				 | BIT(NL80211_IFTYPE_MONITOR);
+
+	wlan_hdd_set_ap_vlan_mode(hdd_ctx->psoc, wiphy);
 
 	/*
 	 * In case of static linked driver at the time of driver unload,
@@ -34854,6 +34933,9 @@ static int __wlan_hdd_cfg80211_get_channel(struct wiphy *wiphy,
 	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(dev);
 	struct hdd_context *hdd_ctx;
 	int ret = 0;
+
+	if (wlan_hdd_wdev_is_ap_vlan(wdev))
+		return -EINVAL;
 
 	if (hdd_validate_adapter(adapter))
 		return -EINVAL;

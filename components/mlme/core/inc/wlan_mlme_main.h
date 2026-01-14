@@ -964,7 +964,7 @@ struct mlme_legacy_priv {
 	uint8_t sta_dynamic_oce_value;
 	struct wlan_disconnect_info disconnect_info;
 	uint32_t vdev_stop_type;
-	struct wlan_mlme_roam mlme_roam;
+	struct wlan_mlme_roam *mlme_roam;
 	struct wlan_cm_roam cm_roam;
 #if defined(WLAN_FEATURE_ROAM_OFFLOAD) && \
 		defined(WLAN_FEATURE_CONNECTIVITY_LOGGING)
@@ -1935,13 +1935,6 @@ QDF_STATUS mlme_get_cfg_wlm_reset(struct wlan_objmgr_psoc *psoc,
 #else
 #define MLME_IS_ROAMING_IN_PROG(psoc, vdev_id) (false)
 #define MLME_IS_ROAM_SYNCH_IN_PROGRESS(psoc, vdev_id) (false)
-#endif
-
-#if defined (WLAN_FEATURE_11BE_MLO) && defined(WLAN_FEATURE_ROAM_OFFLOAD)
-#define MLME_IS_MLO_ROAM_SYNCH_IN_PROGRESS(psoc, vdev_id) \
-		(mlme_get_roam_state(psoc, vdev_id) == WLAN_MLO_ROAM_SYNCH_IN_PROG)
-#else
-#define MLME_IS_MLO_ROAM_SYNCH_IN_PROGRESS(psoc, vdev_id) (false)
 #endif
 
 /**

@@ -163,12 +163,9 @@ static int dp_intf_is_tx_allowed(qdf_nbuf_t nbuf,
 				 struct cdp_peer_output_param *peer_info)
 {
 	enum ol_txrx_peer_state peer_state;
-
 	cdp_peer_get_info_by_peer_addr(soc, peer_mac, dp_link->link_id,
 				       peer_info);
 	dp_get_bss_peer_on_active_tdls(soc, peer_mac, dp_link, peer_info);
-
-	dp_set_peer_txpt_idx(nbuf, peer_info);
 
 	peer_state = peer_info->state;
 
@@ -1307,7 +1304,7 @@ static QDF_STATUS dp_gro_rx(struct wlan_dp_intf *dp_intf, qdf_nbuf_t nbuf)
 	    !dp_intf->runtime_disable_rx_thread &&
 	    !wlan_dp_rx_is_ring_latency_sensitive_reo(ring_id)) {
 		napi_to_use =
-			(qdf_napi_struct *)dp_rx_get_napi_context(soc, ring_id);
+			(qdf_napi_struct *)dp_rx_get_napi_context(soc, nbuf);
 	} else {
 		napi_to_use = dp_gro_rx_get_napi_from_id(ring_id);
 	}

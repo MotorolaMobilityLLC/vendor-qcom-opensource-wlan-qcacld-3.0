@@ -118,10 +118,10 @@ enum pld_bus_type {
  * @PLD_BUS_WIDTH_MID_HIGH: vote for mid high bus bandwidth
  * @PLD_BUS_WIDTH_VERY_HIGH: vote for very high bus bandwidth
  * @PLD_BUS_WIDTH_ULTRA_HIGH: vote for ultra high bus bandwidth
+ * @PLD_BUS_WIDTH_SUPER_HIGH: vote for super high bus bandwidth
  * @PLD_BUS_WIDTH_FAST: vote for fast bus bandwidth
  * @PLD_BUS_WIDTH_SUPER_FAST: vote for super fast bus bandwidth
  * @PLD_BUS_WIDTH_LOW_LATENCY: vote for low latency bus bandwidth
- * @PLD_BUS_WIDTH_MAX:
  */
 enum pld_bus_width_type {
 	PLD_BUS_WIDTH_NONE,
@@ -131,9 +131,9 @@ enum pld_bus_width_type {
 	PLD_BUS_WIDTH_HIGH,
 	PLD_BUS_WIDTH_VERY_HIGH,
 	PLD_BUS_WIDTH_ULTRA_HIGH,
+	PLD_BUS_WIDTH_SUPER_HIGH,
 	PLD_BUS_WIDTH_FAST,
 	PLD_BUS_WIDTH_SUPER_FAST,
-	PLD_BUS_WIDTH_MAX,
 	PLD_BUS_WIDTH_LOW_LATENCY,
 	PLD_BUS_WIDTH_MID_HIGH,
 };
@@ -1524,6 +1524,14 @@ int pld_athdiag_write(struct device *dev, uint32_t offset, uint32_t memtype,
  * Return: Pointer to the domain
  */
 void *pld_smmu_get_domain(struct device *dev);
+
+/**
+ * pld_smmu_s1_enabled() - Check if SMMU s1 is enabled
+ * @dev: device
+ *
+ * Return: true if SMMU s1 is enabled, false otherwise
+ */
+bool pld_smmu_s1_enabled(struct device *dev);
 #else
 /**
  * pld_smmu_get_mapping() - Get SMMU mapping context

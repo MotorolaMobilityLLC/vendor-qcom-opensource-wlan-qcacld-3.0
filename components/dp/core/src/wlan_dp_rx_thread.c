@@ -34,6 +34,9 @@
 #include "qdf_nbuf.h"
 #include "qdf_threads.h"
 #include "qdf_net_if.h"
+#ifdef FEATURE_DAL_DP_SUPPORT
+#include "dp_dal.h"
+#endif
 
 /* Timeout in ms to wait for a DP rx thread */
 #ifdef HAL_CONFIG_SLUB_DEBUG_ON
@@ -1542,10 +1545,176 @@ static uint8_t dp_rx_tm_select_thread(struct dp_rx_tm_handle *rx_tm_hdl,
 	return selected_rx_thread;
 }
 
+#ifdef FEATURE_DAL_DP_SUPPORT
+void dp_rx_tm_gro_flush_dal_threads(struct dp_rx_tm_handle *rx_tm_hdl,
+				    enum dp_rx_gro_flush_code flush_code)
+{
+	int i;
+	uint8_t id;
+
+	if (!rx_tm_hdl->dal_dp_enabled)
+		return;
+
+	for (i = 0; i < DAL_DP_RX_THREADS; i++) {
+		id = rx_tm_hdl->dal_dp_rx_thread_start_id + i;
+		if (id >= rx_tm_hdl->num_dp_rx_threads) {
+			dp_err("Invalid DAL thread id %u, max %u",
+			       id, rx_tm_hdl->num_dp_rx_threads);
+			break;
+		}
+
+		dp_rx_tm_thread_gro_flush_ind(rx_tm_hdl->rx_thread[id],
+					      flush_code);
+	}
+}
+
+static inline void dp_dal_update_dal_config(ol_txrx_soc_handle soc,
+					    struct dp_rx_tm_handle *rx_tm_hdl)
+{
+	if (!soc || !rx_tm_hdl)
+		return;
+
+	rx_tm_hdl->dal_dp_enabled = cdp_is_dal_dp_enabled(soc);
+}
+
+static void
+dp_rx_tm_enqueue_pkt_dal_threads(struct dp_rx_tm_handle *rx_tm_hdl,
+				 qdf_nbuf_t nbuf_list)
+{
+	qdf_nbuf_t list_head[DAL_DP_RX_THREADS] = {NULL};
+	qdf_nbuf_t list_tail[DAL_DP_RX_THREADS] = {NULL};
+	qdf_nbuf_t head_ptr;
+	qdf_nbuf_t next;
+	uint32_t hash;
+	uint8_t id;
+	uint8_t start_id;
+
+	start_id = rx_tm_hdl->dal_dp_rx_thread_start_id;
+	if (start_id + DAL_DP_RX_THREADS > rx_tm_hdl->num_dp_rx_threads) {
+		dp_err("Invalid DAL thread start %d dal_threads %d total %d",
+		       start_id, DAL_DP_RX_THREADS,
+		       rx_tm_hdl->num_dp_rx_threads);
+		qdf_nbuf_list_free(nbuf_list);
+		return;
+	}
+
+	head_ptr = nbuf_list;
+	while (head_ptr) {
+		next = qdf_nbuf_next(head_ptr);
+		hash = QDF_NBUF_CB_RX_FLOW_ID(head_ptr);
+		id = hash % DAL_DP_RX_THREADS;
+
+		if (!list_head[id]) {
+			list_head[id] = head_ptr;
+			QDF_NBUF_CB_RX_NUM_ELEMENTS_IN_LIST(list_head[id]) = 1;
+		} else {
+			qdf_nbuf_set_next(list_tail[id], head_ptr);
+			QDF_NBUF_CB_RX_NUM_ELEMENTS_IN_LIST(list_head[id])++;
+		}
+
+		list_tail[id] = head_ptr;
+		qdf_nbuf_set_next(list_tail[id], NULL);
+		head_ptr = next;
+	}
+
+	for (id = 0; id < DAL_DP_RX_THREADS; id++) {
+		if (!list_head[id])
+			continue;
+
+		dp_rx_tm_thread_enqueue(rx_tm_hdl->rx_thread[id + start_id],
+					list_head[id]);
+	}
+}
+
+static inline bool
+dp_rx_tm_check_dal_owned_pkt(struct dp_rx_tm_handle *rx_tm_hdl,
+			     qdf_nbuf_t nbuf_list)
+{
+	if (!rx_tm_hdl->dal_dp_enabled || !qdf_nbuf_dal_owned_get(nbuf_list))
+		return false;
+
+	dp_rx_tm_enqueue_pkt_dal_threads(rx_tm_hdl, nbuf_list);
+	return true;
+}
+
+static inline bool
+dp_rx_tm_gro_flush_ind_dal_threads(struct dp_rx_tm_handle *rx_tm_hdl,
+				   int rx_ctx_id,
+				   enum dp_rx_gro_flush_code flush_code)
+{
+	int i;
+	uint8_t id;
+
+	if (!rx_tm_hdl->dal_dp_enabled ||
+	    !(BIT(rx_ctx_id) & DAL_DP_REO_RING_MASK))
+		return false;
+
+	/* flush all dal dp rx threads if flush is for dal rings */
+	for (i = 0; i < DAL_DP_RX_THREADS; i++) {
+		id = rx_tm_hdl->dal_dp_rx_thread_start_id + i;
+		dp_rx_tm_thread_gro_flush_ind(rx_tm_hdl->rx_thread[id],
+					      flush_code);
+	}
+
+	return true;
+}
+
+static inline uint8_t
+dp_rx_tm_select_dal_thread(struct dp_rx_tm_handle *rx_tm_hdl,
+			   qdf_nbuf_t nbuf)
+{
+	uint32_t hash = QDF_NBUF_CB_RX_FLOW_ID(nbuf);
+
+	return (hash % DAL_DP_RX_THREADS) +
+		rx_tm_hdl->dal_dp_rx_thread_start_id;
+}
+
+static inline uint8_t
+dp_rx_tm_select_thread_wrapper(struct dp_rx_tm_handle *rx_tm_hdl,
+			       qdf_nbuf_t nbuf)
+{
+	if (rx_tm_hdl->dal_dp_enabled && qdf_nbuf_dal_owned_get(nbuf))
+		return dp_rx_tm_select_dal_thread(rx_tm_hdl, nbuf);
+	else
+		return dp_rx_tm_select_thread(rx_tm_hdl,
+					      QDF_NBUF_CB_RX_CTX_ID(nbuf));
+}
+#else
+static inline void dp_dal_update_dal_config(ol_txrx_soc_handle soc,
+					    struct dp_rx_tm_handle *rx_tm_hdl)
+{
+}
+
+static inline bool
+dp_rx_tm_check_dal_owned_pkt(struct dp_rx_tm_handle *rx_tm_hdl,
+			     qdf_nbuf_t nbuf_list)
+{
+	return false;
+}
+
+static inline bool
+dp_rx_tm_gro_flush_ind_dal_threads(struct dp_rx_tm_handle *rx_tm_hdl,
+				   int rx_ctx_id,
+				   enum dp_rx_gro_flush_code flush_code)
+{
+	return false;
+}
+
+static inline uint8_t
+dp_rx_tm_select_thread_wrapper(struct dp_rx_tm_handle *rx_tm_hdl,
+			       qdf_nbuf_t nbuf)
+{
+	return dp_rx_tm_select_thread(rx_tm_hdl, QDF_NBUF_CB_RX_CTX_ID(nbuf));
+}
+#endif
+
 QDF_STATUS dp_rx_tm_enqueue_pkt(struct dp_rx_tm_handle *rx_tm_hdl,
 				qdf_nbuf_t nbuf_list)
 {
 	uint8_t selected_thread_id;
+
+	if (dp_rx_tm_check_dal_owned_pkt(rx_tm_hdl, nbuf_list))
+		return QDF_STATUS_SUCCESS;
 
 	selected_thread_id =
 		dp_rx_tm_select_thread(rx_tm_hdl,
@@ -1561,6 +1730,10 @@ dp_rx_tm_gro_flush_ind(struct dp_rx_tm_handle *rx_tm_hdl, int rx_ctx_id,
 {
 	uint8_t selected_thread_id;
 
+	if (dp_rx_tm_gro_flush_ind_dal_threads(rx_tm_hdl,
+					       rx_ctx_id, flush_code))
+		return QDF_STATUS_SUCCESS;
+
 	selected_thread_id = dp_rx_tm_select_thread(rx_tm_hdl, rx_ctx_id);
 	dp_rx_tm_thread_gro_flush_ind(rx_tm_hdl->rx_thread[selected_thread_id],
 				      flush_code);
@@ -1569,11 +1742,11 @@ dp_rx_tm_gro_flush_ind(struct dp_rx_tm_handle *rx_tm_hdl, int rx_ctx_id,
 }
 
 qdf_napi_struct *dp_rx_tm_get_napi_context(struct dp_rx_tm_handle *rx_tm_hdl,
-					   uint8_t rx_ctx_id)
+					   qdf_nbuf_t nbuf)
 {
 	uint8_t selected_thread_id;
 
-	selected_thread_id = dp_rx_tm_select_thread(rx_tm_hdl, rx_ctx_id);
+	selected_thread_id = dp_rx_tm_select_thread_wrapper(rx_tm_hdl, nbuf);
 
 	return &rx_tm_hdl->rx_thread[selected_thread_id]->napi;
 }
@@ -1677,11 +1850,18 @@ QDF_STATUS dp_txrx_init(ol_txrx_soc_handle soc, uint8_t pdev_id,
 	dp_ext_hdl->refill_thread.enabled = true;
 	cdp_register_rx_refill_thread_sched_handler(soc,
 						    dp_rx_refill_thread_schedule);
+	dp_dal_update_dal_config(soc, &dp_ext_hdl->rx_tm_hdl);
 
 	num_dp_rx_threads = dp_get_rx_threads_num(soc);
-	dp_info("%d RX threads in use", num_dp_rx_threads);
+	dp_info("%d RX threads in use",
+		num_dp_rx_threads +
+		dp_get_dal_rx_threads_num(&dp_ext_hdl->rx_tm_hdl));
 
 	if (dp_ext_hdl->config.enable_rx_threads) {
+		dp_rx_tm_set_dal_start_id(&dp_ext_hdl->rx_tm_hdl,
+					  num_dp_rx_threads);
+		num_dp_rx_threads +=
+			dp_get_dal_rx_threads_num(&dp_ext_hdl->rx_tm_hdl);
 		qdf_status = dp_rx_tm_init(&dp_ext_hdl->rx_tm_hdl,
 					   num_dp_rx_threads);
 	}

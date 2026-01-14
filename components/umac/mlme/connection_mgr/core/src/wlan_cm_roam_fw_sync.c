@@ -222,11 +222,6 @@ cm_fw_roam_sync_start_ind(struct wlan_objmgr_vdev *vdev,
 					sync_ind->roamed_vdev_id,
 					WLAN_ROAM_SYNCH_IN_PROG,
 					REASON_ROAM_HANDOFF_DONE);
-
-		status = wlan_cm_roam_state_change(pdev,
-					vdev_id,
-					WLAN_MLO_ROAM_SYNCH_IN_PROG,
-					REASON_ROAM_HANDOFF_DONE);
 		return status;
 	}
 
@@ -1253,7 +1248,7 @@ cm_fw_roam_sync_propagation(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 	}
 	wlan_rec_conn_info(vdev_id, DEBUG_CONN_ROAMING,
 			   roam_synch_data->bssid.bytes, 0, 0);
-
+	wlan_cm_clear_cross_vdev_roam(vdev);
 	cm_roam_update_mlo_mgr_info(vdev, roam_synch_data);
 	cm_delete_crypto_keys_for_all_links(vdev);
 

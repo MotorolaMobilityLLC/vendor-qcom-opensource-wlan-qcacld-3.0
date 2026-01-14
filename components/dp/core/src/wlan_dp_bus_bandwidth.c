@@ -40,6 +40,7 @@
 #include "wlan_mlme_api.h"
 #include "wlan_dp_txrx.h"
 #include "cdp_txrx_host_stats.h"
+#include "cdp_txrx_ctrl.h"
 #include "wlan_cm_roam_api.h"
 #include "hif_main.h"
 #include "wlan_dp_stc.h"
@@ -62,14 +63,14 @@ static bus_bw_table_type bus_bw_table_default = {
 				      BUS_BW_LEVEL_5, BUS_BW_LEVEL_5,
 				      BUS_BW_LEVEL_5, BUS_BW_LEVEL_5,
 				      BUS_BW_LEVEL_5, BUS_BW_LEVEL_5,
-				      BUS_BW_LEVEL_9, BUS_BW_LEVEL_10,
-				      BUS_BW_LEVEL_11},
+				      BUS_BW_LEVEL_5, BUS_BW_LEVEL_5,
+				      BUS_BW_LEVEL_5},
 	[QCA_WLAN_802_11_MODE_11A] = {BUS_BW_LEVEL_NONE, BUS_BW_LEVEL_5,
 				      BUS_BW_LEVEL_5, BUS_BW_LEVEL_5,
 				      BUS_BW_LEVEL_5, BUS_BW_LEVEL_5,
 				      BUS_BW_LEVEL_5, BUS_BW_LEVEL_5,
-				      BUS_BW_LEVEL_9, BUS_BW_LEVEL_10,
-				      BUS_BW_LEVEL_11},
+				      BUS_BW_LEVEL_5, BUS_BW_LEVEL_5,
+				      BUS_BW_LEVEL_5},
 	[QCA_WLAN_802_11_MODE_11N] = {BUS_BW_LEVEL_NONE, BUS_BW_LEVEL_1,
 				      BUS_BW_LEVEL_2, BUS_BW_LEVEL_3,
 				      BUS_BW_LEVEL_4, BUS_BW_LEVEL_6,
@@ -102,48 +103,48 @@ static bus_bw_table_type bus_bw_table_default = {
  * level in low latency setting.
  */
 static bus_bw_table_type bus_bw_table_low_latency = {
-	[QCA_WLAN_802_11_MODE_11B] = {BUS_BW_LEVEL_NONE, BUS_BW_LEVEL_11,
-				      BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				      BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				      BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				      BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				      BUS_BW_LEVEL_11},
-	[QCA_WLAN_802_11_MODE_11G] = {BUS_BW_LEVEL_NONE, BUS_BW_LEVEL_11,
-				      BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				      BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				      BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				      BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				      BUS_BW_LEVEL_11},
-	[QCA_WLAN_802_11_MODE_11A] = {BUS_BW_LEVEL_NONE, BUS_BW_LEVEL_11,
-				      BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				      BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				      BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				      BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				      BUS_BW_LEVEL_11},
-	[QCA_WLAN_802_11_MODE_11N] = {BUS_BW_LEVEL_NONE, BUS_BW_LEVEL_11,
-				      BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				      BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				      BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				      BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				      BUS_BW_LEVEL_11},
-	[QCA_WLAN_802_11_MODE_11AC] = {BUS_BW_LEVEL_NONE, BUS_BW_LEVEL_11,
-				       BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				       BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				       BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				       BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				       BUS_BW_LEVEL_11},
-	[QCA_WLAN_802_11_MODE_11AX] = {BUS_BW_LEVEL_NONE, BUS_BW_LEVEL_11,
-				       BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				       BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				       BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				       BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				       BUS_BW_LEVEL_11},
-	[QCA_WLAN_802_11_MODE_11BE] = {BUS_BW_LEVEL_NONE, BUS_BW_LEVEL_11,
-				       BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				       BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				       BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				       BUS_BW_LEVEL_11, BUS_BW_LEVEL_11,
-				       BUS_BW_LEVEL_11},
+	[QCA_WLAN_802_11_MODE_11B] = {BUS_BW_LEVEL_NONE, BUS_BW_LEVEL_9,
+				      BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				      BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				      BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				      BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				      BUS_BW_LEVEL_9},
+	[QCA_WLAN_802_11_MODE_11G] = {BUS_BW_LEVEL_NONE, BUS_BW_LEVEL_9,
+				      BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				      BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				      BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				      BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				      BUS_BW_LEVEL_9},
+	[QCA_WLAN_802_11_MODE_11A] = {BUS_BW_LEVEL_NONE, BUS_BW_LEVEL_9,
+				      BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				      BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				      BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				      BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				      BUS_BW_LEVEL_9},
+	[QCA_WLAN_802_11_MODE_11N] = {BUS_BW_LEVEL_NONE, BUS_BW_LEVEL_9,
+				      BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				      BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				      BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				      BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				      BUS_BW_LEVEL_9},
+	[QCA_WLAN_802_11_MODE_11AC] = {BUS_BW_LEVEL_NONE, BUS_BW_LEVEL_9,
+				       BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				       BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				       BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				       BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				       BUS_BW_LEVEL_9},
+	[QCA_WLAN_802_11_MODE_11AX] = {BUS_BW_LEVEL_NONE, BUS_BW_LEVEL_9,
+				       BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				       BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				       BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				       BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				       BUS_BW_LEVEL_9},
+	[QCA_WLAN_802_11_MODE_11BE] = {BUS_BW_LEVEL_NONE, BUS_BW_LEVEL_9,
+				       BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				       BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				       BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				       BUS_BW_LEVEL_9, BUS_BW_LEVEL_9,
+				       BUS_BW_LEVEL_9},
 };
 
 /**
@@ -174,11 +175,11 @@ bbm_convert_to_pld_bus_lvl(enum bus_bw_level vote_lvl)
 	case BUS_BW_LEVEL_8:
 		return PLD_BUS_WIDTH_ULTRA_HIGH;
 	case BUS_BW_LEVEL_9:
-		return PLD_BUS_WIDTH_FAST;
+		return PLD_BUS_WIDTH_SUPER_HIGH;
 	case BUS_BW_LEVEL_10:
-		return PLD_BUS_WIDTH_SUPER_FAST;
+		return PLD_BUS_WIDTH_FAST;
 	case BUS_BW_LEVEL_11:
-		return PLD_BUS_WIDTH_MAX;
+		return PLD_BUS_WIDTH_SUPER_FAST;
 	case BUS_BW_LEVEL_NONE:
 	default:
 		return PLD_BUS_WIDTH_NONE;
@@ -799,6 +800,9 @@ static inline void dp_low_tput_gro_flush_skip_handler(
 				dp_rx_gro_flush_ind(soc, i,
 						    DP_RX_GRO_NORMAL_FLUSH);
 			}
+
+			dp_rx_gro_flush_dal_threads(soc,
+						    DP_RX_GRO_NORMAL_FLUSH);
 		}
 
 		dp_ctx->bus_low_vote_cnt = 0;
@@ -1647,12 +1651,12 @@ static void dp_pld_request_bus_bandwidth(struct wlan_dp_psoc_context *dp_ctx,
 		tput_level = TPUT_LEVEL_VERY_HIGH;
 	} else if (total_pkts > dp_ctx->dp_cfg.bus_bw_super_fast_threshold) {
 		next_vote_level = PLD_BUS_WIDTH_SUPER_FAST;
-		tput_level = TPUT_LEVEL_SUPER_HIGH;
+		tput_level = TPUT_LEVEL_SUPER_FAST;
 	} else if (total_pkts > dp_ctx->dp_cfg.bus_bw_fast_threshold) {
 		next_vote_level = PLD_BUS_WIDTH_FAST;
-		tput_level = TPUT_LEVEL_SUPER_HIGH;
+		tput_level = TPUT_LEVEL_FAST;
 	} else if (total_pkts > dp_ctx->dp_cfg.bus_bw_super_high_threshold) {
-		next_vote_level = PLD_BUS_WIDTH_MAX;
+		next_vote_level = PLD_BUS_WIDTH_SUPER_HIGH;
 		tput_level = TPUT_LEVEL_SUPER_HIGH;
 	} else if (total_pkts > dp_ctx->dp_cfg.bus_bw_ultra_high_threshold) {
 		next_vote_level = PLD_BUS_WIDTH_ULTRA_HIGH;
@@ -1684,10 +1688,10 @@ static void dp_pld_request_bus_bandwidth(struct wlan_dp_psoc_context *dp_ctx,
 	 * for other cases, follow general voting logic
 	 */
 	if (!dp_ipa_is_fw_wdi_activated(dp_ctx) &&
-	    policy_mgr_is_current_hwmode_dbs(dp_ctx->psoc) &&
+	    policy_mgr_dbs_multi_vdev_on_diff_mac(dp_ctx->psoc) &&
 	    (total_pkts > dp_ctx->dp_cfg.bus_bw_dbs_threshold) &&
 	    (tput_level < TPUT_LEVEL_SUPER_HIGH)) {
-		next_vote_level = PLD_BUS_WIDTH_MAX;
+		next_vote_level = PLD_BUS_WIDTH_SUPER_HIGH;
 		tput_level = TPUT_LEVEL_SUPER_HIGH;
 	}
 
@@ -1696,6 +1700,21 @@ static void dp_pld_request_bus_bandwidth(struct wlan_dp_psoc_context *dp_ctx,
 	dp_bbm_apply_independent_policy(dp_ctx->psoc, &param);
 
 	dp_rtpm_tput_policy_apply(dp_ctx, tput_level);
+
+	/* PCIe LP voting for FAST throughput transitions */
+	if (tput_level >= TPUT_LEVEL_FAST &&
+	    prev_tput_level < TPUT_LEVEL_FAST) {
+		/* Vote for PCIe LP prevent when transitioning to FAST TPUT */
+		if (hif_prevent_link_low_power_states(hif_ctx))
+			dp_info("Failed to prevent PCIe link low power states");
+		else
+			dp_info("PCIe LP prevent vote applied for FAST TPUT");
+	} else if (tput_level < TPUT_LEVEL_FAST &&
+		   prev_tput_level >= TPUT_LEVEL_FAST) {
+		/* Remove PCIe LP vote when transitioning below FAST TPUT */
+		hif_allow_link_low_power_states(hif_ctx);
+		dp_info("PCIe LP vote removed for below FAST TPUT");
+	}
 
 	dptrace_high_tput_req =
 			next_vote_level > PLD_BUS_WIDTH_IDLE ? true : false;
@@ -2088,6 +2107,9 @@ static void __dp_bus_bw_work_handler(struct wlan_dp_psoc_context *dp_ctx)
 
 	if (dp_ctx->is_suspend)
 		return;
+
+	if (soc)
+		cdp_trigger_page_pool_shrink(soc, OL_TXRX_PDEV_ID);
 
 	bw_interval_us = dp_ctx->dp_cfg.bus_bw_compute_interval * 1000;
 

@@ -1720,6 +1720,24 @@ struct hdd_priv_data {
 	int total_len;
 };
 
+/*
+ * struct hdd_wds_ext - hdd wds extended data
+ * @netdev: pointer to own net device
+ * @parent_netdev: pointer to parent net device
+ * @peer_id: peer id of wds sta
+ * @peer_mac_addr: mac address of wds sta
+ * @wiphy: pointer to wiphy structure
+ * @wdev: wireless device structure
+ */
+struct hdd_wds_ext {
+	struct net_device *netdev;
+	struct net_device *parent_netdev;
+	uint16_t peer_id;
+	uint8_t peer_mac_addr[QDF_MAC_ADDR_SIZE];
+	struct wiphy *wiphy;
+	struct wireless_dev wdev;
+};
+
 #define  MAX_MOD_LOGLEVEL 10
 struct fw_log_info {
 	uint8_t enable;
@@ -2287,6 +2305,7 @@ struct hdd_tx_powerboost {
  * @twt_en_dis_work: work to send twt enable/disable cmd on MCC/SCC concurrency
  * @is_wifi3_0_target:
  * @dump_in_progress: Stores value of dump in progress
+ * @enhance_chipset_logging: To know whether userspace caching is supported
  * @is_drv_dump_in_progress_valid: Is dump_inprogress sysfs node is valid
  * @max_chipset_log_size_enable: ini flag to enable/disable max_chipset_log_size
  * @max_chipset_log_size: Stores max chipset log size value
@@ -2574,6 +2593,7 @@ struct hdd_context {
 #endif
 	bool is_wifi3_0_target;
 	bool dump_in_progress;
+	bool enhance_chipset_logging;
 	bool is_drv_dump_in_progress_valid;
 	bool max_chipset_log_size_enable;
 	uint16_t max_chipset_log_size;
@@ -3278,6 +3298,22 @@ struct wlan_hdd_link_info *
 hdd_get_link_info_by_link_addr(struct hdd_context *hdd_ctx,
 			       struct qdf_mac_addr *link_addr);
 
+/**
+ * hdd_get_link_info_by_mac_and_vdev_for_adapter() - Get link info by MAC and vdev ID
+ * @adapter: adapter reference
+ * @mac_addr: MAC address to match
+ * @vdev_id: Vdev ID to match
+ *
+ * Find link_info that matches both MAC address and vdev_id.
+ * This is more robust than matching MAC address alone.
+ *
+ * Return: Pointer to link_info on success, NULL on failure
+ */
+struct wlan_hdd_link_info *
+hdd_get_link_info_by_mac_and_vdev_for_adapter(struct hdd_adapter *adapter,
+					      struct qdf_mac_addr *mac_addr,
+					      uint8_t vdev_id);
+
 struct hdd_adapter *hdd_get_adapter_by_macaddr(struct hdd_context *hdd_ctx,
 					       tSirMacAddr mac_addr);
 
@@ -3473,6 +3509,38 @@ void hdd_set_station_ops(struct net_device *dev);
  * Return: Pointer to net_device or NULL
  */
 struct net_device *hdd_wdev_get_netdev(struct wireless_dev *wdev);
+
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 17, 0)) || defined(WITH_BACKPORTS)
+/**
+ * hdd_alloc_netdev_mqs - Wrapper function of alloc_netdev_mqs
+ * @sizeof_priv: size of private data
+ * @name: device name
+ * @name_assign_type: origin of device name
+ * @setup: callback to initialize device
+ * @txqs: tx queue size
+ * @rxqs: rx queue size
+ *
+ * Return: Net device pointer
+ */
+static inline struct net_device *
+hdd_alloc_netdev_mqs(int sizeof_priv, const char *name,
+		     unsigned char name_assign_type,
+		     void (*setup)(struct net_device *),
+		     unsigned int txqs, unsigned int rxqs)
+{
+	return alloc_netdev_mqs(sizeof_priv, name, name_assign_type,
+				setup, txqs, rxqs);
+}
+#else
+static inline struct net_device *
+hdd_alloc_netdev_mqs(int sizeof_priv, const char *name,
+		     unsigned char name_assign_type,
+		     void (*setup)(struct net_device *),
+		     unsigned int txqs, unsigned int rxqs)
+{
+	return alloc_netdev_mqs(sizeof_priv, name, setup, txqs, rxqs);
+}
+#endif
 
 /**
  * wlan_hdd_get_intf_addr() - Get address for the interface
@@ -3707,6 +3775,38 @@ void wlan_hdd_auto_shutdown_enable(struct hdd_context *hdd_ctx, bool enable);
 static inline void
 wlan_hdd_auto_shutdown_enable(struct hdd_context *hdd_ctx, bool enable)
 {
+}
+#endif
+
+#ifdef QCA_SUPPORT_WDS_EXTENDED
+/**
+ * wlan_hdd_wdev_is_ap_vlan() - Check if wireless device is AP VLAN type
+ * @wdev: Pointer to wireless device structure
+ *
+ * This function checks if the given wireless device is of type AP VLAN.
+ * AP VLAN interfaces are used for WDS (Wireless Distribution System)
+ * extended functionality to support 4-address frame format.
+ *
+ * Return: true if the device is AP VLAN type, false otherwise
+ */
+static inline bool wlan_hdd_wdev_is_ap_vlan(struct wireless_dev *wdev)
+{
+	return wdev->iftype == NL80211_IFTYPE_AP_VLAN;
+}
+#else
+/**
+ * wlan_hdd_wdev_is_ap_vlan() - Check if wireless device is AP VLAN type
+ * @wdev: Pointer to wireless device structure
+ *
+ * This function checks if the given wireless device is of type AP VLAN.
+ * When QCA_SUPPORT_WDS_EXTENDED is not enabled, this function always
+ * returns false as AP VLAN functionality is not supported.
+ *
+ * Return: false (AP VLAN not supported when WDS extended is disabled)
+ */
+static inline bool wlan_hdd_wdev_is_ap_vlan(struct wireless_dev *wdev)
+{
+	return false;
 }
 #endif
 
@@ -5838,7 +5938,8 @@ hdd_link_switch_vdev_mac_addr_update(int32_t ieee_old_link_id,
 /**
  * hdd_roam_vdev_mac_addr_update() - API to update OSIF/HDD on VDEV
  * mac addr update due to roaming.
- * @vdev: vdev pointer
+ * @primary_vdev: VDEV undergoing roaming
+ * @vdev_id: vdev ID for which the HDD MAC address needs to be updated
  * @old_self_mac: Current self link mac of VDEV
  * @new_self_mac: New self link mac of VDEV
  *
@@ -5848,7 +5949,8 @@ hdd_link_switch_vdev_mac_addr_update(int32_t ieee_old_link_id,
  *
  * Return: QDF_STATUS
  */
-QDF_STATUS hdd_roam_vdev_mac_addr_update(struct wlan_objmgr_vdev *vdev,
+QDF_STATUS hdd_roam_vdev_mac_addr_update(struct wlan_objmgr_vdev *primary_vdev,
+					 uint8_t vdev_id,
 					 struct qdf_mac_addr *old_self_mac,
 					 struct qdf_mac_addr *new_self_mac);
 
@@ -5888,8 +5990,7 @@ hdd_get_link_info_by_ieee_link_id(struct hdd_adapter *adapter,
 
 QDF_STATUS
 hdd_adapter_update_links_on_link_switch(struct wlan_hdd_link_info *cur_link_info,
-					struct wlan_hdd_link_info *new_link_info,
-					bool is_roam);
+					struct wlan_hdd_link_info *new_link_info);
 #else
 static inline struct wlan_hdd_link_info *
 hdd_get_link_info_by_ieee_link_id(struct hdd_adapter *adapter,
@@ -5900,8 +6001,7 @@ hdd_get_link_info_by_ieee_link_id(struct hdd_adapter *adapter,
 
 static inline QDF_STATUS
 hdd_adapter_update_links_on_link_switch(struct wlan_hdd_link_info *cur_link_info,
-					struct wlan_hdd_link_info *new_link_info,
-					bool is_roam)
+					struct wlan_hdd_link_info *new_link_info)
 {
 	return QDF_STATUS_SUCCESS;
 }
