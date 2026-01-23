@@ -157,7 +157,8 @@ QDF_STATUS mlme_register_vdev_mgr_ops(struct vdev_mlme_obj *vdev_mlme)
 
 	if (mlme_is_vdev_in_beaconning_mode(vdev->vdev_mlme.vdev_opmode))
 		vdev_mlme->ops = &ap_mlme_ops;
-	else if (vdev->vdev_mlme.vdev_opmode == QDF_MONITOR_MODE)
+	else if (vdev->vdev_mlme.vdev_opmode == QDF_MONITOR_MODE ||
+		 vdev->vdev_mlme.vdev_opmode == QDF_PASSTHRU_MODE)
 		vdev_mlme->ops = &mon_mlme_ops;
 	else
 		vdev_mlme->ops = &sta_mlme_ops;
@@ -411,7 +412,7 @@ void mlme_sr_update(struct wlan_objmgr_vdev *vdev, bool enable)
 	}
 
 	if (!wlan_vdev_mlme_get_he_spr_enabled(vdev)) {
-		mlme_err("Spatial Reuse disabled for vdev_id: %d", vdev_id);
+		mlme_debug("Spatial Reuse disabled for vdev_id: %d", vdev_id);
 		goto err;
 	}
 
@@ -1056,8 +1057,8 @@ QDF_STATUS mlme_set_chan_switch_in_progress(struct wlan_objmgr_vdev *vdev,
 	mlme_priv->chan_switch_in_progress = val;
 	mlo_set_chan_switch_in_progress(vdev, val);
 
-	mlme_legacy_info("Set chan_switch_in_progress: %d vdev %d",
-			 val, wlan_vdev_get_id(vdev));
+	mlme_legacy_debug("Set chan_switch_in_progress: %d vdev %d",
+			  val, wlan_vdev_get_id(vdev));
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -1767,6 +1768,9 @@ static QDF_STATUS mlme_get_vdev_types(enum QDF_OPMODE mode, uint8_t *type,
 	case QDF_NAN_DISC_MODE:
 		*type = WLAN_VDEV_MLME_TYPE_NAN;
 		break;
+	case QDF_PASSTHRU_MODE:
+		*type = WLAN_VDEV_MLME_TYPE_PASSTHRU;
+		break;
 	default:
 		mlme_err("Invalid device mode %d", mode);
 		status = QDF_STATUS_E_INVAL;
@@ -2075,7 +2079,7 @@ static QDF_STATUS mon_mlme_vdev_up_send(struct vdev_mlme_obj *vdev_mlme,
  * @data: event data
  * @is_disconnect_legacy_only: flag to indicate legacy disconnect
  *
- * montior mode no connected peers, only do VDEV state transition.
+ * monitor mode no connected peers, only do VDEV state transition.
  *
  * Return: QDF_STATUS
  */
@@ -2135,6 +2139,14 @@ static QDF_STATUS mon_mlme_vdev_stop_send(struct vdev_mlme_obj *vdev_mlme,
 	return wma_mon_mlme_vdev_stop_send(vdev_mlme, data_len, data);
 }
 
+static QDF_STATUS mon_mlme_vdev_stop_resp(struct vdev_mlme_obj *vdev_mlme,
+					  struct vdev_stop_response *rsp)
+{
+	mlme_legacy_debug("vdev id = %d",
+			  vdev_mlme->vdev->vdev_objmgr.vdev_id);
+	return wma_mon_mlme_vdev_stop_resp(vdev_mlme);
+}
+
 /**
  * mon_mlme_vdev_down_send() - callback to send vdev down req
  * @vdev_mlme: vdev mlme object
@@ -2148,17 +2160,18 @@ static QDF_STATUS mon_mlme_vdev_stop_send(struct vdev_mlme_obj *vdev_mlme,
 static QDF_STATUS mon_mlme_vdev_down_send(struct vdev_mlme_obj *vdev_mlme,
 					  uint16_t data_len, void *data)
 {
-	mlme_legacy_debug("vdev id = %d",
-			  vdev_mlme->vdev->vdev_objmgr.vdev_id);
-	return wma_mon_mlme_vdev_down_send(vdev_mlme, data_len, data);
-}
+	QDF_STATUS status;
 
-static QDF_STATUS mon_mlme_vdev_stop_resp(struct vdev_mlme_obj *vdev_mlme,
-					  struct vdev_stop_response *rsp)
-{
 	mlme_legacy_debug("vdev id = %d",
 			  vdev_mlme->vdev->vdev_objmgr.vdev_id);
-	return wma_mon_mlme_vdev_stop_resp(vdev_mlme);
+
+	status = wma_mon_mlme_vdev_down_send(vdev_mlme, data_len, data);
+
+	if (QDF_IS_STATUS_ERROR(status) &&
+	    wlan_vdev_mlme_get_opmode(vdev_mlme->vdev))
+		mon_mlme_vdev_stop_resp(vdev_mlme, NULL);
+
+	return status;
 }
 
 static void mon_mlme_vdev_down(struct vdev_mlme_obj *vdev_mlme)
@@ -2515,6 +2528,7 @@ bool mlme_vdev_uses_self_peer(uint32_t vdev_type, uint32_t vdev_subtype)
 
 	case WMI_VDEV_TYPE_MONITOR:
 	case WMI_VDEV_TYPE_OCB:
+	case WMI_VDEV_TYPE_WIFI_PASSTHRU:
 		return true;
 
 	default:

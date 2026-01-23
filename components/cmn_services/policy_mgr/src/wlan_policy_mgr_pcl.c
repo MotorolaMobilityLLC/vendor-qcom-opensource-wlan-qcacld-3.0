@@ -60,6 +60,7 @@ first_connection_pcl_table[PM_MAX_NUM_OF_MODE]
 	[PM_P2P_GO_MODE] = {PM_5G,   PM_5G,   PM_5G  },
 	[PM_NAN_DISC_MODE] = {PM_5G, PM_5G, PM_5G},
 	[PM_LL_LT_SAP_MODE] = {PM_5G, PM_5G, PM_5G},
+	[PM_PASSTHRU_MODE] = {PM_NONE, PM_NONE, PM_NONE},
 };
 
 pm_dbs_pcl_second_connection_table_type
@@ -2625,6 +2626,11 @@ enum policy_mgr_one_connection_mode
 			index = PM_NAN_DISC_24_2x2;
 	} else if (PM_LL_LT_SAP_MODE == pm_conc_connection_list[0].mode) {
 		index = PM_LL_LT_SAP_5_2x2;
+	} else if (PM_PASSTHRU_MODE == pm_conc_connection_list[0].mode) {
+		if (WLAN_REG_IS_24GHZ_CH_FREQ(pm_conc_connection_list[0].freq))
+			index = PM_PASSTHRU_24_1x1_2x2;
+		else
+			index = PM_PASSTHRU_5_1x1_2x2;
 	}
 
 	policy_mgr_debug("mode:%d freq:%d chain:%d index:%d",
@@ -3708,7 +3714,7 @@ policy_mgr_get_index_for_3_given_freq_dbs(
 	}
 
 	/*
-	 * If freq1 and freq2 are on same band and freq3 is on differet band and
+	 * If freq1 and freq2 are on same band and freq3 is on different band and
 	 * is not sharing mac with any SAP. STA on same band is handled above,
 	 * so both SAP on same band mean STA cannot be on same band. This can
 	 * happen if SBS is not enabled.
@@ -3883,7 +3889,7 @@ policy_mgr_get_index_for_ml_sta_sap_dbs(
 	}
 
 	/*
-	 * If ML STA is MCC and SAP is on differet band and is not sharing mac
+	 * If ML STA is MCC and SAP is on different band and is not sharing mac
 	 * with any link. SAP on same band is handled above, so ML STA on same
 	 * band mean SAP cannot be on same band. This can happen if SBS is not
 	 * enabled.

@@ -261,6 +261,7 @@
 #include "wifi_pos_pasn_api.h"
 #include "wlan_cp_stats_ucfg_api.h"
 #include "qdf_wakelock_debug.h"
+#include "wlan_hdd_wondertap.h"
 
 #ifdef MULTI_CLIENT_LL_SUPPORT
 #define WLAM_WLM_HOST_DRIVER_PORT_ID 0xFFFFFF
@@ -894,7 +895,7 @@ int hdd_validate_channel_and_bandwidth(struct hdd_adapter *adapter,
 						0, &ch_params,
 						REG_CURRENT_PWR_MODE);
 	if (ch_params.ch_width == CH_WIDTH_MAX) {
-		hdd_err("failed to get max bandwdith for %d", chan_freq);
+		hdd_err("failed to get max bandwidth for %d", chan_freq);
 		return -EINVAL;
 	}
 	if (WLAN_REG_IS_24GHZ_CH_FREQ(chan_freq)) {
@@ -4047,6 +4048,7 @@ int hdd_start_adapter(struct hdd_adapter *adapter, bool rtnl_held)
 
 	switch (device_mode) {
 	case QDF_MONITOR_MODE:
+	case QDF_PASSTHRU_MODE:
 		ret = hdd_start_station_adapter(adapter);
 		if (ret)
 			goto err_start_adapter;
@@ -7044,7 +7046,7 @@ hdd_set_derived_multicast_list(struct wlan_objmgr_psoc *psoc,
 }
 
 static uint64_t last_set_multcast_ts;
-/* do not accept new set multcast request if less than 100 ms interval */
+/* do not accept new set multicast request if less than 100 ms interval */
 #define MIN_INTERVAL_SET_MULTCAST_US 100000
 
 /**
@@ -7500,6 +7502,23 @@ static void hdd_set_mon_ops(struct net_device *dev)
 }
 #endif
 
+#ifdef DRIVER_PASSTHRU_MODE
+static const struct net_device_ops wlan_passthrough_ops = {
+		.ndo_start_xmit = hdd_hard_start_xmit_passthru,
+		.ndo_tx_timeout = hdd_tx_timeout,
+		.ndo_get_stats = hdd_get_stats,
+};
+
+static inline void hdd_set_passthrough_ops(struct net_device *dev)
+{
+	dev->netdev_ops = &wlan_passthrough_ops;
+}
+#else
+static inline void hdd_set_passthrough_ops(struct net_device *dev)
+{
+}
+#endif
+
 #ifdef WLAN_FEATURE_PKT_CAPTURE
 /* Packet Capture mode net_device_ops, does not Tx and most of operations. */
 static const struct net_device_ops wlan_pktcapture_drv_ops = {
@@ -7570,15 +7589,28 @@ hdd_alloc_station_adapter(struct hdd_context *hdd_ctx, tSirMacAddr mac_addr,
 	struct hdd_adapter *adapter;
 	QDF_STATUS qdf_status;
 	uint8_t latency_level;
+	unsigned int num_tx_queues;
+
+	switch (session_type) {
+	case QDF_STA_MODE:
+		num_tx_queues = NDP_NUM_TX_QUEUES;
+		break;
+	case QDF_PASSTHRU_MODE:
+		num_tx_queues = 1;
+		break;
+	default:
+		num_tx_queues = NUM_TX_QUEUES;
+		break;
+	}
 
 	/* cfg80211 initialization and registration */
 	dev = hdd_alloc_netdev_mqs(sizeof(*adapter), name,
 				   name_assign_type,
 				   ((cds_get_conparam() == QDF_GLOBAL_MONITOR_MODE ||
-				     wlan_hdd_is_session_type_monitor(session_type)) ?
+				    wlan_hdd_is_session_type_monitor(session_type) ||
+				    session_type == QDF_PASSTHRU_MODE) ?
 				    hdd_mon_mode_ether_setup : ether_setup),
-				   ((session_type == QDF_STA_MODE) ?
-				    NDP_NUM_TX_QUEUES : NUM_TX_QUEUES),
+				   num_tx_queues,
 				   NUM_RX_QUEUES);
 
 	if (!dev) {
@@ -7622,6 +7654,8 @@ hdd_alloc_station_adapter(struct hdd_context *hdd_ctx, tSirMacAddr mac_addr,
 		if (ucfg_mlme_is_sta_mon_conc_supported(hdd_ctx->psoc) ||
 		    ucfg_dp_is_local_pkt_capture_enabled(hdd_ctx->psoc))
 			hdd_set_mon_ops(adapter->dev);
+	} else if (session_type == QDF_PASSTHRU_MODE) {
+		hdd_set_passthrough_ops(adapter->dev);
 	} else {
 		hdd_set_station_ops(adapter->dev);
 	}
@@ -8756,6 +8790,7 @@ void hdd_deinit_session(struct hdd_adapter *adapter)
 	case QDF_P2P_DEVICE_MODE:
 	case QDF_NDI_MODE:
 	case QDF_NAN_DISC_MODE:
+	case QDF_PASSTHRU_MODE:
 	{
 		hdd_deinit_station_mode(adapter);
 		break;
@@ -9920,6 +9955,7 @@ struct hdd_adapter *hdd_open_adapter(struct hdd_context *hdd_ctx,
 	case QDF_NDI_MODE:
 	case QDF_MONITOR_MODE:
 	case QDF_NAN_DISC_MODE:
+	case QDF_PASSTHRU_MODE:
 		adapter = hdd_alloc_station_adapter(hdd_ctx, mac_addr,
 						    name_assign_type,
 						    iface_name, session_type);
@@ -10102,6 +10138,7 @@ struct hdd_adapter *hdd_open_adapter(struct hdd_context *hdd_ctx,
 		qdf_atomic_init(
 			&adapter->net_dev_hold_ref_count[NET_DEV_HOLD_ID_MAX]);
 
+	qdf_atomic_init(&adapter->is_probe_peer_pending);
 	/* Add it to the hdd's session list. */
 	status = hdd_add_adapter_back(hdd_ctx, adapter);
 	if (QDF_STATUS_SUCCESS != status)
@@ -10612,7 +10649,8 @@ static void hdd_stop_station_adapter(struct hdd_adapter *adapter)
 
 		if (mode == QDF_NDI_MODE)
 			hdd_stop_and_cleanup_ndi(link_info);
-		else if (!hdd_cm_is_disconnected(link_info))
+		else if (!hdd_cm_is_disconnected(link_info) &&
+			 mode != QDF_PASSTHRU_MODE)
 			hdd_sta_disconnect_and_cleanup(link_info);
 
 		hdd_reset_scan_operation(link_info);
@@ -10674,13 +10712,14 @@ wlan_hdd_delete_mon_link(struct hdd_adapter *adapter,
 
 	status = hdd_monitor_mode_vdev_status(adapter);
 	if (QDF_IS_STATUS_ERROR(status))
-		hdd_err_rl("stop failed montior mode");
+		hdd_err_rl("stop failed monitor mode");
 
 	status = qdf_event_reset(&adapter->qdf_monitor_mode_vdev_stop_event);
 	if (QDF_IS_STATUS_ERROR(status))
 		hdd_err_rl("failed to reinit vdev stop event");
 
-	sme_delete_mon_session(hdd_ctx->mac_handle, link_info->vdev_id);
+	sme_delete_pe_session(hdd_ctx->mac_handle, link_info->vdev_id,
+			      QDF_MONITOR_MODE);
 
 	/* block until vdev stop success*/
 	status =
@@ -10715,7 +10754,7 @@ static int hdd_stop_mon_adapter(struct hdd_adapter *adapter)
 	hdd_adapter_deregister_fc(adapter);
 	status = hdd_disable_monitor_mode();
 	if (QDF_IS_STATUS_ERROR(status))
-		hdd_err_rl("datapath reset failed for montior mode");
+		hdd_err_rl("datapath reset failed for monitor mode");
 
 	ucfg_mlme_is_imps_enabled(hdd_ctx->psoc, &is_imps_enabled);
 	hdd_set_idle_ps_config(hdd_ctx, is_imps_enabled);
@@ -10745,7 +10784,7 @@ static void hdd_stop_sap_go_per_link(struct wlan_hdd_link_info *link_info)
 	if (mode == QDF_SAP_MODE) {
 		wlan_hdd_scan_abort(link_info);
 		hdd_abort_ongoing_sta_connection(hdd_ctx);
-		/* Diassociate with all the peers before stop ap post */
+		/* Disassociate with all the peers before stop ap post */
 		if (qdf_atomic_test_bit(SOFTAP_BSS_STARTED,
 					link_info->link_flags)) {
 			if (wlan_hdd_del_station(adapter, NULL))
@@ -10930,7 +10969,11 @@ QDF_STATUS hdd_stop_adapter_ext(struct hdd_context *hdd_ctx,
 	case QDF_NDI_MODE:
 	case QDF_P2P_DEVICE_MODE:
 	case QDF_NAN_DISC_MODE:
+	case QDF_PASSTHRU_MODE:
 		hdd_stop_station_adapter(adapter);
+
+		if (adapter->device_mode == QDF_PASSTHRU_MODE)
+			hdd_set_idle_ps_config(hdd_ctx, true);
 		break;
 	case QDF_MONITOR_MODE:
 		status = hdd_stop_mon_adapter(adapter);
@@ -11296,7 +11339,7 @@ static inline bool wlan_hdd_is_mon_channel_bw_valid(enum phy_ch_width ch_width)
 #endif
 
 /*
- * wlan_hdd_mon_adjust_freq_seq() - Check and update frequecy sequence
+ * wlan_hdd_mon_adjust_freq_seq() - Check and update frequency sequence
  * @adapter: adapter handle
  * mon_link_info: Monitor link info handle
  *
@@ -11430,7 +11473,7 @@ int wlan_hdd_validate_mon_params(struct hdd_adapter *adapter,
 			}
 
 			if (hdd_get_conparam() != QDF_GLOBAL_MONITOR_MODE) {
-				hdd_err("Curret mode is not Global monitor mode");
+				hdd_err("Current mode is not Global monitor mode");
 				return -EINVAL;
 			}
 
@@ -18613,7 +18656,7 @@ int hdd_configure_cds(struct hdd_context *hdd_ctx)
 		goto cds_disable;
 
 	/*
-	 * Donot disable rx offload on concurrency for lithium and
+	 * Do not disable rx offload on concurrency for lithium and
 	 * beryllium based targets
 	 */
 	if (!hdd_ctx->is_wifi3_0_target)
@@ -19452,7 +19495,7 @@ int hdd_wlan_startup(struct hdd_context *hdd_ctx)
 
 	errno = hdd_initialize_mac_address(hdd_ctx);
 	if (errno) {
-		hdd_err("MAC initializtion failed: %d", errno);
+		hdd_err("MAC initialization failed: %d", errno);
 		goto unregister_wiphy;
 	}
 
@@ -19808,8 +19851,9 @@ int hdd_register_cb(struct hdd_context *hdd_ctx)
 					   hdd_common_roam_callback);
 
 	sme_set_roam_scan_ch_event_cb(mac_handle, hdd_get_roam_scan_ch_cb);
-	status = sme_set_monitor_mode_cb(mac_handle,
-					 hdd_sme_monitor_mode_callback);
+	status = sme_set_op_mode_cb(mac_handle,
+				    hdd_sme_monitor_mode_callback,
+				    hdd_sme_passthrough_mode_callback);
 	if (QDF_IS_STATUS_ERROR(status))
 		hdd_err_rl("Register monitor mode callback failed");
 
@@ -20317,6 +20361,15 @@ bool hdd_is_any_adapter_connected(struct hdd_context *hdd_ctx)
 
 			if (adapter->device_mode == QDF_NDI_MODE &&
 			    hdd_cm_is_vdev_associated(link_info)) {
+				hdd_adapter_dev_put_debug(adapter, dbgid);
+				if (next_adapter)
+					hdd_adapter_dev_put_debug(next_adapter,
+								  dbgid);
+				return true;
+			}
+
+			if (adapter->device_mode == QDF_PASSTHRU_MODE &&
+			    netif_carrier_ok(adapter->dev)) {
 				hdd_adapter_dev_put_debug(adapter, dbgid);
 				if (next_adapter)
 					hdd_adapter_dev_put_debug(next_adapter,
@@ -22408,7 +22461,7 @@ EXPORT_SYMBOL(hdd_driver_load);
 #endif
 
 /**
- * hdd_distroy_wifi_root_obj_sysfs_files() - Distroy wifi root object sysfs
+ * hdd_distroy_wifi_root_obj_sysfs_files() - Destroy wifi root object sysfs
  * files and wifi root object
  *
  * Return: none
@@ -22593,7 +22646,7 @@ static void hdd_sysfs_cleanup(void)
  * wlan_init_sysfs() - Creates the sysfs to be invoked when the fs is
  * ready
  *
- * This is creates the syfs entry boot_wlan. Which shall be invoked
+ * This is creates the sysfs entry boot_wlan. Which shall be invoked
  * when the filesystem is ready.
  *
  * QDF API cannot be used here since this function is called even before

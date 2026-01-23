@@ -162,6 +162,11 @@ enum wlan_dp_stc_evict_code {
 	DP_EVICT_SUCCESS_CODE_3,
 };
 
+/*
+ * NOTE: When updating this value, also update the hardcoded quota macros
+ * in wlan_dp_stc.c: DP_STC_BASE_QUOTA, DP_STC_QUOTA_HIGH_USAGE,
+ * DP_STC_QUOTA_MEDIUM_USAGE, DP_STC_QUOTA_LOW_USAGE
+ */
 #define DP_STC_SAMPLE_FLOWS_MAX 128
 #define DP_STC_SAMPLE_BIDI_FLOW_MAX 96
 #define DP_STC_SAMPLE_RX_FLOW_MAX 32
@@ -200,6 +205,7 @@ enum dp_stc_classified_state {
 /**
  * enum wlan_stc_sampling_state - Sampling state
  * @WLAN_DP_SAMPLING_STATE_INIT: init state
+ * @WLAN_DP_SAMPLING_STATE_PROVISIONAL: provisional state (0.5s-3s settling)
  * @WLAN_DP_SAMPLING_STATE_FLOW_ADDED: flow added for sampling
  * @WLAN_DP_SAMPLING_STATE_SAMPLING_START: sampling started
  * @WLAN_DP_SAMPLING_STATE_SAMPLING_BURST_STATS_1: Sampling burst stats stage 1
@@ -211,6 +217,7 @@ enum dp_stc_classified_state {
  */
 enum wlan_stc_sampling_state {
 	WLAN_DP_SAMPLING_STATE_INIT,
+	WLAN_DP_SAMPLING_STATE_PROVISIONAL,
 	WLAN_DP_SAMPLING_STATE_FLOW_ADDED,
 	WLAN_DP_SAMPLING_STATE_SAMPLING_START,
 	WLAN_DP_SAMPLING_STATE_SAMPLING_BURST_STATS_1,
@@ -225,9 +232,9 @@ enum wlan_stc_sampling_state {
 #define WLAN_DP_SAMPLING_CANDIDATE_VALID BIT(0)
 #define WLAN_DP_SAMPLING_CANDIDATE_TX_FLOW_VALID BIT(1)
 #define WLAN_DP_SAMPLING_CANDIDATE_RX_FLOW_VALID BIT(2)
-#define WLAN_DP_SAMPLING_CANDIDATE_STAGE_1 BIT(3)
-#define WLAN_DP_SAMPLING_CANDIDATE_STAGE_2 BIT(4)
-#define WLAN_DP_SAMPLING_CANDIDATE_STAGE_3 BIT(5)
+#define WLAN_DP_SAMPLING_CANDIDATE_STAGE_1 BIT(5)
+#define WLAN_DP_SAMPLING_CANDIDATE_STAGE_2 BIT(6)
+#define WLAN_DP_SAMPLING_CANDIDATE_STAGE_3 BIT(7)
 
 enum wlan_dp_flow_dir {
 	WLAN_DP_FLOW_DIR_INVALID,
@@ -271,6 +278,7 @@ struct wlan_dp_stc_sampling_candidate {
 #define WLAN_DP_SAMPLING_FLAGS1_TXRX_SAMPLES_SENT BIT(1)
 #define WLAN_DP_SAMPLING_FLAGS1_BURST_SAMPLES_1_SENT BIT(2)
 #define WLAN_DP_SAMPLING_FLAGS1_BURST_SAMPLES_2_SENT BIT(3)
+#define WLAN_DP_SAMPLING_FLAGS1_PROVISIONAL_INIT_DONE BIT(4)
 
 /*
  * struct wlan_dp_stc_sampling_table_entry - Sampling table entry
@@ -292,6 +300,9 @@ struct wlan_dp_stc_sampling_candidate {
  * @tx_flow_metadata: tx flow metadata
  * @rx_flow_metadata: rx flow metadata
  * @tuple_hash: Flow tuple hash
+ * @sampling_start_ts: Timestamp when committed sampling started
+ * @burst_sampling_start_ts: Timestamp when burst sampling started in
+ *                           provisional state
  * @tx_stats_ref: tx window stats reference
  * @rx_stats_ref: rx window stats reference
  * @flow_samples: flow samples
@@ -315,6 +326,7 @@ struct wlan_dp_stc_sampling_table_entry {
 	uint32_t rx_flow_metadata;
 	uint64_t tuple_hash;
 	uint64_t sampling_start_ts;
+	uint64_t burst_sampling_start_ts;
 	struct wlan_dp_stc_txrx_stats tx_stats_ref;
 	struct wlan_dp_stc_txrx_stats rx_stats_ref;
 	struct wlan_dp_stc_flow_samples flow_samples;
@@ -338,18 +350,19 @@ struct wlan_dp_stc_sampling_table {
 
 #define WLAN_DP_STC_TRANSITION_FLAG_SAMPLE 0
 #define WLAN_DP_STC_TRANSITION_FLAG_WIN 1
+#define WLAN_DP_STC_BURST_ONLY_MODE_MARKER 0xFFFF
 
 #define WLAN_DP_STC_NUM_STAGES 3
 #define MAX_STAGE_SAMPLES 5
 
 /* Bit flags for stage validity in wlan_dp_stc_classify_insights */
-#define WLAN_DP_STC_CLASSIFY_INSIGHT_STAGE_1_VALID BIT(0)
-#define WLAN_DP_STC_CLASSIFY_INSIGHT_STAGE_2_VALID BIT(1)
-#define WLAN_DP_STC_CLASSIFY_INSIGHT_STAGE_3_VALID BIT(2)
+#define WLAN_DP_STC_CLASSIFY_INSIGHT_STAGE_1_VALID BIT(5)
+#define WLAN_DP_STC_CLASSIFY_INSIGHT_STAGE_2_VALID BIT(6)
+#define WLAN_DP_STC_CLASSIFY_INSIGHT_STAGE_3_VALID BIT(7)
 
 /**
  * enum wlan_dp_stc_classify_stage - Classification stage indices
- * @WLAN_DP_STC_CLASSIFY_STAGE_1: Valid resuls for stage 1
+ * @WLAN_DP_STC_CLASSIFY_STAGE_1: Valid results for stage 1
  * @WLAN_DP_STC_CLASSIFY_STAGE_2: Valid results for stage 2
  * @WLAN_DP_STC_CLASSIFY_STAGE_3: Valid results for stage 3
  * @WLAN_DP_STC_CLASSIFY_STAGE_MAX: Maximum stage count
@@ -402,8 +415,10 @@ struct wlan_dp_stc_classify_insights {
  * @reclassification_count: Number of reclassification attempts for this flow
  * @flags: Flag for reclassification
  * @pkt_count_last_3sec: Packet count for last 3 seconds (circular buffer)
+ * @time_delta_last_3sec: Time delta for each window in the circular buffer (ns)
  * @pkt_rate_last_update_ts: Last timestamp when packet rate buffer was updated
  * @last_tracked_pkt_count: Reference packet count for rate calculation
+ * @pkt_rate_circular_idx: Circular buffer index for packet rate tracking
  */
 struct wlan_dp_stc_flow_table_entry {
 	uint64_t prev_pkt_arrival_ts;
@@ -424,9 +439,15 @@ struct wlan_dp_stc_flow_table_entry {
 	struct wlan_dp_stc_txrx_stats txrx_stats;
 	struct wlan_dp_stc_txrx_min_max_stats txrx_min_max_stats[DP_STC_TXRX_SAMPLES_MAX][DP_TXRX_SAMPLES_WINDOW_MAX];
 	struct wlan_dp_stc_burst_stats burst_stats;
-	uint8_t reclassification_count;
 	uint8_t flags;
+	/*
+	 * Fields from reclassification_count onwards are preserved during
+	 * first sampling period and used for the reclassification feature
+	 */
+	uint8_t reclassification_count;
+	uint8_t pkt_rate_circular_idx;
 	uint32_t pkt_count_last_3sec[DP_STC_PKT_RATE_WINDOW_COUNT];
+	uint64_t time_delta_last_3sec[DP_STC_PKT_RATE_WINDOW_COUNT];
 	uint64_t pkt_rate_last_update_ts;
 	uint64_t last_tracked_pkt_count;
 	struct wlan_dp_stc_classify_insights classify_results;
@@ -943,6 +964,8 @@ wlan_dp_indicate_flow_add(struct wlan_dp_psoc_context *dp_ctx,
 
 	switch (dir) {
 	case WLAN_DP_FLOW_DIR_TX:
+		qdf_mem_zero(&dp_stc->tx_flow_table->entries[flow_id],
+			     sizeof(struct wlan_dp_stc_flow_table_entry));
 		dp_stc_debug(dp_stc->logmask, "STC: Add TX flow [%u] %s [%s]",
 			     flow_id, dp_print_tuple_to_str(flow_tuple, buf,
 							    BUF_LEN_MAX),
@@ -951,6 +974,8 @@ wlan_dp_indicate_flow_add(struct wlan_dp_psoc_context *dp_ctx,
 							  BUF_LEN_MAX));
 		break;
 	case WLAN_DP_FLOW_DIR_RX:
+		qdf_mem_zero(&dp_stc->rx_flow_table->entries[flow_id],
+			     sizeof(struct wlan_dp_stc_flow_table_entry));
 		dp_stc_debug(dp_stc->logmask, "STC: Add RX flow [%u] %s [%s]",
 			     flow_id, dp_print_tuple_to_str(flow_tuple, buf,
 							    BUF_LEN_MAX),

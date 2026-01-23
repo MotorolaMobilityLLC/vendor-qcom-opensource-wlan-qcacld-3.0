@@ -4475,6 +4475,7 @@ void policy_mgr_set_concurrency_mode(struct wlan_objmgr_psoc *psoc,
 	case QDF_P2P_GO_MODE:
 	case QDF_SAP_MODE:
 	case QDF_MONITOR_MODE:
+	case QDF_PASSTHRU_MODE:
 		pm_ctx->concurrency_mode |= (1 << mode);
 		pm_ctx->no_of_open_sessions[mode]++;
 		break;
@@ -4513,6 +4514,7 @@ void policy_mgr_clear_concurrency_mode(struct wlan_objmgr_psoc *psoc,
 	case QDF_P2P_GO_MODE:
 	case QDF_SAP_MODE:
 	case QDF_MONITOR_MODE:
+	case QDF_PASSTHRU_MODE:
 		pm_ctx->no_of_open_sessions[mode]--;
 		if (!(pm_ctx->no_of_open_sessions[mode]))
 			pm_ctx->concurrency_mode &= (~(1 << mode));
@@ -5181,7 +5183,7 @@ policy_mgr_trigger_roam_on_link_removal(struct wlan_objmgr_vdev *vdev)
  *
  * If MLO_LINK_FORCE_MODE_INACTIVE_NUM force mode with control flag -
  * "dynamic_force_link_num" enabled was sent to firmware,
- * host will need to select same num of links to be dyamic inactive
+ * host will need to select same num of links to be dynamic inactive
  * links. And move corresponding vdevs to disabled policy mgr connection table.
  *
  * Return: void
@@ -5916,6 +5918,7 @@ void policy_mgr_incr_active_session(struct wlan_objmgr_psoc *psoc,
 	case QDF_SAP_MODE:
 	case QDF_NAN_DISC_MODE:
 	case QDF_NDI_MODE:
+	case QDF_PASSTHRU_MODE:
 		pm_ctx->no_of_active_sessions[mode]++;
 		break;
 	default:
@@ -6164,6 +6167,7 @@ QDF_STATUS policy_mgr_decr_active_session(struct wlan_objmgr_psoc *psoc,
 	case QDF_SAP_MODE:
 	case QDF_NAN_DISC_MODE:
 	case QDF_NDI_MODE:
+	case QDF_PASSTHRU_MODE:
 		if (pm_ctx->no_of_active_sessions[mode])
 			pm_ctx->no_of_active_sessions[mode]--;
 		break;
@@ -8291,7 +8295,7 @@ static void policy_mgr_restore_no_force(struct wlan_objmgr_psoc *psoc,
 					MLO_LINK_FORCE_MODE_NO_FORCE,
 					num_mlo, mlo_vdev_lst);
 		/* If concurrency vdev is coming up and force active bitmap
-		 * is present, we need to wait for the respone of no force
+		 * is present, we need to wait for the response of no force
 		 * command.
 		 */
 		if (force_cmd.force_active_bitmap && conc_con_coming_up) {
@@ -8685,7 +8689,7 @@ policy_mgr_handle_ml_sta_link_concurrency(struct wlan_objmgr_psoc *psoc,
 		return QDF_STATUS_E_INVAL;
 
 	/*
-	 * Skip this in case of SAP/P2P Concurrencies, to avoid renable of
+	 * Skip this in case of SAP/P2P Concurrencies, to avoid re-enable of
 	 * the link, disabled by SAP/P2P logic, as this API only consider
 	 * STA specific counts and ignore other counts.
 	 */
@@ -9176,7 +9180,7 @@ policy_mgr_handle_sap_cli_go_ml_sta_up_csa(struct wlan_objmgr_psoc *psoc,
 	/*
 	 * eMLSR API policy_mgr_handle_emlsr_sta_concurrency() takes care of
 	 * eMLSR concurrencies. Currently, eMLSR STA can't operate with any
-	 * cocurrent mode, i.e. one link gets force-disabled when a new
+	 * concurrent mode, i.e. one link gets force-disabled when a new
 	 * concurrecy is coming up.
 	 */
 	if (policy_mgr_is_mlo_in_mode_emlsr(psoc, NULL, NULL)) {
@@ -9229,7 +9233,7 @@ policy_mgr_handle_sap_cli_go_ml_sta_up_csa(struct wlan_objmgr_psoc *psoc,
 enable_link:
 
 	/*
-	 * if no affected link and link can be allowed to enable then renable
+	 * if no affected link and link can be allowed to enable then re-enable
 	 * the disabled link.
 	 */
 	if (policy_mgr_sta_ml_link_enable_allowed(psoc, num_disabled_ml_sta,
@@ -9545,7 +9549,7 @@ policy_mgr_pick_link_vdev_from_inactive_list(
 	policy_mgr_store_and_del_conn_info_by_vdev_id(
 			psoc, wlan_vdev_get_id(vdev),
 			info, &num_del);
-	/* pick one inactive parnter link and make it active */
+	/* pick one inactive partner link and make it active */
 	for (i = 0; i < inactive_vdev_num; i++) {
 		struct wlan_objmgr_vdev *partner_vdev;
 
@@ -9750,7 +9754,7 @@ void policy_mgr_handle_link_removal_on_vdev(struct wlan_objmgr_vdev *vdev)
 		return;
 	}
 
-	/* pick one inactive parnter link and make it active */
+	/* pick one inactive partner link and make it active */
 	if (num_active_ml_sta < num_ml_sta)
 		policy_mgr_pick_link_vdev_from_inactive_list(
 				psoc, vdev, num_disabled_ml_sta,
@@ -9762,7 +9766,7 @@ void policy_mgr_handle_link_removal_on_vdev(struct wlan_objmgr_vdev *vdev)
 		/* find one inactive link can be active, send it to fw with
 		 * the removed link together.
 		 */
-		policy_mgr_debug("active parnter vdev %d, inactive removal vdev %d",
+		policy_mgr_debug("active partner vdev %d, inactive removal vdev %d",
 				 picked_vdev_id, vdev_id);
 		policy_mgr_mlo_sta_set_link_ext(
 				psoc, MLO_LINK_FORCE_REASON_LINK_REMOVAL,
@@ -11094,6 +11098,67 @@ static bool policy_mgr_is_third_conn_sta_p2p_p2p_valid(
 	return true;
 }
 
+#ifdef DRIVER_PASSTHRU_MODE
+static bool
+policy_mgr_allow_passthru_concurrency(struct wlan_objmgr_psoc *psoc,
+				      enum policy_mgr_con_mode mode,
+				      uint32_t ch_freq,
+				      struct policy_mgr_pcl_list *pcl)
+{
+	uint32_t list[MAX_NUMBER_OF_CONC_CONNECTIONS];
+	uint32_t conn_count;
+	uint32_t i;
+
+	conn_count =
+		policy_mgr_mode_specific_connection_count(psoc,
+							  PM_PASSTHRU_MODE,
+							  list);
+
+	if (mode != PM_PASSTHRU_MODE && !conn_count)
+		return true;
+
+	if (mode == PM_PASSTHRU_MODE) {
+		if (!pcl || !pcl->pcl_len)
+			return true;
+
+		for (i = 0; i < pcl->pcl_len; i++) {
+			if (pcl->pcl_list[i] == ch_freq) {
+				policy_mgr_debug("Passthrough mode allowed on %dMhz",
+						 ch_freq);
+				return true;
+			}
+		}
+
+		policy_mgr_debug("Passthrough mode not allowed on %dMhz",
+				 ch_freq);
+		return false;
+	}
+
+	/*
+	 * This would only happen for DBS hw as we would reject inital
+	 * STA connection in case of non-DBS hw.
+	 */
+	if (mode == PM_STA_MODE &&
+	    policy_mgr_2_freq_same_mac_in_dbs(psoc,
+					      pm_conc_connection_list[list[0]].freq,
+					      ch_freq)) {
+		policy_mgr_debug("STA CSA to %dMHz not allowed", ch_freq);
+		return false;
+	}
+
+	return true;
+}
+#else
+static inline bool
+policy_mgr_allow_passthru_concurrency(struct wlan_objmgr_psoc *psoc,
+				      enum policy_mgr_con_mode mode,
+				      uint32_t ch_freq,
+				      struct policy_mgr_pcl_list *pcl)
+{
+	return true;
+}
+#endif
+
 bool policy_mgr_is_concurrency_allowed(struct wlan_objmgr_psoc *psoc,
 				       enum policy_mgr_con_mode mode,
 				       uint32_t ch_freq,
@@ -11132,6 +11197,10 @@ bool policy_mgr_is_concurrency_allowed(struct wlan_objmgr_psoc *psoc,
 	}
 
 	if (ch_freq) {
+		if (!policy_mgr_allow_passthru_concurrency(psoc, mode, ch_freq,
+							   pcl))
+			return status;
+
 		if (wlan_reg_is_5ghz_ch_freq(ch_freq)) {
 			qdf_mem_zero(&ch_params, sizeof(ch_params));
 			ch_params.ch_width = policy_mgr_get_ch_width(bw);
@@ -11738,6 +11807,9 @@ policy_mgr_qdf_opmode_to_pm_con_mode(struct wlan_objmgr_psoc *psoc,
 	case QDF_NDI_MODE:
 		mode = PM_NDI_MODE;
 		break;
+	case QDF_PASSTHRU_MODE:
+		mode = PM_PASSTHRU_MODE;
+		break;
 	default:
 		policy_mgr_debug("Unsupported mode (%d)",
 				 device_mode);
@@ -11770,6 +11842,9 @@ enum QDF_OPMODE policy_mgr_get_qdf_mode_from_pm(
 		break;
 	case PM_NDI_MODE:
 		mode = QDF_NDI_MODE;
+		break;
+	case PM_PASSTHRU_MODE:
+		mode = QDF_PASSTHRU_MODE;
 		break;
 	default:
 		policy_mgr_debug("Unsupported policy mgr mode (%d)",
@@ -14014,11 +14089,11 @@ bool policy_mgr_is_restart_sap_required(struct wlan_objmgr_psoc *psoc,
 	 * return false for 5745 and 5180 and finally this function
 	 * return false, no force SCC on SAP2.
 	 * Add mcc conntion count check for SAP2, if SAP 2 channel
-	 * is different from all of exsting 2 or more connections, then
+	 * is different from all of existing 2 or more connections, then
 	 * try to force SCC on SAP 2.
 	 */
 	if (num_mcc_conn > 1 && !num_scc_conn) {
-		policy_mgr_debug("sap vdev %d has chan %d diff with %d exsting conn",
+		policy_mgr_debug("sap vdev %d has chan %d diff with %d existing conn",
 				 vdev_id, freq, num_mcc_conn);
 		qdf_mutex_release(&pm_ctx->qdf_conc_list_lock);
 		return true;
@@ -14484,7 +14559,7 @@ bool policy_mgr_is_ap_ap_mcc_allow(struct wlan_objmgr_psoc *psoc,
 		policy_mgr_debug("AP AP mcc not allowed, try to override 2nd SAP/GO chan");
 		return false;
 	}
-	/* For SCC case & bandwdith > 20, the center frequency have to be
+	/* For SCC case & bandwidth > 20, the center frequency have to be
 	 * same to avoid target MCC on different center frequency even though
 	 * primary channel are same.
 	 */
@@ -15784,3 +15859,28 @@ policy_mgr_is_cfr_allowed(struct wlan_objmgr_psoc *psoc)
 
 	return true;
 }
+
+#ifdef DRIVER_PASSTHRU_MODE
+bool
+policy_mgr_is_chan_change_allowed_for_passthru(struct wlan_objmgr_psoc *psoc,
+					       uint8_t vdev_id, uint32_t freq,
+					       enum hw_mode_bandwidth bw)
+{
+	struct policy_mgr_conc_connection_info info;
+	uint8_t num_cxn_del = 0;
+	bool allow = false;
+
+	policy_mgr_store_and_del_conn_info_by_vdev_id(psoc,
+						      vdev_id,
+						      &info,
+						      &num_cxn_del);
+
+	allow = policy_mgr_allow_concurrency(psoc, PM_PASSTHRU_MODE, freq, bw,
+					     0, vdev_id);
+
+	if (num_cxn_del)
+		policy_mgr_restore_deleted_conn_info(psoc, &info, num_cxn_del);
+
+	return allow;
+}
+#endif

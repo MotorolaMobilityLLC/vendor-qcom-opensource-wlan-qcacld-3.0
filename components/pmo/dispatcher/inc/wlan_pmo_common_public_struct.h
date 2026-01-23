@@ -104,6 +104,8 @@ enum pmo_beacon_dtim_policy {
  * @pmo_sta_ps_param_ito_repeat_count: Indicates ito repeated count
  * @pmo_sta_ps_param_spec_wake_interval: OPM speculative wake interval
  * @pmo_sta_ps_param_opm_level: OPM power save level
+ * @pmo_sta_ps_param_inactivity_time_wow : inactivity timeout for wow command
+ * optimization.
  */
 enum pmo_sta_powersave_param {
 	pmo_sta_ps_param_rx_wake_policy = 0,
@@ -117,6 +119,7 @@ enum pmo_sta_powersave_param {
 	pmo_sta_ps_param_ito_repeat_count = 8,
 	pmo_sta_ps_param_spec_wake_interval = 9,
 	pmo_sta_ps_param_opm_level = 10,
+	pmo_sta_ps_param_inactivity_time_wow = 11,
 };
 
 /**
@@ -367,8 +370,8 @@ enum pmo_page_fault_action {
  * @active_mode_offload: true if psoc supports active mode offload else false
  * @ap_arpns_support: true if psoc supports arp ns for ap mode
  * @d0_wow_supported: true if psoc supports D0 wow command
- * @ra_ratelimit_enable: true when ra filtering ins eanbled else false
- * @ra_priority_enable: true when ra priority ins eanbled else false
+ * @ra_ratelimit_enable: true when ra filtering ins enabled else false
+ * @ra_priority_enable: true when ra priority ins enabled else false
  * @ra_ratelimit_interval: ra packets interval
  * @magic_ptrn_enable: true when magic pattern is enabled else false
  * @deauth_enable: true when wake up on deauth is enabled else false
@@ -411,6 +414,8 @@ enum pmo_page_fault_action {
  * @wow_data_inactivity_timeout: power save wow data inactivity timeout
  *  wow mode
  * @wow_spec_wake_interval: OPM speculatvie wkae interval in wow mode
+ * @wow_data_inactivity_timeout_wow: power save wow data inactivity timeout
+ *  wow command optimization
  * @active_uc_apf_mode: Setting that determines how APF is applied in active
  *	mode for uc packets
  * @active_mc_bc_apf_mode: Setting that determines how APF is applied in
@@ -512,6 +517,7 @@ struct pmo_psoc_cfg {
 	bool enable_sap_suspend;
 	uint8_t wow_data_inactivity_timeout;
 	uint8_t wow_spec_wake_interval;
+	uint8_t wow_data_inactivity_timeout_wow;
 	enum active_apf_mode active_uc_apf_mode;
 	enum active_apf_mode active_mc_bc_apf_mode;
 	uint32_t apf_mode;

@@ -95,6 +95,7 @@
 #include "wlan_hdd_tx_powerboost.h"
 #include "wlan_hdd_ioctl.h"
 #include "wlan_pmo_ucfg_api.h"
+#include "wlan_hdd_wondertap.h"
 
 /* Preprocessor definitions and constants */
 #ifdef QCA_WIFI_EMULATION
@@ -916,11 +917,11 @@ void hdd_enable_host_offloads(struct hdd_adapter *adapter,
 	hdd_enable_mc_addr_filtering(adapter, trigger);
 	if (adapter->device_mode == QDF_STA_MODE)
 		hdd_enable_igmp_offload(adapter, vdev);
-	hdd_enable_action_frame_patterns(vdev);
 
 	if (!ucfg_pmo_is_wow_optimization_enabled(psoc)) {
 		if (adapter->device_mode != QDF_NDI_MODE)
 			hdd_enable_hw_filter(vdev);
+		hdd_enable_action_frame_patterns(vdev);
 	}
 put_vdev:
 	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_POWER_ID);
@@ -968,11 +969,11 @@ void hdd_disable_host_offloads(struct hdd_adapter *adapter,
 	hdd_disable_mc_addr_filtering(adapter, trigger);
 	if (adapter->device_mode == QDF_STA_MODE)
 		hdd_disable_igmp_offload(adapter, vdev);
-	hdd_disable_action_frame_patterns(vdev);
 
 	if (!ucfg_pmo_is_wow_optimization_enabled(psoc)) {
 		if (adapter->device_mode != QDF_NDI_MODE)
 			hdd_disable_hw_filter(vdev);
+		hdd_disable_action_frame_patterns(vdev);
 	}
 
 put_vdev:
@@ -2095,6 +2096,8 @@ QDF_STATUS hdd_wlan_shutdown(void)
 					       QDF_SYSTEM_SUSPEND);
 	}
 
+
+	wlan_hdd_wondertap_unregister_ops(hdd_ctx->parent_dev, true);
 	wlan_hdd_rx_thread_resume(hdd_ctx);
 
 	if (ucfg_pkt_capture_get_mode(hdd_ctx->psoc) !=
@@ -2382,6 +2385,8 @@ QDF_STATUS hdd_wlan_re_init(void)
 
 	if (hdd_ctx->hdd_wlan_suspended)
 		hdd_ctx->hdd_wlan_suspended = false;
+
+	wlan_hdd_wondertap_register_ops(hdd_ctx->parent_dev);
 
 	return QDF_STATUS_SUCCESS;
 

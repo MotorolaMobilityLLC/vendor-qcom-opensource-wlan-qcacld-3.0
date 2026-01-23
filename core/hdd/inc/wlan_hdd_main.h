@@ -951,7 +951,7 @@ struct hdd_fw_txrx_stats {
 /**
  * struct hdd_ap_ctx - SAP/P2PGO specific information
  * @hostapd_state: state control information
- * @dfs_cac_block_tx: Is data tramsmission blocked due to DFS CAC?
+ * @dfs_cac_block_tx: Is data transmission blocked due to DFS CAC?
  * @ap_active: Are any stations active?
  * @disable_intrabss_fwd: Prevent forwarding between stations
  * @broadcast_sta_id: Station ID assigned after BSS starts
@@ -1472,6 +1472,8 @@ enum hdd_wlm_latency_level {
  * @wfd_mode: WFD mode for P2P interface
  * @enable_active_apf_mode: Enable active APF mode flag
  * @dhcp_config_setsuspend: Enable when DHCP in progress and get setsuspend cmd
+ * @is_probe_peer_pending: Enable if a probe peer command is pending
+ * @probe_peer_cookie: Cookie for correlating probe peer request with completion
  */
 struct hdd_adapter {
 	uint32_t magic;
@@ -1677,6 +1679,8 @@ struct hdd_adapter {
 #endif
 	bool enable_active_apf_mode;
 	bool dhcp_config_setsuspend;
+	qdf_atomic_t is_probe_peer_pending;
+	u64 probe_peer_cookie;
 };
 
 #define WLAN_HDD_GET_STATION_CTX_PTR(link_info) (&(link_info)->session.station)
@@ -3746,7 +3750,7 @@ void hdd_wlan_exit(struct hdd_context *hdd_ctx);
 QDF_STATUS hdd_psoc_create_vdevs(struct hdd_context *hdd_ctx);
 
 /*
- * hdd_context_create() - Allocate and inialize HDD context.
+ * hdd_context_create() - Allocate and initialize HDD context.
  * @dev: Device Pointer to the underlying device
  *
  * Allocate and initialize HDD context. HDD context is allocated as part of
@@ -4171,7 +4175,7 @@ hdd_store_nss_chains_cfg_in_vdev(struct hdd_context *hdd_ctx,
  * wlan_hdd_set_roaming_state() - Enable or disable roaming
  * on all STAs except the input one
  * @cur_link_info: Current link info pointer in HDD adapter
- * @rso_op_requestor: roam disable requestor
+ * @rso_op_requestor: roam disable requester
  * @enab_roam: Set to true to enable roaming or else set false
  *
  * This function loops through all adapters and enables or
@@ -5703,7 +5707,7 @@ hdd_monitor_mode_qdf_create_event(struct hdd_adapter *adapter,
 #endif
 
 /**
- * hdd_cleanup_conn_info() - Cleanup connectin info
+ * hdd_cleanup_conn_info() - Cleanup connection info
  * @link_info: pointer to link_info struct in adapter
  *
  * This function frees the memory allocated for the connection
