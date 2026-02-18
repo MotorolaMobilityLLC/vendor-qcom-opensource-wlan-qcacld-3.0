@@ -1427,7 +1427,6 @@ static QDF_STATUS hdd_handle_acs_scan_event(struct sap_event *sap_event,
 				     freq_list_size);
 			hdd_ctx->num_of_channels = comp_evt->num_of_channels;
 		}
-		qdf_mem_free(comp_evt->freq_list);
 	}
 	qdf_spin_unlock(&hdd_ctx->acs_skip_lock);
 
@@ -1460,8 +1459,8 @@ static QDF_STATUS hdd_handle_acs_scan_event(struct sap_event *sap_event,
  *
  * Return: max rate
  */
-static int get_max_rate_vht(int nss, int ch_width, int sgi, int vht_mcs_map,
-			    int vht_mcs_10_11_supp)
+static int get_max_rate_vht(int nss, enum phy_ch_width ch_width, int sgi,
+			    int vht_mcs_map, int vht_mcs_10_11_supp)
 {
 	const struct index_vht_data_rate_type *supported_vht_mcs_rate;
 	enum data_rate_11ac_max_mcs vht_max_mcs;
@@ -1488,7 +1487,7 @@ static int get_max_rate_vht(int nss, int ch_width, int sgi, int vht_mcs_map,
 	} else if (vht_max_mcs == DATA_RATE_11AC_MAX_MCS_8) {
 		maxidx = 8;
 	} else if (vht_max_mcs == DATA_RATE_11AC_MAX_MCS_9) {
-		if (ch_width == eHT_CHANNEL_WIDTH_20MHZ)
+		if (ch_width == CH_WIDTH_20MHZ)
 			/* MCS9 is not valid for VHT20 when nss=1,2 */
 			maxidx = 8;
 		else
@@ -1499,13 +1498,13 @@ static int get_max_rate_vht(int nss, int ch_width, int sgi, int vht_mcs_map,
 		return maxrate;
 	}
 
-	if (ch_width == eHT_CHANNEL_WIDTH_20MHZ) {
+	if (ch_width == CH_WIDTH_20MHZ) {
 		maxrate =
 		supported_vht_mcs_rate[maxidx].supported_VHT20_rate[sgi];
-	} else if (ch_width == eHT_CHANNEL_WIDTH_40MHZ) {
+	} else if (ch_width == CH_WIDTH_40MHZ) {
 		maxrate =
 		supported_vht_mcs_rate[maxidx].supported_VHT40_rate[sgi];
-	} else if (ch_width == eHT_CHANNEL_WIDTH_80MHZ) {
+	} else if (ch_width == CH_WIDTH_80MHZ) {
 		maxrate =
 		supported_vht_mcs_rate[maxidx].supported_VHT80_rate[sgi];
 	} else {
@@ -1528,7 +1527,7 @@ static int get_max_rate_vht(int nss, int ch_width, int sgi, int vht_mcs_map,
  *
  * Return: max rate
  */
-static int get_max_rate_he(int nss, int ch_width, int sgi_enable,
+static int get_max_rate_he(int nss, enum phy_ch_width ch_width, int sgi_enable,
 			   int he_mcs_map, int he_mcs_12_13_map)
 {
 	const struct index_he_data_rate_type *supported_he_mcs_rate;
@@ -1566,17 +1565,17 @@ static int get_max_rate_he(int nss, int ch_width, int sgi_enable,
 		return maxrate;
 	}
 
-	if (ch_width == eHT_CHANNEL_WIDTH_20MHZ) {
+	if (ch_width == CH_WIDTH_20MHZ) {
 		maxrate =
 		supported_he_mcs_rate[maxidx].supported_HE20_rate[0][sgi];
-	} else if (ch_width == eHT_CHANNEL_WIDTH_40MHZ) {
+	} else if (ch_width == CH_WIDTH_40MHZ) {
 		maxrate =
 		supported_he_mcs_rate[maxidx].supported_HE40_rate[0][sgi];
-	} else if (ch_width == eHT_CHANNEL_WIDTH_80MHZ) {
+	} else if (ch_width == CH_WIDTH_80MHZ) {
 		maxrate =
 		supported_he_mcs_rate[maxidx].supported_HE80_rate[0][sgi];
-	} else if ((ch_width == eHT_CHANNEL_WIDTH_160MHZ) ||
-			ch_width == eHT_CHANNEL_WIDTH_80P80MHZ) {
+	} else if ((ch_width == CH_WIDTH_160MHZ) ||
+			ch_width == CH_WIDTH_80P80MHZ) {
 		maxrate =
 		supported_he_mcs_rate[maxidx].supported_HE160_rate[0][sgi];
 	} else {
@@ -1601,7 +1600,7 @@ static int calculate_max_phy_rate(struct hdd_station_info *stainfo)
 	int i;
 	int mode = stainfo->mode;
 	int nss = stainfo->nss;
-	int ch_width = stainfo->ch_width;
+	enum phy_ch_width ch_width = stainfo->ch_width;
 	int sgi = stainfo->sgi_enable;
 	int supp_idx = stainfo->max_supp_idx;
 	int ext_idx = stainfo->max_ext_idx;
@@ -1638,11 +1637,11 @@ static int calculate_max_phy_rate(struct hdd_station_info *stainfo)
 			return maxrate;
 		}
 
-		if (ch_width == eHT_CHANNEL_WIDTH_20MHZ) {
+		if (ch_width == CH_WIDTH_20MHZ) {
 			tmprate = sgi ?
 				supported_mcs_rate[maxidx].supported_rate[2] :
 				supported_mcs_rate[maxidx].supported_rate[0];
-		} else if (ch_width == eHT_CHANNEL_WIDTH_40MHZ) {
+		} else if (ch_width == CH_WIDTH_40MHZ) {
 			tmprate = sgi ?
 				supported_mcs_rate[maxidx].supported_rate[3] :
 				supported_mcs_rate[maxidx].supported_rate[1];
@@ -1991,13 +1990,13 @@ hdd_hostapd_apply_action_oui(struct hdd_context *hdd_ctx,
 {
 	bool found;
 	uint32_t freq;
-	tSirMacHTChannelWidth ch_width;
+	enum phy_ch_width ch_width;
 	enum sir_sme_phy_mode mode;
 	struct action_oui_search_attr attr = {0};
 	QDF_STATUS status;
 
 	ch_width = event->ch_width;
-	if (ch_width != eHT_CHANNEL_WIDTH_20MHZ)
+	if (ch_width != CH_WIDTH_20MHZ)
 		return;
 
 	freq = event->chan_info.mhz;
@@ -7949,6 +7948,29 @@ static inline bool wlan_hdd_get_twt_responder_value(struct sap_config *config)
 }
 #endif
 
+static uint32_t set_sap_band_mask(uint32_t chan_freq)
+{
+	uint32_t mask = 0;
+	uint32_t band = wlan_reg_freq_to_band(chan_freq);
+
+	switch (band) {
+	case REG_BAND_2G:
+		mask = BIT(REG_BAND_2G);
+		break;
+	case REG_BAND_5G:
+		mask = BIT(REG_BAND_2G) | BIT(REG_BAND_5G);
+		break;
+	case REG_BAND_6G:
+		mask = BIT(REG_BAND_2G) | BIT(REG_BAND_5G) | BIT(REG_BAND_6G);
+		break;
+	default:
+		mask = BIT(REG_BAND_2G);
+		break;
+	}
+
+	return mask;
+}
+
 /**
  * wlan_hdd_cfg80211_start_bss() - start bss
  * @link_info: Link info pointer in HDD adapter
@@ -8003,7 +8025,7 @@ int wlan_hdd_cfg80211_start_bss(struct wlan_hdd_link_info *link_info,
 	enum policy_mgr_con_mode pm_con_mode;
 	struct qdf_mac_addr *link_mac;
 	bool twt_resp = false;
-
+	uint32_t band_mask;
 	hdd_enter();
 
 	ret = wlan_hdd_validate_context(hdd_ctx);
@@ -8133,7 +8155,10 @@ int wlan_hdd_cfg80211_start_bss(struct wlan_hdd_link_info *link_info,
 		mode = hdd_ctx->acs_policy.acs_dfs_mode;
 		config->acs_dfs_mode = wlan_hdd_get_dfs_mode(mode);
 	} else {
-		wlan_sap_set_acs_band_mask(link_info->vdev, REG_BAND_MASK_ALL);
+		band_mask = set_sap_band_mask(config->chan_freq);
+		wlan_sap_set_acs_band_mask(link_info->vdev, band_mask);
+		hdd_debug("update band mask %u freq %d",
+			  band_mask, config->chan_freq);
 	}
 
 	ucfg_util_vdev_mgr_set_acs_mode_for_vdev(vdev,
@@ -9570,7 +9595,7 @@ void wlan_hdd_configure_twt_responder(struct hdd_context *hdd_ctx,
 	enum QDF_OPMODE mode;
 	uint8_t twt_res_cfg;
 	bool twt_rsp_disable_svc;
-	bool twt_ht_vht_sup = false;
+	bool twt_ht_vht_sup = false, ll_lt_sap;
 
 	/* This is a temporary fix to disable twt_responder for sap
 	 * interface. Later the changes will come to enable/disable
@@ -9589,10 +9614,10 @@ void wlan_hdd_configure_twt_responder(struct hdd_context *hdd_ctx,
 	ucfg_twt_tgt_caps_get_resp_disable_per_vdev(hdd_ctx->psoc,
 						    &twt_rsp_disable_svc);
 
+	ll_lt_sap = policy_mgr_is_vdev_ll_lt_sap(hdd_ctx->psoc, vdev_id);
 	if (!twt_rsp_disable_svc &&
 	    !policy_mgr_is_hw_dbs_capable(hdd_ctx->psoc) &&
-	    mode == QDF_SAP_MODE &&
-	    !policy_mgr_is_vdev_ll_lt_sap(hdd_ctx->psoc, vdev_id))
+	    mode == QDF_SAP_MODE && !ll_lt_sap)
 		ucfg_twt_cfg_set_responder(hdd_ctx->psoc, false);
 
 	ucfg_twt_cfg_get_responder(hdd_ctx->psoc, &twt_res_cfg);
@@ -9603,16 +9628,22 @@ void wlan_hdd_configure_twt_responder(struct hdd_context *hdd_ctx,
 
 	ucfg_twt_get_responder_support_for_ht_vht_mode(hdd_ctx->psoc,
 						       &twt_ht_vht_sup);
-	if (!twt_res_svc_cap || !enable_twt ||
-	    (!twt_responder && !twt_rsp_disable_svc) ||
-	    (sap_hw_mode < eCSR_DOT11_MODE_11ax && !twt_ht_vht_sup))
+	/* Only disable TWT globally when per-vdev support is not available
+	 * With per-vdev support, individual vdevs can be controlled separately
+	 * without affecting other vdevs (e.g., XPAN TWT functionality)
+	 */
+	if (!twt_rsp_disable_svc &&
+	    (!twt_res_svc_cap || !enable_twt || !twt_responder ||
+	     (!ll_lt_sap && sap_hw_mode < eCSR_DOT11_MODE_11ax &&
+	      !twt_ht_vht_sup)))
 		ucfg_twt_cfg_set_responder(hdd_ctx->psoc, 0);
 
 	hdd_debug("cfg80211 TWT responder: %d, enable twt: %d, twt_res_cfg: %d",
 		  twt_responder, enable_twt, twt_res_cfg);
 	if (enable_twt && twt_res_cfg &&
 	    (twt_responder || twt_rsp_disable_svc) &&
-	    (sap_hw_mode >= eCSR_DOT11_MODE_11ax || twt_ht_vht_sup)) {
+	    (ll_lt_sap || sap_hw_mode >= eCSR_DOT11_MODE_11ax ||
+	     twt_ht_vht_sup)) {
 		hdd_send_twt_responder_enable_cmd(hdd_ctx, vdev_id);
 	} else {
 		reason = HOST_TWT_DISABLE_REASON_NONE;
@@ -9624,7 +9655,8 @@ void wlan_hdd_configure_twt_responder(struct hdd_context *hdd_ctx,
 		return;
 
 	if (twt_responder &&
-	    (sap_hw_mode >= eCSR_DOT11_MODE_11ax || twt_ht_vht_sup))
+	    (ll_lt_sap || sap_hw_mode >= eCSR_DOT11_MODE_11ax ||
+	     twt_ht_vht_sup))
 		osif_twt_send_responder_disable_per_vdev(hdd_ctx->psoc, vdev_id,
 							 mode, twt_res_cfg);
 	else
@@ -9660,7 +9692,9 @@ void wlan_hdd_configure_twt_responder(struct hdd_context *hdd_ctx,
 						       &twt_ht_vht_sup);
 
 	if (enable_twt && twt_responder &&
-	    (sap_hw_mode >= eCSR_DOT11_MODE_11ax || twt_ht_vht_sup)) {
+	    (policy_mgr_is_vdev_ll_lt_sap(hdd_ctx->psoc, vdev_id) ||
+	     sap_hw_mode >= eCSR_DOT11_MODE_11ax ||
+	     twt_ht_vht_sup)) {
 		hdd_send_twt_responder_enable_cmd(hdd_ctx, vdev_id);
 	} else {
 		reason = HOST_TWT_DISABLE_REASON_NONE;

@@ -177,7 +177,7 @@ check_burst:
 		 */
 		uint32_t bytes = flow_entry->burst_start_detect_bytes;
 
-		if (time_delta < BURST_START_TIME_THRESHOLD_NS &&
+		if (time_delta <= BURST_START_TIME_THRESHOLD_NS &&
 		    (bytes + pkt_len) < BURST_START_BYTES_THRESHOLD) {
 			/* BURST not started, but continue detection */
 			flow_entry->burst_start_detect_bytes += pkt_len;
@@ -188,8 +188,8 @@ check_burst:
 			flow_entry->burst_start_detect_bytes = 0;
 			flow_entry->cur_burst_bytes = 0;
 			goto check_burst;
-		} else if (time_delta < BURST_START_TIME_THRESHOLD_NS &&
-			   (bytes + pkt_len) > BURST_START_BYTES_THRESHOLD) {
+		} else if (time_delta <= BURST_START_TIME_THRESHOLD_NS &&
+			   (bytes + pkt_len) >= BURST_START_BYTES_THRESHOLD) {
 			/* Valid burst start */
 			flow_entry->burst_start_detect_bytes += pkt_len;
 			flow_entry->burst_state = BURST_DETECTION_BURST_START;
@@ -913,6 +913,9 @@ wlan_dp_stc_inc_traffic_type(struct wlan_dp_stc *dp_stc,
 		is_rtpm_flow = true;
 		val = qdf_atomic_inc_return(&peer_tc->num_aperiodic_bursts);
 		break;
+	case QCA_TRAFFIC_TYPE_LIVESTREAM:
+		val = qdf_atomic_inc_return(&peer_tc->num_livecast_rt);
+		break;
 	default:
 		break;
 	}
@@ -954,6 +957,9 @@ wlan_dp_stc_dec_traffic_type(struct wlan_dp_stc *dp_stc,
 	case QCA_TRAFFIC_TYPE_APERIODIC_BURSTS:
 		is_rtpm_flow = true;
 		val = qdf_atomic_dec_and_test(&peer_tc->num_aperiodic_bursts);
+		break;
+	case QCA_TRAFFIC_TYPE_LIVESTREAM:
+		val = qdf_atomic_dec_and_test(&peer_tc->num_livecast_rt);
 		break;
 	default:
 		break;
@@ -1257,6 +1263,9 @@ wlan_dp_stc_send_active_traffic_map_ind(struct wlan_dp_stc *dp_stc,
 	if (qdf_atomic_read(&peer_tc->num_aperiodic_bursts))
 		wmi_active_traffic_map |=
 		      WMI_PEER_ACTIVE_TRAFFIC_TYPE_APERIODIC_BURST_TRAFFIC_1_M;
+	if (qdf_atomic_read(&peer_tc->num_livecast_rt))
+		wmi_active_traffic_map |=
+				WMI_PEER_ACTIVE_TRAFFIC_TYPE_LIVECAST_M;
 
 	req_buf.vdev_id = peer_tc->vdev_id;
 	qdf_mem_copy(&req_buf.mac.bytes,
@@ -1693,7 +1702,8 @@ wlan_dp_stc_check_n_mark_rt_flow(struct wlan_dp_stc_classified_flow_entry *flow)
 {
 	if (flow->traffic_type == QCA_TRAFFIC_TYPE_GAMING ||
 	    flow->traffic_type == QCA_TRAFFIC_TYPE_VIDEO_CALL ||
-	    flow->traffic_type == QCA_TRAFFIC_TYPE_VOICE_CALL) {
+	    flow->traffic_type == QCA_TRAFFIC_TYPE_VOICE_CALL ||
+	    flow->traffic_type == QCA_TRAFFIC_TYPE_LIVESTREAM) {
 		qdf_atomic_set_bit(
 			WLAN_DP_CLASSIFIED_FLAGS_RT_FLOW_BIT,
 			&flow->flags);
@@ -1911,10 +1921,6 @@ static void wlan_dp_stc_flow_monitor_work_handler(void *arg)
 		if ((cur_ts - rx_flow->flow_init_ts) <
 		    WLAN_DP_STC_PROVISIONAL_TIMEOUT_NS)
 			continue;
-
-		dp_stc_info(dp_stc->logmask,
-			    "STC: Flow admission for rx_flow %u at age %llu ns",
-			    rx_flow_id, cur_ts - rx_flow->flow_init_ts);
 
 process_flow:
 		rx_flow_tuple_hash = wlan_dp_fisa_get_flow_tuple_hash(rx_flow);
@@ -2385,7 +2391,6 @@ wlan_dp_stc_provisional_init_flows(struct wlan_dp_stc *dp_stc,
 
 	/* Mark initialization as done using dedicated flag */
 	s_entry->burst_sampling_start_ts = dp_stc_get_timestamp();
-	s_entry->flags1 |= WLAN_DP_SAMPLING_FLAGS1_PROVISIONAL_INIT_DONE;
 	s_entry->curr_sample_attempt = 0;
 }
 
@@ -2544,12 +2549,18 @@ wlan_dp_stc_sample_flow(struct wlan_dp_stc *dp_stc,
 		break;
 	case WLAN_DP_SAMPLING_STATE_PROVISIONAL:
 	{
-		uint64_t cur_ts = dp_stc_get_timestamp();
-
 		/* Initialize flow entries ONCE for burst-only tracking */
-		if (!(s_entry->flags1 &
-		      WLAN_DP_SAMPLING_FLAGS1_PROVISIONAL_INIT_DONE))
-			wlan_dp_stc_provisional_init_flows(dp_stc, s_entry);
+		wlan_dp_stc_provisional_init_flows(dp_stc, s_entry);
+
+		/* Transition to PROVISIONAL_CONFIRMED after initialization */
+		s_entry->state = WLAN_DP_SAMPLING_STATE_PROVISIONAL_CONFIRMED;
+		sampling_pending = true;
+		break;
+	}
+	case WLAN_DP_SAMPLING_STATE_PROVISIONAL_CONFIRMED:
+	{
+		uint64_t cur_ts = dp_stc_get_timestamp();
+		s_entry->curr_sample_attempt++;
 
 		/*
 		 * Provisional flows: Track ONLY burst stats (not TxRx stats)
@@ -2557,14 +2568,13 @@ wlan_dp_stc_sample_flow(struct wlan_dp_stc *dp_stc,
 		 */
 		wlan_dp_stc_check_provisional_transition(dp_stc, s_entry,
 							 cur_ts);
-
 		sampling_pending = true;
-		s_entry->curr_sample_attempt++;
 		break;
 	}
 	case WLAN_DP_SAMPLING_STATE_FLOW_ADDED:
 	{
 		s_entry->sampling_start_ts = dp_stc_get_timestamp();
+		s_entry->curr_sample_attempt++;
 		/* Send an indication to TX and RX flow to start tracking */
 		/*
 		 * Flow is just added, so take the stats snapshot and
@@ -2580,6 +2590,13 @@ wlan_dp_stc_sample_flow(struct wlan_dp_stc *dp_stc,
 			flow->idx.sample_win_idx =
 					(s_entry->next_sample_idx << 16) |
 					(s_entry->next_win_idx);
+			/*
+			 * Set transition flag to skip first IAT calculation
+			 * after PROVISIONAL state to avoid corrupting TxRx
+			 * stats with incorrect large IAT
+			 */
+			qdf_atomic_set_bit(WLAN_DP_STC_TRANSITION_FLAG_SAMPLE,
+					   &flow->transition_flags);
 			qdf_mem_copy(&s_entry->tx_stats_ref,
 				     &flow->txrx_stats,
 				     sizeof(s_entry->tx_stats_ref));
@@ -2592,6 +2609,13 @@ wlan_dp_stc_sample_flow(struct wlan_dp_stc *dp_stc,
 			flow->idx.sample_win_idx =
 					(s_entry->next_sample_idx << 16) |
 					(s_entry->next_win_idx);
+			/*
+			 * Set transition flag to skip first IAT calculation
+			 * after PROVISIONAL state to avoid corrupting TxRx
+			 * stats with incorrect large IAT
+			 */
+			qdf_atomic_set_bit(WLAN_DP_STC_TRANSITION_FLAG_SAMPLE,
+					   &flow->transition_flags);
 			qdf_mem_copy(&s_entry->rx_stats_ref,
 				     &flow->txrx_stats,
 				     sizeof(s_entry->rx_stats_ref));
@@ -2601,7 +2625,6 @@ wlan_dp_stc_sample_flow(struct wlan_dp_stc *dp_stc,
 
 		s_entry->state = WLAN_DP_SAMPLING_STATE_SAMPLING_START;
 		sampling_pending = true;
-		s_entry->curr_sample_attempt++;
 		break;
 	}
 	case WLAN_DP_SAMPLING_STATE_SAMPLING_START:
@@ -2993,6 +3016,7 @@ wlan_dp_stc_handle_flow_classify_result(struct wlan_dp_stc_flow_classify_result 
 	struct wlan_dp_stc_sampling_table *s_table;
 	struct flow_info *flow_tuple = &flow_classify_result->flow_tuple;
 	struct wlan_dp_stc_sampling_table_entry *s_entry;
+	struct wlan_dp_stc_flow_table_entry *flow_entry;
 	uint64_t hash;
 	int i;
 	uint8_t buf[BUF_LEN_MAX];
@@ -3035,10 +3059,14 @@ wlan_dp_stc_handle_flow_classify_result(struct wlan_dp_stc_flow_classify_result 
 		wlan_dp_stc_save_classify_insights(dp_stc, flow_classify_result,
 						   s_entry, flow_tuple);
 
-		dp_info("STC: sampling flow %d tuple (%s) result %d ul_tid %u sample_start_ts %llu burst_sampling_start_ts %llu current stage %u samples %d",
+		flow_entry = wlan_dp_stc_get_flow_entry_from_sampling_entry(dp_stc,
+									    s_entry);
+		dp_info("STC: sampling flow %d tuple (%s) result %d ul_tid %u reclass_count %u sample_start_ts %llu burst_sampling_start_ts %llu current stage %u samples %d",
 			i, dp_print_tuple_to_str(flow_tuple, buf, BUF_LEN_MAX),
 			flow_classify_result->traffic_type,
 			flow_classify_result->ul_tid,
+			flow_entry ? flow_entry->reclassification_count :
+			DP_STC_RECLASSIFICATION_COUNT_INVALID,
 			s_entry->sampling_start_ts,
 			s_entry->burst_sampling_start_ts,
 			s_entry->flow_samples.curr_stats_stage,
@@ -3323,7 +3351,7 @@ wlan_dp_stc_print_peer_active_traffic_map(struct wlan_dp_stc *dp_stc,
 					  struct wlan_dp_stc_peer_traffic_context *peer_tc)
 {
 	dp_stc_info(dp_stc->logmask,
-		    "STC: peer_id %u bursty traffic: [%u %u %u] RT traffic: [%u %u %u] non flow traffic: [%u %u]",
+		    "STC: peer_id %u bursty traffic: [%u %u %u] RT traffic: [%u %u %u %u] non flow traffic: [%u %u]",
 		    peer_tc->peer_id,
 		    qdf_atomic_read(&peer_tc->num_streaming),
 		    qdf_atomic_read(&peer_tc->num_browsing),
@@ -3331,6 +3359,7 @@ wlan_dp_stc_print_peer_active_traffic_map(struct wlan_dp_stc *dp_stc,
 		    qdf_atomic_read(&peer_tc->num_gaming),
 		    qdf_atomic_read(&peer_tc->num_voice_call),
 		    qdf_atomic_read(&peer_tc->num_video_call),
+		    qdf_atomic_read(&peer_tc->num_livecast_rt),
 		    qdf_atomic_test_bit(WLAN_DP_STC_TRAFFIC_PING,
 					&peer_tc->non_flow_traffic),
 		    qdf_atomic_test_bit(WLAN_DP_STC_TRAFFIC_BK,

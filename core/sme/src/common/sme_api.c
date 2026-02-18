@@ -172,7 +172,7 @@ static QDF_STATUS sme_process_set_hw_mode_resp(struct mac_context *mac, uint8_t 
 		 */
 	}
 
-	entry = csr_nonscan_active_ll_peek_head(mac, LL_ACCESS_LOCK);
+	entry = csr_sme_umac_ser_active_ll_peek_head(mac);
 	if (!entry) {
 		sme_err("No cmd found in active list");
 		return QDF_STATUS_E_FAILURE;
@@ -255,8 +255,7 @@ static QDF_STATUS sme_process_set_hw_mode_resp(struct mac_context *mac, uint8_t 
 	}
 
 end:
-	found = csr_nonscan_active_ll_remove_entry(mac, entry,
-			LL_ACCESS_LOCK);
+	found = csr_sme_umac_ser_active_ll_remove_entry(mac, entry);
 	if (found)
 		/* Now put this command back on the available command list */
 		csr_release_command(mac, command);
@@ -430,7 +429,7 @@ tSmeCmd *sme_get_command_buffer(struct mac_context *mac)
 		int idx = 1;
 
 		/* Cannot change pRetCmd here since it needs to return later. */
-		pEntry = csr_nonscan_active_ll_peek_head(mac, LL_ACCESS_LOCK);
+		pEntry = csr_sme_umac_ser_active_ll_peek_head(mac);
 		if (pEntry)
 			pTempCmd = GET_BASE_ADDR(pEntry, tSmeCmd, Link);
 
@@ -445,9 +444,7 @@ tSmeCmd *sme_get_command_buffer(struct mac_context *mac)
 		} /* if(pTempCmd) */
 
 		/* dump what is in the pending queue */
-		pEntry =
-			csr_nonscan_pending_ll_peek_head(mac,
-					 LL_ACCESS_NOLOCK);
+		pEntry = csr_sme_umac_ser_pending_ll_peek_head(mac);
 		while (pEntry && !sme_command_queue_full) {
 			pTempCmd = GET_BASE_ADDR(pEntry, tSmeCmd, Link);
 			/* Print only 1st five commands from pending queue. */
@@ -460,8 +457,7 @@ tSmeCmd *sme_get_command_buffer(struct mac_context *mac)
 				 * code is for that command
 				 */
 				dump_csr_command_info(mac, pTempCmd);
-			pEntry = csr_nonscan_pending_ll_next(mac, pEntry,
-					    LL_ACCESS_NOLOCK);
+			pEntry = csr_sme_umac_ser_pending_ll_next(mac, pEntry);
 		}
 
 		if (mac->mlme_cfg->gen.fatal_event_trigger)
@@ -686,7 +682,7 @@ static uint32_t sme_get_sessionid_from_activelist(struct mac_context *mac)
 	tSmeCmd *command;
 	uint32_t vdev_id = WLAN_UMAC_VDEV_ID_MAX;
 
-	entry = csr_nonscan_active_ll_peek_head(mac, LL_ACCESS_LOCK);
+	entry = csr_sme_umac_ser_active_ll_peek_head(mac);
 	if (entry) {
 		command = GET_BASE_ADDR(entry, tSmeCmd, Link);
 		vdev_id = command->vdev_id;
@@ -1815,7 +1811,7 @@ static QDF_STATUS sme_process_dual_mac_config_resp(struct mac_context *mac,
 		 */
 	}
 
-	entry = csr_nonscan_active_ll_peek_head(mac, LL_ACCESS_LOCK);
+	entry = csr_sme_umac_ser_active_ll_peek_head(mac);
 	if (!entry) {
 		sme_err("No cmd found in active list");
 		return QDF_STATUS_E_FAILURE;
@@ -1846,7 +1842,7 @@ static QDF_STATUS sme_process_dual_mac_config_resp(struct mac_context *mac,
 		sme_err("Callback does not exist");
 	}
 
-	found = csr_nonscan_active_ll_remove_entry(mac, entry, LL_ACCESS_LOCK);
+	found = csr_sme_umac_ser_active_ll_remove_entry(mac, entry);
 	if (found)
 		/* Now put this command back on the available command list */
 		csr_release_command(mac, command);
@@ -1929,7 +1925,7 @@ static QDF_STATUS sme_process_antenna_mode_resp(struct mac_context *mac,
 		 * needs to be freed
 		 */
 
-	entry = csr_nonscan_active_ll_peek_head(mac, LL_ACCESS_LOCK);
+	entry = csr_sme_umac_ser_active_ll_peek_head(mac);
 	if (!entry) {
 		sme_err("No cmd found in active list");
 		return QDF_STATUS_E_FAILURE;
@@ -1957,7 +1953,7 @@ static QDF_STATUS sme_process_antenna_mode_resp(struct mac_context *mac,
 		sme_err("Callback does not exist");
 	}
 
-	found = csr_nonscan_active_ll_remove_entry(mac, entry, LL_ACCESS_LOCK);
+	found = csr_sme_umac_ser_active_ll_remove_entry(mac, entry);
 	if (found)
 		/* Now put this command back on the available command list */
 		csr_release_command(mac, command);
@@ -2741,7 +2737,7 @@ sme_process_sap_ch_width_update_rsp(struct mac_context *mac, uint8_t *msg)
 		sme_err("reason not ch_width update");
 		return QDF_STATUS_E_INVAL;
 	}
-	entry = csr_nonscan_active_ll_peek_head(mac, LL_ACCESS_LOCK);
+	entry = csr_sme_umac_ser_active_ll_peek_head(mac);
 	if (!entry) {
 		sme_err("No cmd found in active list");
 		return QDF_STATUS_E_FAILURE;
@@ -2778,7 +2774,7 @@ sme_process_sap_ch_width_update_rsp(struct mac_context *mac, uint8_t *msg)
 
 	policy_mgr_set_connection_update(mac->psoc);
 
-	found = csr_nonscan_active_ll_remove_entry(mac, entry, LL_ACCESS_LOCK);
+	found = csr_sme_umac_ser_active_ll_remove_entry(mac, entry);
 	if (found) {
 		/* Now put this command back on the available command list */
 		csr_release_command(mac, command);
@@ -3265,7 +3261,7 @@ static QDF_STATUS sme_process_nss_update_resp(struct mac_context *mac, uint8_t *
 		sme_err("reason not NSS update");
 		return QDF_STATUS_E_INVAL;
 	}
-	entry = csr_nonscan_active_ll_peek_head(mac, LL_ACCESS_LOCK);
+	entry = csr_sme_umac_ser_active_ll_peek_head(mac);
 	if (!entry) {
 		sme_err("No cmd found in active list");
 		return QDF_STATUS_E_FAILURE;
@@ -3298,7 +3294,7 @@ static QDF_STATUS sme_process_nss_update_resp(struct mac_context *mac, uint8_t *
 		sme_err("Callback does not exist");
 	}
 
-	found = csr_nonscan_active_ll_remove_entry(mac, entry, LL_ACCESS_LOCK);
+	found = csr_sme_umac_ser_active_ll_remove_entry(mac, entry);
 	if (found) {
 		/* Now put this command back on the available command list */
 		csr_release_command(mac, command);
@@ -5108,31 +5104,6 @@ sme_validate_nss_chains_config(struct wlan_objmgr_vdev *vdev,
 	return QDF_STATUS_SUCCESS;
 }
 
-static bool
-sme_is_nss_update_allowed(struct wlan_mlme_chain_cfg chain_cfg,
-			  uint8_t rx_nss, uint8_t tx_nss,
-			  enum nss_chains_band_info band)
-{
-	switch (band) {
-	case NSS_CHAINS_BAND_2GHZ:
-		if (rx_nss > chain_cfg.max_rx_chains_2g)
-			return false;
-		if (tx_nss > chain_cfg.max_tx_chains_2g)
-			return false;
-		break;
-	case NSS_CHAINS_BAND_5GHZ:
-		if (rx_nss > chain_cfg.max_rx_chains_5g)
-			return false;
-		if (tx_nss > chain_cfg.max_tx_chains_5g)
-			return false;
-		break;
-	default:
-		sme_err("Unknown Band nss change not allowed");
-		return false;
-	}
-	return true;
-}
-
 static void sme_update_legacy_rate_tx_chains(mac_handle_t mac_handle,
 					     enum QDF_OPMODE vdev_op_mode)
 {
@@ -5195,29 +5166,31 @@ sme_modify_nss_in_mlme_cfg(mac_handle_t mac_handle,
 			   enum QDF_OPMODE vdev_op_mode,
 			   enum nss_chains_band_info band)
 {
-	uint8_t nss_shift;
+	uint8_t nss_shift, max_tx_nss, max_rx_nss;
 	uint32_t nss_mask = 0x7;
 	struct mac_context *mac_ctx = MAC_CONTEXT(mac_handle);
-
-	if (!sme_is_nss_update_allowed(mac_ctx->mlme_cfg->fw_chain_cfg,
-				       rx_nss, tx_nss, band)) {
-		sme_debug("Nss modification failed, fw doesn't support this nss %d",
-			  rx_nss);
-		return;
-	}
+	struct wlan_mlme_nss_chains *nss_chains_ini_cfg =
+					&mac_ctx->mlme_cfg->nss_chains_ini_cfg;
 
 	nss_shift = sme_get_nss_chain_shift(vdev_op_mode);
 
-	mac_ctx->mlme_cfg->nss_chains_ini_cfg.rx_nss[band] &=
-						~(nss_mask << nss_shift);
-	mac_ctx->mlme_cfg->nss_chains_ini_cfg.rx_nss[band] |=
-			 (QDF_MIN(rx_nss, WLAN_MAX_VDEV_NSS) << nss_shift);
-	mac_ctx->mlme_cfg->nss_chains_ini_cfg.tx_nss[band] &=
-						~(nss_mask << nss_shift);
-	mac_ctx->mlme_cfg->nss_chains_ini_cfg.tx_nss[band] |=
-			 (QDF_MIN(tx_nss, WLAN_MAX_VDEV_NSS) << nss_shift);
+	max_tx_nss =
+		QDF_MIN(tx_nss,
+			GET_VDEV_NSS_CHAIN(nss_chains_ini_cfg->num_tx_chains[band],
+					   nss_shift));
+	max_rx_nss =
+		QDF_MIN(rx_nss,
+			GET_VDEV_NSS_CHAIN(nss_chains_ini_cfg->num_rx_chains[band],
+					   nss_shift));
+
+	nss_chains_ini_cfg->tx_nss[band] &= ~(nss_mask << nss_shift);
+	nss_chains_ini_cfg->tx_nss[band] |=
+			 (QDF_MIN(max_tx_nss, WLAN_MAX_VDEV_NSS) << nss_shift);
+	nss_chains_ini_cfg->rx_nss[band] &= ~(nss_mask << nss_shift);
+	nss_chains_ini_cfg->rx_nss[band] |=
+			 (QDF_MIN(max_rx_nss, WLAN_MAX_VDEV_NSS) << nss_shift);
 	sme_debug("rx nss %d tx nss %d changed for vdev mode %d for band %d",
-		  rx_nss, tx_nss, vdev_op_mode, band);
+		  max_rx_nss, max_tx_nss, vdev_op_mode, band);
 }
 
 void
@@ -8163,14 +8136,14 @@ void sme_get_command_q_status(mac_handle_t mac_handle)
 
 	mac = MAC_CONTEXT(mac_handle);
 
-	sme_debug("smeCmdPendingList has %d commands",
+	sme_debug("Ser has %d pending commands",
 		  wlan_serialization_get_pending_list_count(mac->psoc, false));
 	cmd = wlan_serialization_peek_head_active_cmd_using_psoc(mac->psoc,
 								 false);
 	if (cmd)
 		sme_debug("Active commaned is %d cmd id %d source %d",
 			  cmd->cmd_type, cmd->cmd_id, cmd->source);
-	if (!cmd || cmd->source != WLAN_UMAC_COMP_MLME)
+	if (!csr_is_sme_umac_ser_cmd_type(cmd))
 		return;
 
 	pTempCmd = cmd->umac_cmd;
@@ -11503,7 +11476,7 @@ void sme_update_tgt_eht_cap(mac_handle_t mac_handle,
 }
 
 void sme_set_eht_bw_cap(mac_handle_t mac_handle, uint8_t vdev_id,
-			enum eSirMacHTChannelWidth chwidth)
+			enum phy_ch_width chwidth)
 {
 	struct mac_context *mac_ctx = MAC_CONTEXT(mac_handle);
 	struct csr_roam_session *session;
@@ -11514,7 +11487,7 @@ void sme_set_eht_bw_cap(mac_handle_t mac_handle, uint8_t vdev_id,
 		return;
 	}
 
-	if (chwidth < eHT_CHANNEL_WIDTH_320MHZ) {
+	if (chwidth < CH_WIDTH_320MHZ) {
 		sme_debug("Reset 320M support as chan width is %d", chwidth);
 		mac_ctx->mlme_cfg->eht_caps.dot11_eht_cap.support_320mhz_6ghz = 0;
 	} else {
@@ -15898,7 +15871,7 @@ static void sme_set_eht_mcs_info(struct mac_context *mac_ctx)
 
 #ifdef WLAN_FEATURE_11AX
 void sme_set_he_bw_cap(mac_handle_t mac_handle, uint8_t vdev_id,
-		       enum eSirMacHTChannelWidth chwidth)
+		       enum phy_ch_width chwidth)
 {
 	struct mac_context *mac_ctx = MAC_CONTEXT(mac_handle);
 	struct csr_roam_session *session;
@@ -15934,8 +15907,8 @@ void sme_set_he_bw_cap(mac_handle_t mac_handle, uint8_t vdev_id,
 	mac_ctx->he_cap_5g.chan_width_6 = 0;
 
 	switch (chwidth) {
-	case eHT_CHANNEL_WIDTH_160MHZ:
-	case eHT_CHANNEL_WIDTH_320MHZ:
+	case CH_WIDTH_160MHZ:
+	case CH_WIDTH_320MHZ:
 		mac_ctx->mlme_cfg->he_caps.dot11_he_cap.chan_width_1 = 1;
 		mac_ctx->mlme_cfg->he_caps.dot11_he_cap.chan_width_2 = 1;
 		*((uint16_t *)
@@ -15953,18 +15926,18 @@ void sme_set_he_bw_cap(mac_handle_t mac_handle, uint8_t vdev_id,
 		mac_ctx->he_cap_5g.chan_width_1 = 1;
 		mac_ctx->he_cap_5g.chan_width_2 = 1;
 		fallthrough;
-	case eHT_CHANNEL_WIDTH_80MHZ:
+	case CH_WIDTH_80MHZ:
 		mac_ctx->mlme_cfg->he_caps.dot11_he_cap.chan_width_1 = 1;
 		mac_ctx->he_cap_5g.chan_width_1 = 1;
 		fallthrough;
-	case eHT_CHANNEL_WIDTH_40MHZ:
+	case CH_WIDTH_40MHZ:
 		sme_set_eht_mcs_info(mac_ctx);
 		mac_ctx->mlme_cfg->he_caps.dot11_he_cap.chan_width_0 = 1;
 		mac_ctx->mlme_cfg->he_caps.dot11_he_cap.chan_width_1 = 1;
 		mac_ctx->he_cap_2g.chan_width_0 = 1;
 		mac_ctx->he_cap_5g.chan_width_1 = 1;
 		fallthrough;
-	case eHT_CHANNEL_WIDTH_20MHZ:
+	case CH_WIDTH_20MHZ:
 		break;
 	default:
 		sme_debug("Config BW %d not handled", chwidth);
@@ -18268,3 +18241,49 @@ void sme_pmkid_get_mld_addr(mac_handle_t mac_handle,
 	return cm_get_pre_auth_mld_addr(mac, peer_addr, mld_addr);
 }
 #endif
+
+QDF_STATUS sme_probe_peer_req(mac_handle_t mac_handle, uint8_t vdev_id,
+			      uint8_t *peer_addr)
+{
+	struct mac_context *mac_ctx = MAC_CONTEXT(mac_handle);
+	struct scheduler_msg msg = {0};
+	struct sme_qos_null_req *req;
+	QDF_STATUS status;
+
+	if (!mac_ctx) {
+		sme_err("Invalid mac ctx");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	if (!peer_addr) {
+		sme_err("Invalid Peer Address");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	req = qdf_mem_malloc(sizeof(*req));
+	if (!req) {
+		sme_err("Failed to allocate buffer for qos null req");
+		return QDF_STATUS_E_NOMEM;
+	}
+
+	req->vdev_id = vdev_id;
+	qdf_mem_copy(req->peer_addr, peer_addr, QDF_MAC_ADDR_SIZE);
+
+	msg.type = eWNI_SME_QOS_NULL_REQ;
+	msg.bodyptr = req;
+	msg.callback = lim_process_qos_null_req;
+
+	sme_debug("QoS null request to LIM: vdev_id=%d peer=" QDF_MAC_ADDR_FMT,
+		  vdev_id, QDF_MAC_ADDR_REF(peer_addr));
+
+	status = scheduler_post_message(QDF_MODULE_ID_SME, QDF_MODULE_ID_PE,
+					QDF_MODULE_ID_PE, &msg);
+
+	if (QDF_IS_STATUS_ERROR(status)) {
+		sme_err("Failed to post message to LIM: %d", status);
+		qdf_mem_free(req);
+		return status;
+	}
+
+	return QDF_STATUS_SUCCESS;
+}

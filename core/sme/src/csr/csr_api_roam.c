@@ -1104,6 +1104,13 @@ QDF_STATUS csr_update_channel_list(struct mac_context *mac)
 				pChanList->chanParam[num_channel].nan_disabled =
 					true;
 
+			/* Channel flags to be set by HOST
+			 *
+			 * DFS channel: is_passive + dfsSet
+			 * Indoor channel: is_passive
+			 * DFS + Indoor channel: is_passive + dfsSet
+			 */
+
 			if (wlan_reg_is_6ghz_chan_freq(
 				pChanList->chanParam[num_channel].freq)) {
 				if (wlan_reg_is_6g_freq_indoor(mac->pdev,
@@ -1111,8 +1118,10 @@ QDF_STATUS csr_update_channel_list(struct mac_context *mac)
 					pChanList->chanParam[num_channel].is_passive = true;
 			} else {
 				if (wlan_reg_is_dfs_for_freq(mac->pdev,
-					pChanList->chanParam[num_channel].freq))
+					pChanList->chanParam[num_channel].freq)) {
 					pChanList->chanParam[num_channel].dfsSet = true;
+					pChanList->chanParam[num_channel].is_passive = true;
+				}
 
 				if (wlan_reg_is_freq_indoor(mac->pdev,
 					pChanList->chanParam[num_channel].freq))
@@ -2415,15 +2424,14 @@ csr_is_deauth_disassoc_in_pending_q(struct mac_context *mac_ctx,
 	tListElem *entry = NULL;
 	tSmeCmd *sme_cmd;
 
-	entry = csr_nonscan_pending_ll_peek_head(mac_ctx, LL_ACCESS_NOLOCK);
+	entry = csr_sme_umac_ser_pending_ll_peek_head(mac_ctx);
 	while (entry) {
 		sme_cmd = GET_BASE_ADDR(entry, tSmeCmd, Link);
 		if ((sme_cmd->vdev_id == vdev_id) &&
 		    csr_peer_mac_match_cmd(sme_cmd, false, peer_macaddr,
 					   peer_mld_addr, vdev_id))
 			return true;
-		entry = csr_nonscan_pending_ll_next(mac_ctx, entry,
-						    LL_ACCESS_NOLOCK);
+		entry = csr_sme_umac_ser_pending_ll_next(mac_ctx, entry);
 	}
 
 	return false;
@@ -4664,14 +4672,14 @@ void csr_roam_wm_status_change_complete(struct mac_context *mac,
 	tListElem *pEntry;
 	tSmeCmd *pCommand;
 
-	pEntry = csr_nonscan_active_ll_peek_head(mac, LL_ACCESS_LOCK);
+	pEntry = csr_sme_umac_ser_active_ll_peek_head(mac);
 	if (pEntry) {
 		pCommand = GET_BASE_ADDR(pEntry, tSmeCmd, Link);
 		if (eSmeCommandWmStatusChange == pCommand->command) {
 			/* Nothing to process in a Lost Link completion....  It just kicks off a */
 			/* roaming sequence. */
-			if (csr_nonscan_active_ll_remove_entry(mac, pEntry,
-				    LL_ACCESS_LOCK)) {
+			if (csr_sme_umac_ser_active_ll_remove_entry(mac,
+								    pEntry)) {
 				csr_release_command(mac, pCommand);
 			} else {
 				sme_err("vdev %d Failed to release command",
@@ -6958,6 +6966,28 @@ enum wlan_serialization_cmd_type csr_get_cmd_type(tSmeCmd *sme_cmd)
 	return cmd_type;
 }
 
+bool csr_is_sme_umac_ser_cmd_type(struct wlan_serialization_command *cmd)
+{
+	if (!cmd || cmd->source != WLAN_UMAC_COMP_MLME)
+		return false;
+
+	switch (cmd->cmd_type) {
+	case WLAN_SER_CMD_WM_STATUS_CHANGE:
+	case WLAN_SER_CMD_FORCE_DISASSOC_STA:
+	case WLAN_SER_CMD_FORCE_DEAUTH_STA:
+	case WLAN_SER_CMD_ADDTS:
+	case WLAN_SER_CMD_DELTS:
+	case WLAN_SER_CMD_SET_HW_MODE:
+	case WLAN_SER_CMD_NSS_UPDATE:
+	case WLAN_SER_CMD_SET_DUAL_MAC_CONFIG:
+	case WLAN_SER_CMD_SET_ANTENNA_MODE:
+	case WLAN_SER_CMD_SAP_BW_UPDATE:
+		return true;
+	default:
+		return false;
+	}
+}
+
 static uint32_t csr_get_monotonous_number(struct mac_context *mac_ctx)
 {
 	uint32_t cmd_id;
@@ -6975,12 +7005,6 @@ static void csr_fill_cmd_timeout(struct wlan_serialization_command *cmd)
 	switch (cmd->cmd_type) {
 	case WLAN_SER_CMD_WM_STATUS_CHANGE:
 		cmd->cmd_timeout_duration = SME_CMD_PEER_DISCONNECT_TIMEOUT;
-		break;
-	case WLAN_SER_CMD_VDEV_START_BSS:
-		cmd->cmd_timeout_duration = SME_CMD_VDEV_START_BSS_TIMEOUT;
-		break;
-	case WLAN_SER_CMD_VDEV_STOP_BSS:
-		cmd->cmd_timeout_duration = SME_CMD_STOP_BSS_CMD_TIMEOUT;
 		break;
 	case WLAN_SER_CMD_FORCE_DISASSOC_STA:
 	case WLAN_SER_CMD_FORCE_DEAUTH_STA:
@@ -8144,7 +8168,7 @@ QDF_STATUS csr_bss_start(struct mac_context *mac, uint32_t vdev_id,
 	csr_set_sap_ser_params(&cmd, WLAN_SER_CMD_VDEV_START_BSS);
 	cmd.umac_cmd = start_bss_cfg;
 	cmd.vdev = vdev;
-	csr_fill_cmd_timeout(&cmd);
+	cmd.cmd_timeout_duration = SME_CMD_VDEV_START_BSS_TIMEOUT;
 
 	status = wlan_vdev_mlme_ser_start_bss(&cmd);
 	switch (status) {
@@ -8200,7 +8224,7 @@ QDF_STATUS csr_roam_issue_stop_bss_cmd(struct mac_context *mac,
 	csr_set_sap_ser_params(&cmd, WLAN_SER_CMD_VDEV_STOP_BSS);
 	cmd.umac_cmd = stop_bss_req;
 	cmd.vdev = vdev;
-	csr_fill_cmd_timeout(&cmd);
+	cmd.cmd_timeout_duration = SME_CMD_STOP_BSS_CMD_TIMEOUT;
 
 	status = wlan_vdev_mlme_ser_stop_bss(&cmd);
 	switch (status) {

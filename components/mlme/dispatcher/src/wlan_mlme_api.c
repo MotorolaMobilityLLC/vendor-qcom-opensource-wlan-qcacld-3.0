@@ -9674,7 +9674,6 @@ QDF_STATUS wlan_mlme_send_mlo_sap_link_removal_cmd(struct wlan_objmgr_vdev *vdev
 }
 #endif
 
-#if defined(SAP_PERF_TUNING)
 bool
 wlan_mlme_get_sap_perf_tuning_enabled(struct wlan_objmgr_psoc *psoc)
 {
@@ -9748,19 +9747,6 @@ wlan_mlme_get_sap_perf_tuning_serv_cap(struct wlan_objmgr_psoc *psoc)
 	return wma_get_sap_perf_tuning_enabled(
 		get_wmi_unified_hdl_from_psoc(psoc));
 }
-#else
-inline bool
-wlan_mlme_get_sap_perf_tuning_enabled(struct wlan_objmgr_psoc *psoc)
-{
-	return false;
-}
-
-inline bool
-wlan_mlme_get_sap_perf_tuning_serv_cap(struct wlan_objmgr_psoc *psoc)
-{
-	return false;
-}
-#endif
 
 uint32_t
 wlan_mlme_get_edca_txop_duration_ms(struct wlan_objmgr_psoc *psoc)
@@ -9869,14 +9855,14 @@ uint32_t wlan_get_fw_cck_cap(struct wlan_objmgr_psoc *psoc)
 }
 
 QDF_STATUS wlan_mlme_get_sta_indoor_ch_peer_scc(struct wlan_objmgr_psoc *psoc,
-						bool *value)
+						uint8_t *value)
 {
 	struct wlan_mlme_psoc_ext_obj *mlme_obj;
 
 	mlme_obj = mlme_get_psoc_ext_obj(psoc);
 
 	if (!mlme_obj) {
-		*value = false;
+		*value = 0;
 		mlme_err("Failed to get MLME Obj");
 		return QDF_STATUS_E_INVAL;
 	}
@@ -9900,6 +9886,110 @@ QDF_STATUS wlan_mlme_get_sta_dfs_ch_peer_scc(struct wlan_objmgr_psoc *psoc,
 	}
 
 	*value = mlme_obj->cfg.reg.sta_dfs_ch_peer_scc;
+
+	return QDF_STATUS_SUCCESS;
+}
+
+uint32_t
+wlan_mlme_get_high_band_roaming_threshold_time_ms(
+				struct wlan_objmgr_psoc *psoc)
+{
+	struct wlan_mlme_psoc_ext_obj *mlme_obj;
+
+	mlme_obj = mlme_get_psoc_ext_obj(psoc);
+	if (!mlme_obj) {
+		mlme_legacy_err("No psoc object");
+		return cfg_get(psoc, CFG_HIGH_BAND_ROAMING_THRESHOLD_TIME_MS);
+	}
+
+	mlme_debug("high_band_roaming_threshold_time_ms %u",
+		   mlme_obj->cfg.sta.high_band_roaming_threshold_time_ms);
+
+	return mlme_obj->cfg.sta.high_band_roaming_threshold_time_ms;
+}
+
+uint32_t
+wlan_mlme_get_high_band_roaming_data_threshold(struct wlan_objmgr_psoc *psoc)
+{
+	struct wlan_mlme_psoc_ext_obj *mlme_obj;
+
+	mlme_obj = mlme_get_psoc_ext_obj(psoc);
+	if (!mlme_obj) {
+		mlme_legacy_err("No psoc object");
+		return cfg_get(psoc, CFG_HIGH_BAND_ROAMING_DATA_THRESHOLD);
+	}
+
+	mlme_debug("high_band_roaming_data_threshold %u",
+		   mlme_obj->cfg.sta.high_band_roaming_data_threshold);
+
+	return mlme_obj->cfg.sta.high_band_roaming_data_threshold;
+}
+
+bool
+wlan_mlme_get_enable_high_band_roaming(struct wlan_objmgr_psoc *psoc)
+{
+	struct wlan_mlme_psoc_ext_obj *mlme_obj;
+
+	mlme_obj = mlme_get_psoc_ext_obj(psoc);
+	if (!mlme_obj) {
+		mlme_legacy_err("No psoc object");
+		return cfg_get(psoc, CFG_ENABLE_HIGH_BAND_ROAMING);
+	}
+
+	mlme_debug("enable_high_band_roaming %u",
+		   mlme_obj->cfg.sta.enable_high_band_roaming);
+
+	return mlme_obj->cfg.sta.enable_high_band_roaming;
+}
+
+bool wlan_mlme_get_p2p_go_cancel_one_shot_noa(struct wlan_objmgr_psoc *psoc)
+{
+	struct wlan_mlme_psoc_ext_obj *mlme_obj;
+
+	mlme_obj = mlme_get_psoc_ext_obj(psoc);
+	if (!mlme_obj)
+		return false;
+
+	return mlme_obj->cfg.p2p.p2p_go_cancel_one_shot_noa;
+}
+
+QDF_STATUS wlan_mlme_set_p2p_go_cancel_one_shot_noa(struct wlan_objmgr_psoc *psoc,
+						    bool value)
+{
+	struct wlan_mlme_psoc_ext_obj *mlme_obj;
+
+	mlme_obj = mlme_get_psoc_ext_obj(psoc);
+	if (!mlme_obj)
+		return QDF_STATUS_E_INVAL;
+
+	mlme_obj->cfg.p2p.p2p_go_cancel_one_shot_noa = value;
+	mlme_debug("Set P2P GO cancel one-shot NoA: %d", value);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+bool wlan_mlme_get_p2p_gc_keep_awake_during_noa(struct wlan_objmgr_psoc *psoc)
+{
+	struct wlan_mlme_psoc_ext_obj *mlme_obj;
+
+	mlme_obj = mlme_get_psoc_ext_obj(psoc);
+	if (!mlme_obj)
+		return false;
+
+	return mlme_obj->cfg.p2p.p2p_gc_keep_awake_during_noa;
+}
+
+QDF_STATUS wlan_mlme_set_p2p_gc_keep_awake_during_noa(struct wlan_objmgr_psoc *psoc,
+						      bool value)
+{
+	struct wlan_mlme_psoc_ext_obj *mlme_obj;
+
+	mlme_obj = mlme_get_psoc_ext_obj(psoc);
+	if (!mlme_obj)
+		return QDF_STATUS_E_INVAL;
+
+	mlme_obj->cfg.p2p.p2p_gc_keep_awake_during_noa = value;
+	mlme_debug("Set P2P GC keep-awake during NoA: %d", value);
 
 	return QDF_STATUS_SUCCESS;
 }

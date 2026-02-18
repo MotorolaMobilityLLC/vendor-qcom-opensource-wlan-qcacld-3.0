@@ -1344,6 +1344,18 @@ int wma_peer_assoc_conf_handler(void *handle, uint8_t *cmd_param_info,
 				uint32_t len);
 
 /**
+ * wma_handle_peer_assoc_conf() - handle peer assoc confirmation
+ * @wma: WMA handle
+ * @vdev_id: VDEV id
+ * @status: peer assoc status
+ * @macaddr: peer MAC address
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS wma_handle_peer_assoc_conf(tp_wma_handle wma, uint8_t vdev_id,
+				      uint8_t status, uint8_t *macaddr);
+
+/**
  * wma_peer_create_confirm_handler  - Handle peer create confirmation
  * result
  * @handle: wma_handle
@@ -1746,6 +1758,7 @@ uint32_t wma_mcs_rate_match(uint16_t raw_rate, bool is_he,
 			    const uint32_t *nss_rate[4],
 			    uint8_t *nss, enum txrate_gi *guard_interval);
 
+#ifndef CONFIG_HL_SUPPORT
 /**
  * wma_update_edca_pifs_param() - Update edca/pifs param
  * @handle: wma handle
@@ -1758,7 +1771,14 @@ uint32_t wma_mcs_rate_match(uint16_t raw_rate, bool is_he,
 QDF_STATUS
 wma_update_edca_pifs_param(WMA_HANDLE handle,
 			   struct edca_pifs_vparam *edca_pifs_param);
-
+#else
+static inline QDF_STATUS
+wma_update_edca_pifs_param(WMA_HANDLE handle,
+			   struct edca_pifs_vparam *edca_pifs_param)
+{
+	return QDF_STATUS_SUCCESS;
+}
+#endif
 /**
  * wma_update_bss_peer_phy_mode() - Update phymode of peer object
  * @des_chan: des_chan object which has channel information

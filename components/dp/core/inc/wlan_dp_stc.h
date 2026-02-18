@@ -98,6 +98,7 @@
 
 /* Reclassification configuration */
 #define DP_STC_RECLASSIFICATION_LIMIT 3
+#define DP_STC_RECLASSIFICATION_COUNT_INVALID 255
 #define DP_STC_RECLASSIFICATION_PKT_RATE_THRESHOLD 10
 #define DP_STC_RECLASSIFICATION_CONFIDENCE_THRESHOLD 50
 #define DP_STC_PKT_RATE_WINDOW_COUNT 3
@@ -205,7 +206,8 @@ enum dp_stc_classified_state {
 /**
  * enum wlan_stc_sampling_state - Sampling state
  * @WLAN_DP_SAMPLING_STATE_INIT: init state
- * @WLAN_DP_SAMPLING_STATE_PROVISIONAL: provisional state (0.5s-3s settling)
+ * @WLAN_DP_SAMPLING_STATE_PROVISIONAL: provisional initialization state
+ * @WLAN_DP_SAMPLING_STATE_PROVISIONAL_CONFIRMED: provisional confirmed state
  * @WLAN_DP_SAMPLING_STATE_FLOW_ADDED: flow added for sampling
  * @WLAN_DP_SAMPLING_STATE_SAMPLING_START: sampling started
  * @WLAN_DP_SAMPLING_STATE_SAMPLING_BURST_STATS_1: Sampling burst stats stage 1
@@ -218,6 +220,7 @@ enum dp_stc_classified_state {
 enum wlan_stc_sampling_state {
 	WLAN_DP_SAMPLING_STATE_INIT,
 	WLAN_DP_SAMPLING_STATE_PROVISIONAL,
+	WLAN_DP_SAMPLING_STATE_PROVISIONAL_CONFIRMED,
 	WLAN_DP_SAMPLING_STATE_FLOW_ADDED,
 	WLAN_DP_SAMPLING_STATE_SAMPLING_START,
 	WLAN_DP_SAMPLING_STATE_SAMPLING_BURST_STATS_1,
@@ -278,7 +281,6 @@ struct wlan_dp_stc_sampling_candidate {
 #define WLAN_DP_SAMPLING_FLAGS1_TXRX_SAMPLES_SENT BIT(1)
 #define WLAN_DP_SAMPLING_FLAGS1_BURST_SAMPLES_1_SENT BIT(2)
 #define WLAN_DP_SAMPLING_FLAGS1_BURST_SAMPLES_2_SENT BIT(3)
-#define WLAN_DP_SAMPLING_FLAGS1_PROVISIONAL_INIT_DONE BIT(4)
 
 /*
  * struct wlan_dp_stc_sampling_table_entry - Sampling table entry
@@ -505,6 +507,7 @@ enum wlan_dp_stc_timer_state {
  * @num_video_call: Number of video call flows on this peer
  * @num_browsing: Number of web browsing flows on this peer
  * @num_aperiodic_bursts: Number of aperiodic bursty traffic flows on this peer
+ * @num_livecast_rt: Number of livecast RT flows on this peer
  * @non_flow_traffic: BITMAP to indicate active non-TCP/UDP traffic on the peer
  * @send_fw_ind: Flag to mark if traffic_map indication is to be sent to FW
  */
@@ -525,6 +528,7 @@ struct wlan_dp_stc_peer_traffic_context {
 	qdf_atomic_t num_video_call;
 	qdf_atomic_t num_browsing;
 	qdf_atomic_t num_aperiodic_bursts;
+	qdf_atomic_t num_livecast_rt;
 	unsigned long non_flow_traffic;
 	qdf_atomic_t send_fw_ind;
 };
@@ -792,10 +796,10 @@ wlan_dp_stc_tx_flow_retire_ind(struct wlan_dp_psoc_context *dp_ctx,
 		return;
 
 	dp_stc_debug(dp_stc->logmask,
-		     "STC: c_state: [%u], c_flags: [%lu], classified: [%u] Remove TX flow [%u] reason:[%u], tuple: %s",
+		     "STC: c_state: [%u], c_flags: [%lu], classified: [%u] Remove TX flow [%u] c_flow_id [%u] reason:[%u], tuple: %s",
 		     qdf_atomic_read(&c_entry->state),
-		     c_entry->flags, classified, c_flow_id,
-		     flow_evict_success_code,
+		     c_entry->flags, classified, c_entry->tx_flow_id,
+		     c_flow_id, flow_evict_success_code,
 		     dp_print_tuple_to_str(flow_tuple, buf,
 					   BUF_LEN_MAX));
 
@@ -823,13 +827,6 @@ wlan_dp_stc_rx_flow_retire_ind(struct wlan_dp_psoc_context *dp_ctx,
 	c_table = dp_stc->classified_flow_table;
 	c_entry = &c_table->entries[c_flow_id];
 	flow_tuple = &c_entry->flow_tuple;
-	dp_stc_debug(dp_stc->logmask,
-		     "STC: c_state: [%u], c_flags: [%lu], classified: [%u] Remove RX flow [%u] reason:[%u], tuple: %s",
-		     qdf_atomic_read(&c_entry->state),
-		     c_entry->flags, classified, c_flow_id,
-		     flow_evict_success_code,
-		     dp_print_tuple_to_str(flow_tuple, buf,
-					   BUF_LEN_MAX));
 
 	if (!DP_STC_IS_CLASSIFIED_KNOWN(classified))
 		return;
@@ -837,6 +834,14 @@ wlan_dp_stc_rx_flow_retire_ind(struct wlan_dp_psoc_context *dp_ctx,
 	if (qdf_atomic_read(&c_entry->state) ==
 					WLAN_DP_STC_CLASSIFIED_FLOW_STATE_INIT)
 		return;
+
+	dp_stc_debug(dp_stc->logmask,
+		     "STC: c_state: [%u], c_flags: [%lu], classified: [%u] Remove RX flow [%u] c_flow_id [%u] reason:[%u], tuple: %s",
+		     qdf_atomic_read(&c_entry->state),
+		     c_entry->flags, classified, c_entry->rx_flow_id,
+		     c_flow_id, flow_evict_success_code,
+		     dp_print_tuple_to_str(flow_tuple, buf,
+					   BUF_LEN_MAX));
 
 	if (qdf_atomic_test_bit(WLAN_DP_CLASSIFIED_FLAGS_RX_FLOW_VALID,
 				&c_entry->flags))

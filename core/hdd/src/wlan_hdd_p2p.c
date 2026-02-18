@@ -1313,6 +1313,17 @@ wlan_hdd_del_wds_ext_intf(struct wiphy *wiphy, struct wireless_dev *wdev)
 	if (wdev->iftype != NL80211_IFTYPE_AP_VLAN)
 		return -EINVAL;
 
+	/*
+	 * Need to remove existing AP/VLAN interfaces even when driver is
+	 * recovering, will recreate when BH-STA connect back after recovering.
+	 * Below normal path will refuse to handle when driver is recovering.
+	 */
+	if (qdf_is_recovering()) {
+		hdd_debug("Recovering, perform best-effort WDS EXT cleanup");
+		_wlan_hdd_del_wds_ext_intf(wiphy, wdev);
+		return 0;
+	}
+
 	errno = osif_vdev_sync_trans_start_wait(wdev->netdev, &vdev_sync);
 	if (errno)
 		return errno;
@@ -2372,6 +2383,14 @@ static int __wlan_hdd_cfg80211_p2p_parse_noa_params(struct wiphy *wiphy,
 	if (ret)
 		return ret;
 
+	/* Try to handle NoA cancellation first */
+	ret = osif_p2p_noa_cancel(adapter, data, data_len);
+	if (!ret || ret != -ENOENT) {
+		/* NOA cancel and NoA start attributes won't come together */
+		return ret;
+	}
+
+	/* No cancellation attributes found, proceed with regular NoA parsing */
 	if (adapter->device_mode != QDF_P2P_GO_MODE) {
 		hdd_err_rl("Device is not GO");
 		return -EPERM;

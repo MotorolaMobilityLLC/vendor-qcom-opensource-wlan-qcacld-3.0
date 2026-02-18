@@ -5352,6 +5352,12 @@ cm_roam_state_change(struct wlan_objmgr_pdev *pdev,
 	if (!vdev)
 		return status;
 
+	if (wlan_vdev_mlme_is_mlo_link_switch_in_progress(vdev)) {
+		mlme_debug("link switch in progress. skip roam state change");
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_NB_ID);
+		return status;
+	}
+
 	if (wlan_vdev_mlme_is_mlo_vdev(vdev))
 		is_up = mlo_check_if_all_vdev_up(vdev);
 	else
@@ -8019,7 +8025,7 @@ cm_roam_mgmt_frame_event(struct wlan_objmgr_vdev *vdev,
 	wlan_diag_event.status = frame_data->status_code;
 	wlan_diag_event.assoc_id = frame_data->assoc_id;
 
-	if (scan_data->present) {
+	if (!frame_data->rssi && scan_data->present) {
 		for (i = 0; i < scan_data->num_ap; i++) {
 			if (i >= MAX_ROAM_CANDIDATE_AP)
 				break;

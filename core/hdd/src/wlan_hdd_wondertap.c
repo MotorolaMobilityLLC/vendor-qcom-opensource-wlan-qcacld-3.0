@@ -14,11 +14,13 @@
 #include <wlan_dp_ucfg_api.h>
 #include <wlan_vdev_mgr_api.h>
 #include <wlan_fwol_ucfg_api.h>
+#include "wlan_tdls_cfg_api.h"
 #include <wma_api.h>
 #include "cds_api.h"
 #include "cdp_txrx_ctrl.h"
 
 static struct hdd_wondertap_context *g_wt_ctx;
+static DEFINE_MUTEX(g_wt_ctx_mutex);
 
 static enum phy_ch_width
 __wlan_hdd_convert_wt_bandwidth_to_phy_ch_width(qdf_wondertap_rate_bw_t bw)
@@ -272,11 +274,16 @@ int __wlan_hdd_stop_wondertap_intf(struct hdd_context *hdd_ctx,
 	policy_mgr_decr_session_set_pcl(hdd_ctx->psoc, QDF_PASSTHRU_MODE,
 					adapter->deflink->vdev_id);
 
-	hdd_stop_no_trans(adapter->dev);
+	hdd_stop_adapter(hdd_ctx, adapter);
+	hdd_deinit_adapter(hdd_ctx, adapter, true);
+	clear_bit(DEVICE_IFACE_OPENED, &adapter->event_flags);
 
 	ucfg_fwol_configure_global_params(hdd_ctx->psoc, hdd_ctx->pdev);
 
 	wma_enable_disable_imps(hdd_ctx->pdev->pdev_objmgr.wlan_pdev_id, 1);
+
+	if (!hdd_is_any_interface_open(hdd_ctx))
+		hdd_psoc_idle_timer_start(hdd_ctx);
 
 done:
 	return qdf_status_to_os_return(status);
@@ -431,6 +438,35 @@ stop_adapter:
 	return ret;
 }
 
+static inline QDF_STATUS
+wlan_hdd_disable_offchan_tdls(struct hdd_context *hdd_ctx, int offchmode)
+{
+	struct wlan_objmgr_vdev *tdls_obj_vdev;
+	bool tdls_off_ch;
+	QDF_STATUS status;
+
+	status = cfg_tdls_get_off_channel_enable(hdd_ctx->psoc, &tdls_off_ch);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_err("cfg get tdls off ch failed");
+		return status;
+	}
+
+	if (!tdls_off_ch) {
+		hdd_debug("tdls off ch is false, do nothing");
+		return QDF_STATUS_SUCCESS;
+	}
+
+	if (!hdd_ctx->tdls_umac_comp_active)
+		return QDF_STATUS_SUCCESS;
+
+	tdls_obj_vdev = ucfg_get_tdls_vdev(hdd_ctx->psoc, WLAN_TDLS_NB_ID);
+	if (tdls_obj_vdev) {
+		status = ucfg_set_tdls_offchan_mode(tdls_obj_vdev, offchmode);
+		wlan_objmgr_vdev_release_ref(tdls_obj_vdev, WLAN_TDLS_NB_ID);
+	}
+
+	return status;
+}
 /**
  * wlan_hdd_wondertap_init() - Initialize wondertap interface
  * @handle: Pointer to store the wondertap handle
@@ -528,6 +564,10 @@ int wlan_hdd_wondertap_init(void **handle,
 		goto create_wondertap_event_failed;
 	}
 
+	mutex_lock(&g_wt_ctx_mutex);
+	g_wt_ctx = wt_ctx;
+	mutex_unlock(&g_wt_ctx_mutex);
+
 	status = qdf_runtime_lock_init(&wt_ctx->wondertap_rtpm_lock);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		hdd_err("passthrough mode rtpm lock creation failed");
@@ -548,7 +588,13 @@ int wlan_hdd_wondertap_init(void **handle,
 			      QDF_WAKE_TIME_UNDEFINED);
 	qdf_runtime_pm_prevent_suspend_sync(&wt_ctx->wondertap_rtpm_lock);
 
-	g_wt_ctx = wt_ctx;
+	hdd_info("Disabling TDLS off channel");
+	status = wlan_hdd_disable_offchan_tdls(hdd_ctx,
+					       DISABLE_ACTIVE_CHANSWITCH);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_err("Failed to disable off-channel TDLS");
+		goto offchan_tdls_disable_fail;
+	}
 
 	adapter = __wlan_hdd_create_wondertap_intf(hdd_ctx, handle, params);
 	if (IS_ERR_OR_NULL(adapter)) {
@@ -577,6 +623,9 @@ start_wondertap_intf_failed:
 	__wlan_hdd_destroy_wondertap_intf(hdd_ctx, adapter);
 
 create_wondertap_intf_failed:
+	wlan_hdd_disable_offchan_tdls(hdd_ctx, ENABLE_CHANSWITCH);
+
+offchan_tdls_disable_fail:
 	qdf_runtime_pm_allow_suspend(&wt_ctx->wondertap_rtpm_lock);
 	qdf_wake_lock_release(&wt_ctx->wondertap_wakelock,
 			      WIFI_POWER_EVENT_WAKELOCK_PASSTHRU);
@@ -586,7 +635,10 @@ create_wake_lock_failed:
 	qdf_runtime_lock_deinit(&wt_ctx->wondertap_rtpm_lock);
 
 create_rtpm_lock_failed:
+	mutex_lock(&g_wt_ctx_mutex);
 	qdf_event_destroy(&wt_ctx->wondertap_vdev_event);
+	g_wt_ctx = NULL;
+	mutex_unlock(&g_wt_ctx_mutex);
 
 create_wondertap_event_failed:
 	qdf_mem_free(wt_ctx);
@@ -597,7 +649,6 @@ mem_malloc_failed:
 destroy_sync:
 	osif_vdev_sync_trans_stop(vdev_sync);
 	osif_vdev_sync_destroy(vdev_sync);
-	g_wt_ctx = NULL;
 
 	return errno;
 }
@@ -675,15 +726,19 @@ void wlan_hdd_wondertap_deinit(void *handle,
 			wlan_hdd_set_powersave(sta_link_info, true, 0);
 	}
 
+	hdd_info("Enabling TDLS off channel");
+	wlan_hdd_disable_offchan_tdls(hdd_ctx, ENABLE_CHANSWITCH);
 	qdf_runtime_pm_allow_suspend(&g_wt_ctx->wondertap_rtpm_lock);
 	qdf_wake_lock_release(&g_wt_ctx->wondertap_wakelock,
 			      WIFI_POWER_EVENT_WAKELOCK_PASSTHRU);
 	qdf_wake_lock_destroy(&g_wt_ctx->wondertap_wakelock);
 	qdf_runtime_lock_deinit(&g_wt_ctx->wondertap_rtpm_lock);
-	qdf_event_destroy(&g_wt_ctx->wondertap_vdev_event);
 
+	mutex_lock(&g_wt_ctx_mutex);
+	qdf_event_destroy(&g_wt_ctx->wondertap_vdev_event);
 	qdf_mem_free(g_wt_ctx);
 	g_wt_ctx = NULL;
+	mutex_unlock(&g_wt_ctx_mutex);
 
 destroy_sync:
 	osif_vdev_sync_trans_stop(vdev_sync);
@@ -960,10 +1015,12 @@ wlan_hdd_wondertap_get_capabilities(void *handle,
 void hdd_sme_passthrough_mode_callback(uint8_t vdev_id, bool is_up)
 {
 	hdd_debug("Channel change successful for wondertap");
-	if (cds_is_driver_recovering())
-		return;
 
-	qdf_event_set(&g_wt_ctx->wondertap_vdev_event);
+	mutex_lock(&g_wt_ctx_mutex);
+	if (g_wt_ctx)
+		qdf_event_set(&g_wt_ctx->wondertap_vdev_event);
+
+	mutex_unlock(&g_wt_ctx_mutex);
 }
 
 /**
@@ -1048,9 +1105,12 @@ void wlan_hdd_wondertap_unregister_ops(struct device *dev, bool force_cleanup)
 				      WIFI_POWER_EVENT_WAKELOCK_PASSTHRU);
 		qdf_wake_lock_destroy(&g_wt_ctx->wondertap_wakelock);
 		qdf_runtime_lock_deinit(&g_wt_ctx->wondertap_rtpm_lock);
+
+		mutex_lock(&g_wt_ctx_mutex);
 		qdf_event_destroy(&g_wt_ctx->wondertap_vdev_event);
 		qdf_mem_free(g_wt_ctx);
 		g_wt_ctx = NULL;
+		mutex_unlock(&g_wt_ctx_mutex);
 	}
 
 	hdd_release_rtnl_lock();

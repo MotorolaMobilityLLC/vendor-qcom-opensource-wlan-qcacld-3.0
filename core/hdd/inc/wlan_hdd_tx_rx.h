@@ -136,27 +136,22 @@ void hdd_tx_timeout(struct net_device *dev);
  * Return: None
  */
 void hdd_tsf_timestamp_rx(hdd_cb_handle ctx, qdf_nbuf_t netbuf);
-
-/**
- * hdd_get_tsf_time_cb() - HDD helper function to get TSF time
- * @netdev: netdev
- * @input_time: Input time
- * @tsf_time: time from TFS module
- *
- * Return: None
- */
-void hdd_get_tsf_time_cb(qdf_netdev_t netdev, uint64_t input_time,
-			 uint64_t *tsf_time);
 #else
 static inline
 void hdd_tsf_timestamp_rx(hdd_cb_handle ctx, qdf_nbuf_t netbuf) { }
 
-static inline
-void hdd_get_tsf_time_cb(qdf_netdev_t netdev, uint64_t input_time,
-			 uint64_t *tsf_time)
-{
-}
 #endif
+
+/**
+ * hdd_get_tsf_time_cb() - HDD helper function to get TSF time
+ * @netdev: netdev
+ * @qtime: qtime
+ * @tsf_time: time from TFS module
+ *
+ * Return: None
+ */
+void hdd_get_tsf_time_cb(qdf_netdev_t netdev, uint64_t qtime,
+			 uint64_t *tsf_time);
 
 /**
  * hdd_legacy_gro_get_napi() - HDD function to get napi in legacy gro case
@@ -440,4 +435,22 @@ void wlan_hdd_get_txq_info_for_ac(struct hdd_adapter *adapter,
 	*txq_base_idx = TX_GET_NON_HI_PRIO_QUEUE_IDX(ac, 0);
 }
 #endif
+
+/**
+ * wlan_hdd_qos_null_tx_compl_cb() - QoS NULL TX completion callback
+ * @vdev_id: vdev id
+ * @status: TX completion status
+ * @ack_rssi: ACK RSSI in dBm
+ * @ppdu_id: Hardware PPDU ID
+ * @ieee_link_id_valid: IEEE link ID valid flag, true for valid for MLO
+ * @ieee_link_id: IEEE link ID for MLO
+ * @context: Callback context
+ *
+ * Return: void
+ */
+void wlan_hdd_qos_null_tx_compl_cb(uint8_t vdev_id, uint32_t status,
+				   int32_t ack_rssi, uint32_t ppdu_id,
+				   uint32_t ieee_link_id_valid,
+				   uint32_t ieee_link_id, void *context);
+
 #endif /* end #if !defined(WLAN_HDD_TX_RX_H) */

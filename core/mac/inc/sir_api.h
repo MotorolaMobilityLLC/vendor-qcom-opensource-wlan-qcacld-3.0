@@ -1070,7 +1070,7 @@ struct assoc_ind {
 	bool sgi_enable;
 	bool tx_stbc;
 	bool rx_stbc;
-	tSirMacHTChannelWidth ch_width;
+	enum phy_ch_width ch_width;
 	enum sir_sme_phy_mode mode;
 	uint8_t max_supp_idx;
 	uint8_t max_ext_idx;
@@ -3104,6 +3104,8 @@ struct wifi_peer_info {
  *  transmission but were ultimately dropped by the firmware.
  * @msdu_tx_driver_drop: The number of MSDUs that were intended for transmission
  *  but were dropped by the driver before being handed off to the firmware.
+ * @msdu_rx_driver_rcvd: The number of MSDUs received from REO path
+ * @mpdu_rx_driver_rcvd: The number of MPDUs received from REO path
  */
 struct wifi_host_link_stats {
 	bool valid;
@@ -3111,6 +3113,8 @@ struct wifi_host_link_stats {
 	uint32_t msdu_tx_succ;
 	uint32_t msdu_tx_fw_drop;
 	uint32_t msdu_tx_driver_drop;
+	uint32_t msdu_rx_driver_rcvd;
+	uint32_t mpdu_rx_driver_rcvd;
 };
 
 /**
@@ -4817,13 +4821,22 @@ struct sir_rssi_disallow_lst {
  * @chain_rssi: chain rssi result as dBm unit
  * @chain_evm: error vector magnitude
  * @ant_id: antenna id
+ * @ant_cnt: switch count on each antenna attached to each chain
+ * @ant_duration: stay duration on each antenna attached to each
+ * chain (units: ms)
+ * @ant_rssi: RSSI on each antenna attached to each chain in dbm
  */
 #define CHAIN_MAX_NUM 8
+#define ANT_MAX_TYPE  4
 struct chain_rssi_result {
 	uint32_t num_chains_valid;
+	uint32_t num_antennas_valid;
 	uint32_t chain_rssi[CHAIN_MAX_NUM];
 	int32_t chain_evm[CHAIN_MAX_NUM];
 	uint32_t ant_id[CHAIN_MAX_NUM];
+	uint32_t ant_cnt[CHAIN_MAX_NUM][ANT_MAX_TYPE];
+	uint32_t ant_duration[CHAIN_MAX_NUM][ANT_MAX_TYPE];
+	int32_t ant_rssi[CHAIN_MAX_NUM][ANT_MAX_TYPE];
 };
 
 /**

@@ -809,6 +809,16 @@ struct wlan_mlme_cfg_sap {
 };
 
 /**
+ * struct wlan_mlme_p2p_cfg - P2P related config items
+ * @p2p_go_cancel_one_shot_noa: Go can cancel one-shot NoA schedule
+ * @p2p_gc_keep_awake_during_noa: Gc keeps awake during NoA
+ */
+struct wlan_mlme_p2p_cfg {
+	bool p2p_go_cancel_one_shot_noa;
+	bool p2p_gc_keep_awake_during_noa;
+};
+
+/**
  * struct wlan_mlme_dfs_cfg - DFS Capabilities related config items
  * @dfs_master_capable: Is DFS master mode support enabled
  * @dfs_disable_channel_switch: disable channel switch on radar detection
@@ -1613,11 +1623,9 @@ struct wlan_mlme_generic {
 		wlan_mlme_aux0_dev_caps[WLAN_MLME_HW_MODE_MAX];
 	bool bt_profile_con;
 	bool relaxed_lpi_conn_policy;
-#if defined(SAP_PERF_TUNING)
 	bool sap_perf_tuning_enable;
 	uint32_t sap_perf_data_threshold;
 	uint32_t sap_traffic_monitoring_time_s;
-#endif
 	uint32_t edca_txop_limit;
 };
 
@@ -1925,6 +1933,9 @@ enum station_prefer_bw {
  * @usr_disable_eht:                user disable the eht for STA
  * @eht_disable_punct_in_us_lpi:    Disable eht puncture in us lpi mode
  * @exclude_qcn_ie_support:         Exclude QCN vendor IE support
+ * @enable_high_band_roaming:       Enable/disable high band roaming
+ * @high_band_roaming_threshold_time_ms: High band roaming threshold time in ms
+ * @high_band_roaming_data_threshold: High band roaming data threshold in KBps
  */
 struct wlan_mlme_sta_cfg {
 	uint32_t sta_keep_alive_period;
@@ -1971,6 +1982,9 @@ struct wlan_mlme_sta_cfg {
 	bool eht_disable_punct_in_us_lpi;
 #endif
 	bool exclude_qcn_ie_support;
+	bool enable_high_band_roaming;
+	uint32_t high_band_roaming_threshold_time_ms;
+	uint32_t high_band_roaming_data_threshold;
 };
 
 /**
@@ -2919,7 +2933,7 @@ struct wlan_mlme_reg {
 #ifdef CONFIG_BAND_6GHZ
 	bool enable_c2c_support;
 #endif
-	bool sta_indoor_ch_peer_scc;
+	uint8_t sta_indoor_ch_peer_scc;
 	bool sta_dfs_ch_peer_scc;
 };
 
@@ -2972,6 +2986,7 @@ struct wlan_mlme_iot {
  * @dfs_cfg: DFS related CFG Items
  * @sap_protection_cfg: SAP erp protection related CFG items
  * @sap_cfg: sap CFG items
+ * @p2p: p2p CFG items
  * @nss_chains_ini_cfg: Per vdev nss, chains related CFG items
  * @sta: sta CFG Items
  * @stats: stats CFG Items
@@ -3029,6 +3044,7 @@ struct wlan_mlme_cfg {
 	struct wlan_mlme_dfs_cfg dfs_cfg;
 	struct wlan_mlme_sap_protection sap_protection_cfg;
 	struct wlan_mlme_cfg_sap sap_cfg;
+	struct wlan_mlme_p2p_cfg p2p;
 	struct wlan_mlme_nss_chains nss_chains_ini_cfg;
 	struct wlan_mlme_sta_cfg sta;
 	struct wlan_mlme_stats_cfg stats;

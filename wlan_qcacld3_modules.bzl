@@ -1,7 +1,7 @@
 load("//build/kernel/kleaf:kernel.bzl", "ddk_module")
-load(":target_variants.bzl", "get_all_variants")
 load("@rules_pkg//pkg:install.bzl", "pkg_install")
 load("@rules_pkg//pkg:mappings.bzl", "pkg_files", "strip_prefix")
+load(":target_variants.bzl", "get_16k_tv", "get_all_variants", "targets")
 
 _target_chipset_map = {
     "seraph": [
@@ -54,6 +54,7 @@ _target_chipset_map = {
         "kiwi-v2",
         "wcn7750",
         "fig",
+        "fig-v2",
     ],
     "alor-le": [
         "wcn7750",
@@ -80,8 +81,10 @@ _target_chipset_map = {
     "art": [
         "peach-v2",
         "fig",
+        "fig-v2",
     ],
 }
+_target_chipset_map["art16k"] = _target_chipset_map["art"]
 
 _chipset_hw_map = {
     "kiwi-v2": "BERYLLIUM",
@@ -95,6 +98,7 @@ _chipset_hw_map = {
     "qcn7605": "HELIUMPLUS",
     "wcn6450": "RHINE",
     "fig": "BORON",
+    "fig-v2": "BORON",
     "wcn7760": "BERYLLIUM",
     "qca6574": "ROME",
     "qca6574au-3": "ROME-SDIO",
@@ -112,6 +116,10 @@ _chipset_header_map = {
     "fig": [
         "api/hw/fig/v1",
         "cmn/hal/wifi3.0/fig",
+    ],
+    "fig-v2": [
+	"api/hw/fig/v2",
+	"cmn/hal/wifi3.0/fig",
     ],
     "kiwi-v2": [
         "api/hw/kiwi/v2",
@@ -814,7 +822,7 @@ _conditional_srcs = {
         True: [
             "cmn/dp/wifi3.0/bn/dp_bn_tx.c",
             "cmn/dp/wifi3.0/bn/dp_bn_rx.c",
-	],
+        ],
     },
     "CONFIG_BUS_AUTO_SUSPEND": {
         True: [
@@ -887,14 +895,12 @@ _conditional_srcs = {
             "cmn/hif/src/wcn7750def.c",
         ],
     },
-
     "CONFIG_QCC2072_HEADERS_DEF": {
         True: [
             "cmn/hal/wifi3.0/qcc2072/hal_qcc2072.c",
             "cmn/hif/src/qcc2072def.c",
         ],
     },
-
     "CONFIG_CP_STATS": {
         True: [
             "cmn/target_if/cp_stats/src/target_if_cp_stats.c",
@@ -1272,7 +1278,7 @@ _conditional_srcs = {
             "core/dp/txrx/ol_tx_hl.c",
             "core/dp/txrx/ol_tx_queue.c",
             "core/dp/txrx/ol_tx_sched.c",
-            "core/dp/htt/htt_rx_hl.c"
+            "core/dp/htt/htt_rx_hl.c",
         ],
     },
     "CONFIG_HOST_11D_SCAN": {
@@ -1299,7 +1305,7 @@ _conditional_srcs = {
     },
     "CONFIG_IPA_OPT_WIFI_DP_LOGGING": {
         True: [
-            "cmn/ipa/core/src/wlan_ipa_logging.c"
+            "cmn/ipa/core/src/wlan_ipa_logging.c",
         ],
     },
     "CONFIG_LEGACY_IPA_OFFLOAD": {
@@ -1366,24 +1372,24 @@ _conditional_srcs = {
     "CONFIG_AR6320_PCI": {
         True: [
             "cmn/hif/src/ce/ce_service_legacy.c",
-        ]
+        ],
     },
     "CONFIG_AR6320_TX_THROTTLE": {
         True: [
             "core/dp/txrx/ol_txrx_ipa.c",
-        ]
+        ],
     },
     "CONFIG_AR6320_LL_DP_SUPPORT": {
         True: [
             "core/dp/htt/htt_rx_ll.c",
             "core/dp/txrx/ol_tx_ll.c",
             "core/dp/txrx/ol_tx_ll_legacy.c",
-        ]
+        ],
     },
     "CONFIG_AR6320_MONITOR_MODE": {
         True: [
             "core/dp/htt/htt_monitor_rx.c",
-        ]
+        ],
     },
     "CONFIG_LITHIUM": {
         True: [
@@ -1481,7 +1487,7 @@ _conditional_srcs = {
             "components/pmo/core/src/wlan_pmo_wow.c",
             "components/pmo/dispatcher/src/wlan_pmo_obj_mgmt_api.c",
             "components/pmo/dispatcher/src/wlan_pmo_tgt_arp.c",
-	    "components/pmo/dispatcher/src/wlan_pmo_tgt_apf.c",
+            "components/pmo/dispatcher/src/wlan_pmo_tgt_apf.c",
             "components/pmo/dispatcher/src/wlan_pmo_tgt_gtk.c",
             "components/pmo/dispatcher/src/wlan_pmo_tgt_hw_filter.c",
             "components/pmo/dispatcher/src/wlan_pmo_tgt_lphb.c",
@@ -1491,7 +1497,7 @@ _conditional_srcs = {
             "components/pmo/dispatcher/src/wlan_pmo_tgt_wow.c",
             "components/pmo/dispatcher/src/wlan_pmo_ucfg_api.c",
             "components/target_if/pmo/src/target_if_pmo_arp.c",
-	    "components/target_if/pmo/src/target_if_pmo_apf.c",
+            "components/target_if/pmo/src/target_if_pmo_apf.c",
             "components/target_if/pmo/src/target_if_pmo_gtk.c",
             "components/target_if/pmo/src/target_if_pmo_hw_filter.c",
             "components/target_if/pmo/src/target_if_pmo_lphb.c",
@@ -1506,7 +1512,7 @@ _conditional_srcs = {
         True: [
             "core/hdd/src/wlan_hdd_apf.c",
             "cmn/wmi/src/wmi_unified_apf_tlv.c",
-	    "core/hdd/src/wlan_hdd_sysfs_apfmode.c",
+            "core/hdd/src/wlan_hdd_sysfs_apfmode.c",
         ],
     },
     "CONFIG_QCACLD_FEATURE_BTC_CHAIN_MODE": {
@@ -1906,7 +1912,7 @@ _conditional_srcs = {
     },
     "CONFIG_TX_LL_LEGACY": {
         True: [
-             "core/dp/txrx/ol_tx_ll_legacy.c",
+            "core/dp/txrx/ol_tx_ll_legacy.c",
         ],
     },
     "CONFIG_WLAN_FEATURE_11AX": {
@@ -2592,11 +2598,6 @@ _conditional_srcs = {
             "cmn/qdf/linux/src/qdf_wakelock_debug.c",
         ],
     },
-    "CONFIG_DRIVER_PASSTHRU_MODE": {
-        True: [
-            "core/hdd/src/wlan_hdd_wondertap.c",
-        ],
-    },
 }
 
 def _define_module_for_target_variant_chipset(target, variant, chipset):
@@ -2627,7 +2628,7 @@ def _define_module_for_target_variant_chipset(target, variant, chipset):
             "//build/qcom_build_extensions:qtisocrepo_false": [],
         })
     else:
-        deps = [ "//msm-kernel:all_headers_arm", ]
+        deps = ["//msm-kernel:all_headers_arm"]
 
     if target == "neo-la":
         kernel_build = select({
@@ -2829,11 +2830,11 @@ def _define_module_for_target_variant_chipset(target, variant, chipset):
         ]
     else:
         deps = deps + [
-                "//wlan/platform:{}_cnss_prealloc".format(tv),
-                "//wlan/platform:{}_cnss_utils".format(tv),
-                "//wlan/platform:{}_cnss_nl".format(tv),
-                "//wlan/platform:wlan-platform-headers",
-            ]
+            "//wlan/platform:{}_cnss_prealloc".format(tv),
+            "//wlan/platform:{}_cnss_utils".format(tv),
+            "//wlan/platform:{}_cnss_nl".format(tv),
+            "//wlan/platform:wlan-platform-headers",
+        ]
 
     if target == "sa510m" or target == "sa510m.1g":
         deps = deps + [
@@ -2859,6 +2860,36 @@ def _define_module_for_target_variant_chipset(target, variant, chipset):
             "//build_dir/{}/linux-{}/dataipa-{}:{}_{}_ipam".format(tgt, board, ipa_ver, target, variant),
         ]
 
+    deps = deps + select({
+        ":wonder_enabled": [
+	    # Add dependency of wonder here
+        ],
+        "//conditions:default": [],
+    })
+
+    wonder_srcs = "wonder_srcs_{}".format(tvc)
+    native.filegroup(
+        name = wonder_srcs,
+        srcs = select({
+            ":wonder_enabled": [
+                "core/hdd/src/wlan_hdd_wondertap.c",
+            ],
+            "//conditions:default": ["core/hdd/inc/wlan_hdd_wondertap.h"],
+        }),
+        visibility = ["//visibility:private"],
+    )
+
+    combined_conditional_srcs = dict(_conditional_srcs)
+    wonder_kcfg_key = "CONFIG_DRIVER_PASSTHRU_MODE"
+    existing_inner = combined_conditional_srcs.get(wonder_kcfg_key, {})
+    existing_true_list = existing_inner.get(True, [])
+    existing_true_list = existing_true_list + [
+            ":{}".format(wonder_srcs),
+    ]
+    existing_inner = dict(existing_inner)
+    existing_inner[True] = existing_true_list
+    combined_conditional_srcs[wonder_kcfg_key] = existing_inner
+
     print("name=", name)
     print("hw=", hw)
     print("ipaths=", ipaths)
@@ -2876,7 +2907,7 @@ def _define_module_for_target_variant_chipset(target, variant, chipset):
         includes = ipaths + ["."],
         kconfig = kconfig,
         defconfig = defconfig,
-        conditional_srcs = _conditional_srcs,
+        conditional_srcs = combined_conditional_srcs,
         copts = copts,
         out = out,
         kernel_build = kernel_build,
@@ -2917,7 +2948,26 @@ def define_dist(target, variant, chipsets):
             destdir = "out/target/product/{}/dlkm/lib/modules/".format(target),
         )
 
+def matching_la_variant(target_16k):
+    for target in targets:
+        if target_16k.startswith(target):
+            return target
+    return None
+
+def define_16k_aliases(chipset, target_16k, variant):
+    tv_16k = "{}_{}_{}".format(target_16k, variant, chipset)
+    tv = "{}_{}_{}".format(matching_la_variant(target_16k), variant, chipset)
+    native.alias(
+        name = "configs/{}_defconfig".format(tv_16k),
+        actual = "configs/{}_defconfig".format(tv),
+    )
+
 def define_modules():
+    for (t, v) in get_16k_tv():
+        chipsets = _target_chipset_map.get(t)
+        if chipsets:
+            for c in chipsets:
+                define_16k_aliases(c, t, v)
     for (t, v) in get_all_variants():
         chipsets = _target_chipset_map.get(t)
         if chipsets:

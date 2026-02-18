@@ -4116,6 +4116,11 @@ QDF_STATUS wma_open(struct wlan_objmgr_psoc *psoc,
 			wma_vdev_bss_color_collision_info_handler,
 			WMA_RX_WORK_CTX);
 
+	wmi_unified_register_event_handler(wma_handle->wmi_handle,
+			wmi_qos_null_frame_tx_completion_event_id,
+			wma_qos_null_tx_compl_event_handler,
+			WMA_RX_SERIALIZER_CTX);
+
 	wma_register_twt_events(wma_handle);
 
 	wma_register_apf_events(wma_handle);
@@ -10536,7 +10541,6 @@ wma_get_mlo_sap_emlsr(struct wmi_unified *wmi_handle)
 }
 #endif
 
-#ifdef SAP_PERF_TUNING
 bool
 wma_get_sap_perf_tuning_enabled(struct wmi_unified *wmi_handle)
 {
@@ -10546,4 +10550,30 @@ wma_get_sap_perf_tuning_enabled(struct wmi_unified *wmi_handle)
 	return wmi_service_enabled(wmi_handle,
 				   wmi_service_vdev_traffic_monitoring);
 }
-#endif
+
+QDF_STATUS wma_register_qos_null_hdd_cb(qos_null_tx_compl_cb callback,
+					void *context)
+{
+	tp_wma_handle wma_handle = cds_get_context(QDF_MODULE_ID_WMA);
+
+	if (!wma_handle)
+		return QDF_STATUS_E_INVAL;
+
+	wma_handle->qos_null_tx_compl_cb = callback;
+	wma_handle->qos_null_tx_compl_cb_context = context;
+
+	return QDF_STATUS_SUCCESS;
+}
+
+QDF_STATUS wma_deregister_qos_null_hdd_cb(void)
+{
+	tp_wma_handle wma_handle = cds_get_context(QDF_MODULE_ID_WMA);
+
+	if (!wma_handle)
+		return QDF_STATUS_E_INVAL;
+
+	wma_handle->qos_null_tx_compl_cb = NULL;
+	wma_handle->qos_null_tx_compl_cb_context = NULL;
+
+	return QDF_STATUS_SUCCESS;
+}

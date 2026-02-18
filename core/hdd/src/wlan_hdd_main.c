@@ -18191,6 +18191,7 @@ static int hdd_features_init(struct hdd_context *hdd_ctx)
 	struct tx_power_limit hddtxlimit;
 	QDF_STATUS status;
 	int ret;
+	void *hif_ctx;
 	mac_handle_t mac_handle;
 	bool b_cts2self, is_imps_enabled;
 	bool rf_test_mode;
@@ -18204,12 +18205,24 @@ static int hdd_features_init(struct hdd_context *hdd_ctx)
 	if (ret)
 		hdd_warn("Error initializing mws-coex");
 
-	/* FW capabilities received, Set the Dot11 mode */
-	mac_handle = hdd_ctx->mac_handle;
-	sme_setdef_dot11mode(mac_handle);
+	hif_ctx = cds_get_context(QDF_MODULE_ID_HIF);
+	if (!hif_ctx)
+		return -ENOENT;
+
+	/*
+	 * Need to reset init phase before IMPS or RTPM is enabled during
+	 * driver load so that HIF access to registers ensures force wake-up
+	 * of BUS (RTPM) and UMAC (IMPS) which can be in suspend due to
+	 * respectieve PS modes.
+	 */
+	hdd_set_hif_init_phase(hif_ctx, false);
 
 	ucfg_mlme_is_imps_enabled(hdd_ctx->psoc, &is_imps_enabled);
 	hdd_set_idle_ps_config(hdd_ctx, is_imps_enabled);
+
+	/* FW capabilities received, Set the Dot11 mode */
+	mac_handle = hdd_ctx->mac_handle;
+	sme_setdef_dot11mode(mac_handle);
 
 	fw_data_stall_evt = ucfg_dp_fw_data_stall_evt_enabled();
 
@@ -19872,6 +19885,12 @@ int hdd_register_cb(struct hdd_context *hdd_ctx)
 
 	sme_register_set_disconnect_cb(mac_handle,
 				       hdd_set_disconnect_link_info_cb);
+
+	status = wma_register_qos_null_hdd_cb(wlan_hdd_qos_null_tx_compl_cb,
+					      hdd_ctx);
+	if (QDF_IS_STATUS_ERROR(status))
+		hdd_err("Failed to get WMA handle for QoS null callback");
+
 	hdd_exit();
 
 	return ret;
@@ -19925,6 +19944,10 @@ void hdd_deregister_cb(struct hdd_context *hdd_ctx)
 	hdd_thermal_unregister_callbacks(hdd_ctx);
 	sme_deregister_oem_data_rsp_callback(mac_handle);
 	sme_multi_client_ll_rsp_deregister_callback(mac_handle);
+
+	status = wma_deregister_qos_null_hdd_cb();
+	if (!QDF_IS_STATUS_SUCCESS(status))
+		hdd_err("QoS null callback de-register failed");
 
 	hdd_exit();
 }
@@ -23982,40 +24005,30 @@ static const struct hdd_chwidth_info chwidth_info[] = {
 		.phy_chwidth = CH_WIDTH_20MHZ,
 	},
 	[NL80211_CHAN_WIDTH_20] = {
-		.sir_chwidth_valid = true,
-		.sir_chwidth = eHT_CHANNEL_WIDTH_20MHZ,
 		.ch_bw = HW_MODE_20_MHZ,
 		.ch_bw_str = "20MHz",
 		.phy_chwidth = CH_WIDTH_20MHZ,
 		.bonding_mode = WNI_CFG_CHANNEL_BONDING_MODE_DISABLE,
 	},
 	[NL80211_CHAN_WIDTH_40] = {
-		.sir_chwidth_valid = true,
-		.sir_chwidth = eHT_CHANNEL_WIDTH_40MHZ,
 		.ch_bw = HW_MODE_40_MHZ,
 		.ch_bw_str = "40MHz",
 		.phy_chwidth = CH_WIDTH_40MHZ,
 		.bonding_mode = WNI_CFG_CHANNEL_BONDING_MODE_ENABLE,
 	},
 	[NL80211_CHAN_WIDTH_80] = {
-		.sir_chwidth_valid = true,
-		.sir_chwidth = eHT_CHANNEL_WIDTH_80MHZ,
 		.ch_bw = HW_MODE_80_MHZ,
 		.ch_bw_str = "80MHz",
 		.phy_chwidth = CH_WIDTH_80MHZ,
 		.bonding_mode = WNI_CFG_CHANNEL_BONDING_MODE_ENABLE,
 	},
 	[NL80211_CHAN_WIDTH_80P80] = {
-		.sir_chwidth_valid = true,
-		.sir_chwidth = eHT_CHANNEL_WIDTH_80P80MHZ,
 		.ch_bw = HW_MODE_80_PLUS_80_MHZ,
 		.ch_bw_str = "(80 + 80)MHz",
 		.phy_chwidth = CH_WIDTH_80P80MHZ,
 		.bonding_mode = WNI_CFG_CHANNEL_BONDING_MODE_ENABLE,
 	},
 	[NL80211_CHAN_WIDTH_160] = {
-		.sir_chwidth_valid = true,
-		.sir_chwidth = eHT_CHANNEL_WIDTH_160MHZ,
 		.ch_bw = HW_MODE_160_MHZ,
 		.ch_bw_str = "160MHz",
 		.phy_chwidth = CH_WIDTH_160MHZ,
@@ -24033,8 +24046,6 @@ static const struct hdd_chwidth_info chwidth_info[] = {
 	},
 #if defined(WLAN_FEATURE_11BE) && defined(CFG80211_11BE_BASIC)
 	[NL80211_CHAN_WIDTH_320] = {
-		.sir_chwidth_valid = true,
-		.sir_chwidth = eHT_CHANNEL_WIDTH_320MHZ,
 		.ch_bw = HW_MODE_320_MHZ,
 		.ch_bw_str = "320MHz",
 		.phy_chwidth = CH_WIDTH_320MHZ,
@@ -24043,30 +24054,16 @@ static const struct hdd_chwidth_info chwidth_info[] = {
 #endif
 };
 
-enum eSirMacHTChannelWidth
-hdd_nl80211_chwidth_to_chwidth(uint8_t nl80211_chwidth)
+enum phy_ch_width
+hdd_nl80211_chwidth_to_phychwidth(uint8_t nl80211_chwidth)
 {
 	if (nl80211_chwidth >= ARRAY_SIZE(chwidth_info) ||
-	    !chwidth_info[nl80211_chwidth].sir_chwidth_valid) {
+	    !chwidth_info[nl80211_chwidth].phy_chwidth) {
 		hdd_err("Unsupported channel width %d", nl80211_chwidth);
 		return -EINVAL;
 	}
 
-	return chwidth_info[nl80211_chwidth].sir_chwidth;
-}
-
-uint8_t hdd_chwidth_to_nl80211_chwidth(enum eSirMacHTChannelWidth chwidth)
-{
-	int i;
-
-	for (i = 0; i < ARRAY_SIZE(chwidth_info); i++) {
-		if (chwidth_info[i].sir_chwidth_valid &&
-		    chwidth_info[i].sir_chwidth == chwidth)
-			return i;
-	}
-
-	hdd_err("Unsupported channel width %d", chwidth);
-	return 0xFF;
+	return chwidth_info[nl80211_chwidth].phy_chwidth;
 }
 
 uint8_t hdd_phy_chwidth_to_nl80211_chwidth(enum phy_ch_width chwidth)
@@ -24074,8 +24071,7 @@ uint8_t hdd_phy_chwidth_to_nl80211_chwidth(enum phy_ch_width chwidth)
 	int i;
 
 	for (i = 0; i < ARRAY_SIZE(chwidth_info); i++) {
-		if (chwidth_info[i].sir_chwidth_valid &&
-		    chwidth_info[i].phy_chwidth == chwidth)
+		if (chwidth_info[i].phy_chwidth == chwidth)
 			return i;
 	}
 

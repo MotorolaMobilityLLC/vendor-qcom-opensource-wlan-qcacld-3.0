@@ -224,7 +224,7 @@ typedef struct sLimMlmAssocInd {
 	bool sgi_enable;
 	bool tx_stbc;
 	bool rx_stbc;
-	tSirMacHTChannelWidth ch_width;
+	enum phy_ch_width ch_width;
 	enum sir_sme_phy_mode mode;
 	uint8_t max_supp_idx;
 	uint8_t max_ext_idx;
@@ -2032,15 +2032,6 @@ void
 lim_notify_channel_switch_started(struct mac_context *mac_ctx,
 				  struct pe_session *session);
 
-/**
- *lim_convert_channel_width_enum() - map between two channel width enums
- *@ch_width: channel width of enum type phy_ch_width
- *
- *Return: channel width of enum type tSirMacHTChannelWidth
- */
-tSirMacHTChannelWidth
-lim_convert_channel_width_enum(enum phy_ch_width ch_width);
-
 #ifdef WLAN_FEATURE_MLO_SAP_LINK_REMOVAL
 /**
  *lim_send_link_removal_req() - send link removal request
@@ -2056,5 +2047,25 @@ void lim_send_link_removal_req(struct mac_context *mac_ctx, uint8_t vdev_id)
 {
 }
 #endif
+
+/**
+ * lim_process_qos_null_req() - Process QoS null frame request in LIM context
+ * @msg: Scheduler message containing sme qos null req
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS lim_process_qos_null_req(struct scheduler_msg *msg);
+
+/**
+ * lim_process_qos_null_tx_completion() - Process QoS NULL TX completion
+ * @mac_ctx: MAC context
+ * @desc_id: Descriptor ID from completion event
+ * @vdev_id: Output parameter to return vdev_id
+ *
+ * Return: QDF_STATUS_SUCCESS on success, error code on failure
+ */
+QDF_STATUS lim_process_qos_null_tx_completion(struct mac_context *mac_ctx,
+					      uint32_t desc_id,
+					      uint8_t *vdev_id);
 
 #endif /* __LIM_TYPES_H */

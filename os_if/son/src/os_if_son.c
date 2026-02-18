@@ -966,8 +966,6 @@ uint8_t os_if_son_get_chan_util(struct wlan_objmgr_vdev *vdev)
 {
 	struct wlan_host_dcs_ch_util_stats dcs_son_stats = {};
 	struct wlan_objmgr_psoc *psoc;
-	uint8_t mac_id;
-	QDF_STATUS status;
 
 	if (!vdev) {
 		osif_err("null vdev");
@@ -979,15 +977,8 @@ uint8_t os_if_son_get_chan_util(struct wlan_objmgr_vdev *vdev)
 		osif_err("null psoc");
 		return 0;
 	}
-	status = policy_mgr_get_mac_id_by_session_id(psoc,
-						     wlan_vdev_get_id(vdev),
-						     &mac_id);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		osif_err("Failed to get mac_id");
-		return 0;
-	}
 
-	ucfg_dcs_get_ch_util(psoc, mac_id, &dcs_son_stats);
+	ucfg_dcs_get_ch_util(psoc, wlan_vdev_get_id(vdev), &dcs_son_stats);
 	osif_debug("get_chan_util %d", dcs_son_stats.total_cu);
 
 	return dcs_son_stats.total_cu;
@@ -999,8 +990,6 @@ void os_if_son_get_phy_stats(struct wlan_objmgr_vdev *vdev,
 {
 	struct wlan_host_dcs_ch_util_stats dcs_son_stats = {};
 	struct wlan_objmgr_psoc *psoc;
-	uint8_t mac_id;
-	QDF_STATUS status;
 
 	if (!vdev) {
 		osif_err("null vdev");
@@ -1012,15 +1001,8 @@ void os_if_son_get_phy_stats(struct wlan_objmgr_vdev *vdev,
 		osif_err("null psoc");
 		return;
 	}
-	status = policy_mgr_get_mac_id_by_session_id(psoc,
-						     wlan_vdev_get_id(vdev),
-						     &mac_id);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		osif_err("Failed to get mac_id");
-		return;
-	}
 
-	ucfg_dcs_get_ch_util(psoc, mac_id, &dcs_son_stats);
+	ucfg_dcs_get_ch_util(psoc, wlan_vdev_get_id(vdev), &dcs_son_stats);
 
 	phy_stats->ap_rx_util = dcs_son_stats.rx_cu;
 	phy_stats->ap_tx_util = dcs_son_stats.tx_cu;
@@ -2507,25 +2489,6 @@ nla_put_failed:
 qdf_export_symbol(os_if_son_send_status_nlink_msg);
 
 #ifdef QCA_SUPPORT_WDS_EXTENDED
-/**
- * wlan_hdd_enable_wds_ext() - Enable WDS extension for a vdev
- * @psoc: Pointer to PSOC object
- * @vdev: Pointer to vdev object
- *
- * This function enables WDS (Wireless Distribution System) extension feature
- * for the specified virtual device. It configures the data path layer to
- * support WDS extension functionality by:
- *
- * 1. Getting the data path handle from the PSOC
- * 2. Reading the WDS extension configuration from the configuration
- *    manager
- * 3. Setting the WDS extension parameter in the data path layer
- *
- * Context: Can be called from process context. The function accesses
- * configuration and data path components.
- *
- * Return: None
- */
 void wlan_hdd_enable_wds_ext(struct wlan_objmgr_psoc *psoc,
 			     struct wlan_objmgr_vdev *vdev)
 {

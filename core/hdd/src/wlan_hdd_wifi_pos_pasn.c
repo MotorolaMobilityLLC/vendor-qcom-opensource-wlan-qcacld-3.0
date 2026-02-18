@@ -245,7 +245,7 @@ static int wlan_cfg80211_set_pasn_key(struct hdd_adapter *adapter,
 				      struct nlattr **tb)
 {
 	struct wlan_crypto_key *crypto_key;
-	struct wlan_objmgr_vdev *vdev;
+	struct wlan_objmgr_vdev *vdev = NULL;
 	struct wlan_objmgr_peer *peer;
 	struct wlan_objmgr_psoc *psoc =
 			adapter->hdd_ctx->psoc;
@@ -256,22 +256,13 @@ static int wlan_cfg80211_set_pasn_key(struct hdd_adapter *adapter,
 	int ret = 0;
 	int cipher_len;
 	uint32_t cipher;
-
-	vdev = hdd_objmgr_get_vdev_by_user(adapter->deflink,
-					   WLAN_WIFI_POS_CORE_ID);
-	if (!vdev) {
-		hdd_err("Key params is NULL");
-		return -EINVAL;
-	}
+	uint8_t vdev_id;
 
 	crypto_key = qdf_mem_malloc(sizeof(*crypto_key));
-	if (!crypto_key) {
-		hdd_objmgr_put_vdev_by_user(vdev, WLAN_WIFI_POS_CORE_ID);
+	if (!crypto_key)
 		return -ENOMEM;
-	}
 
 	if (!tb[QCA_WLAN_VENDOR_ATTR_SECURE_RANGING_CTX_CIPHER]) {
-		hdd_objmgr_put_vdev_by_user(vdev, WLAN_WIFI_POS_CORE_ID);
 		qdf_mem_free(crypto_key);
 		return -EINVAL;
 	}
@@ -287,7 +278,6 @@ static int wlan_cfg80211_set_pasn_key(struct hdd_adapter *adapter,
 	    (crypto_key->keylen >
 	     (WLAN_CRYPTO_KEYBUF_SIZE + WLAN_CRYPTO_MICBUF_SIZE))) {
 		hdd_err_rl("Invalid key length %d", crypto_key->keylen);
-		hdd_objmgr_put_vdev_by_user(vdev, WLAN_WIFI_POS_CORE_ID);
 		qdf_mem_free(crypto_key);
 		return -EINVAL;
 	}
@@ -299,7 +289,6 @@ static int wlan_cfg80211_set_pasn_key(struct hdd_adapter *adapter,
 
 	if (!tb[QCA_WLAN_VENDOR_ATTR_SECURE_RANGING_CTX_PEER_MAC_ADDR]) {
 		hdd_err_rl("BSSID is not present");
-		hdd_objmgr_put_vdev_by_user(vdev, WLAN_WIFI_POS_CORE_ID);
 		qdf_mem_free(crypto_key);
 		return -EINVAL;
 	}
@@ -311,27 +300,46 @@ static int wlan_cfg80211_set_pasn_key(struct hdd_adapter *adapter,
 		     nla_data(tb[QCA_WLAN_VENDOR_ATTR_SECURE_RANGING_CTX_PEER_MAC_ADDR]),
 		     QDF_MAC_ADDR_SIZE);
 
-	hdd_debug("PASN unicast key opmode %d, key_len %d",
+	peer = wlan_objmgr_get_peer_by_mac(psoc, peer_mac.bytes,
+					   WLAN_WIFI_POS_CORE_ID);
+	if (!peer) {
+		hdd_err("PASN peer is not found");
+		qdf_mem_free(crypto_key);
+		return -EFAULT;
+	}
+
+	vdev = wlan_peer_get_vdev(peer);
+	if (!vdev) {
+		hdd_err("Vdev is NULL for PASN peer");
+		wlan_objmgr_peer_release_ref(peer, WLAN_WIFI_POS_CORE_ID);
+		qdf_mem_free(crypto_key);
+		return -EINVAL;
+	}
+
+	status = wlan_objmgr_vdev_try_get_ref(vdev, WLAN_WIFI_POS_CORE_ID);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_err("Failed to get vdev reference");
+		wlan_objmgr_peer_release_ref(peer, WLAN_WIFI_POS_CORE_ID);
+		qdf_mem_free(crypto_key);
+		return -EFAULT;
+	}
+
+	vdev_id = wlan_vdev_get_id(vdev);
+	hdd_debug("PASN unicast key opmode %d, key_len %d, vdev_id %d",
 		  vdev->vdev_mlme.vdev_opmode,
-		  crypto_key->keylen);
+		  crypto_key->keylen,
+		  vdev_id);
 
 	status = ucfg_crypto_set_key_req(vdev, crypto_key,
 					 WLAN_CRYPTO_KEY_TYPE_UNICAST);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		hdd_err("PASN set_key failed");
-		hdd_objmgr_put_vdev_by_user(vdev, WLAN_WIFI_POS_CORE_ID);
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_WIFI_POS_CORE_ID);
+		wlan_objmgr_peer_release_ref(peer, WLAN_WIFI_POS_CORE_ID);
 		qdf_mem_free(crypto_key);
 		return -EFAULT;
 	}
-	hdd_objmgr_put_vdev_by_user(vdev, WLAN_WIFI_POS_CORE_ID);
 	qdf_mem_free(crypto_key);
-
-	peer = wlan_objmgr_get_peer_by_mac(psoc, peer_mac.bytes,
-					   WLAN_WIFI_POS_CORE_ID);
-	if (!peer) {
-		hdd_err("PASN peer is not found");
-		return -EFAULT;
-	}
 
 	/*
 	 * If LTF key seed is not required for the peer, then update
@@ -342,6 +350,7 @@ static int wlan_cfg80211_set_pasn_key(struct hdd_adapter *adapter,
 	 */
 	is_ltf_keyseed_required =
 			ucfg_wifi_pos_is_ltf_keyseed_required_for_peer(peer);
+	wlan_objmgr_vdev_release_ref(vdev, WLAN_WIFI_POS_CORE_ID);
 	wlan_objmgr_peer_release_ref(peer, WLAN_WIFI_POS_CORE_ID);
 	if (is_ltf_keyseed_required)
 		return 0;
@@ -350,7 +359,7 @@ static int wlan_cfg80211_set_pasn_key(struct hdd_adapter *adapter,
 	if (!pasn_status)
 		return -ENOMEM;
 
-	pasn_status->vdev_id = adapter->deflink->vdev_id;
+	pasn_status->vdev_id = vdev_id;
 	pasn_status->num_peers = 1;
 
 	qdf_mem_copy(pasn_status->auth_status[0].peer_mac.bytes,
@@ -447,7 +456,10 @@ wlan_hdd_cfg80211_send_set_ltf_keyseed_mlo_vdev(struct hdd_context *hdd_ctx,
 
 		qdf_copy_macaddr(&data->peer_mac_addr, &peer_link_mac);
 		data->vdev_id = wlan_vdev_get_id(link_vdev);
-
+		hdd_debug("vdev:%d Peer_mac: " QDF_MAC_ADDR_FMT " key_seed_len:%d",
+			  data->vdev_id,
+			  QDF_MAC_ADDR_REF(data->peer_mac_addr.bytes),
+			  data->key_seed_len);
 		status = wlan_crypto_set_ltf_keyseed(hdd_ctx->psoc, data);
 		if (QDF_IS_STATUS_ERROR(status)) {
 			hdd_err("Set LTF Keyseed failed vdev:%d for peer: "
@@ -486,12 +498,13 @@ wlan_hdd_cfg80211_send_set_ltf_keyseed(struct wiphy *wiphy,
 	struct wlan_objmgr_peer *peer;
 	struct wlan_objmgr_vdev *vdev;
 	struct wlan_crypto_ltf_keyseed_data *data;
+	struct qdf_mac_addr bss_peer_addr = {0};
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
-	bool is_ltf_keyseed_required;
+	bool is_ltf_keyseed_required, is_keyseed_for_assoc_bss = false;
 	enum wlan_peer_type peer_type;
 	int ret;
 
-	hdd_enter();
+	hdd_enter_dev(dev);
 	if (hdd_get_conparam() == QDF_GLOBAL_FTM_MODE) {
 		hdd_err("Command not allowed in FTM mode");
 		return -EPERM;
@@ -550,10 +563,15 @@ wlan_hdd_cfg80211_send_set_ltf_keyseed(struct wiphy *wiphy,
 		     data->key_seed_len);
 
 	/*
-	 * For MLO vdev send set LTF keyseed command on each link for the link
-	 * peer address similar to install key command
+	 * For MLO vdev send set LTF keyseed command on each link for the
+	 * associated BSS link peer addresses similar to install key command
 	 */
-	if (wlan_vdev_mlme_is_mlo_vdev(vdev))
+	status = wlan_vdev_get_bss_peer_mac(vdev, &bss_peer_addr);
+	if (QDF_IS_STATUS_SUCCESS(status) &&
+	    qdf_is_macaddr_equal(&bss_peer_addr, &data->peer_mac_addr))
+		is_keyseed_for_assoc_bss = true;
+
+	if (wlan_vdev_mlme_is_mlo_vdev(vdev) && is_keyseed_for_assoc_bss)
 		status = wlan_hdd_cfg80211_send_set_ltf_keyseed_mlo_vdev(
 						hdd_ctx, vdev, adapter,
 						data, MLO_ALL_VDEV_LINK_ID);

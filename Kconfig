@@ -987,6 +987,10 @@ config WLAN_TSF_UPLINK_DELAY
 	bool "Enable WLAN_TSF_UPLINK_DELAY"
 	default n
 
+config WLAN_SYNC_TSF_ACCURACY
+	bool "Enable WLAN_SYNC_TSF_ACCURACY"
+	default n
+
 config QCA_MONITOR_PKT_SUPPORT
 	bool "Enable QCA_MONITOR_PKT_SUPPORT"
 	default n
@@ -1514,6 +1518,10 @@ config WLAN_FEATURE_ACTION_OUI
 
 config WLAN_FEATURE_BIG_DATA_STATS
 	bool "Enable WLAN_FEATURE_BIG_DATA_STATS"
+	default n
+
+config WLAN_FEATURE_POWER_STATISTICS
+	bool "Enable WLAN_FEATURE_POWER_STATISTICS"
 	default n
 
 config WLAN_FEATURE_CAL_FAILURE_TRIGGER
@@ -2366,6 +2374,10 @@ config CNSS2_MODULE
 	bool "Enable CONFIG_CNSS2_MODULE"
 	default n
 
+config CNSS_IN_CNSS2
+	bool "support CNSS SDIO in CNSS2"
+	default n
+
 config DP_RX_DESC_COOKIE_INVALIDATE
 	bool "Enable CONFIG_DP_RX_DESC_COOKIE_INVALIDATE"
 	default n
@@ -3049,10 +3061,6 @@ config MLO_SAP_LINK_REMOVAL
 
 config WLAN_POS_GET_BY_NAME_NOT_SUPPORT
 	bool "Enable WLAN_POS_GET_BY_NAME_NOT_SUPPORT"
-	default n
-
-config SAP_PERF_TUNING
-	bool "Enable SAP performance tuning"
 	default n
 
 config HIF_SDIO

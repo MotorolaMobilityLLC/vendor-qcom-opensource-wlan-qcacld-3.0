@@ -864,6 +864,24 @@ struct wma_pf_sym_hist {
 };
 
 /**
+ * typedef qos_null_tx_compl_cb - QoS NULL TX completion callback
+ * @vdev_id: vdev id
+ * @status: TX completion status
+ * @ack_rssi: ACK RSSI in dBm
+ * @ppdu_id: Hardware PPDU ID
+ * @ieee_link_id_valid: IEEE link ID valid flag true for valid for MLO
+ * @ieee_link_id: IEEE link ID
+ * @context: Callback context
+ *
+ * This callback is invoked by WMA when QoS NULL frame TX completion
+ * event is received from firmware.
+ */
+typedef void (*qos_null_tx_compl_cb)(uint8_t vdev_id, uint32_t status,
+				     int32_t ack_rssi, uint32_t ppdu_id,
+				     uint32_t ieee_link_id_valid,
+				     uint32_t ieee_link_id, void *context);
+
+/**
  * struct t_wma_handle - wma context
  * @wmi_handle: wmi handle
  * @cds_context: cds handle
@@ -900,7 +918,6 @@ struct wma_pf_sym_hist {
  * @pdevconfig: pdev related configurations
  * @wma_hold_req_queue: Queue use to serialize requests to firmware
  * @wma_hold_req_q_lock: Mutex for @wma_hold_req_queue
- * @is_fw_assert: is fw asserted
  * @ack_work_ctx: Context for deferred processing of TX ACK
  * @pGetRssiReq: get RSSI request
  * @get_one_peer_info: When a "get peer info" request is active, is
@@ -982,6 +999,8 @@ struct wma_pf_sym_hist {
  * @eht_cap: 802.11be capabilities
  * @set_hw_mode_resp_status: Set HW mode response status
  * @wma_pf_hist: PF symbol history
+ * @qos_null_tx_compl_cb: QoS NULL frame TX completion callback
+ * @qos_null_tx_compl_cb_context: Context for QoS NULL TX completion callback
  *
  * This structure is the global wma context.  It contains global wma
  * module parameters and handles of other modules.
@@ -1022,7 +1041,6 @@ typedef struct {
 	pdev_cli_config_t pdevconfig;
 	qdf_list_t wma_hold_req_queue;
 	qdf_spinlock_t wma_hold_req_q_lock;
-	uint8_t is_fw_assert;
 	struct wma_tx_ack_work_ctx *ack_work_ctx;
 	void *pGetRssiReq;
 	bool get_one_peer_info;
@@ -1119,6 +1137,8 @@ typedef struct {
 	qdf_wake_lock_t go_d3_wow_wake_lock;
 	enum set_hw_mode_status set_hw_mode_resp_status;
 	struct wma_pf_sym_hist wma_pf_hist;
+	qos_null_tx_compl_cb qos_null_tx_compl_cb;
+	void *qos_null_tx_compl_cb_context;
 } t_wma_handle, *tp_wma_handle;
 
 /**
@@ -1540,6 +1560,10 @@ struct wma_target_req *wma_fill_hold_req(tp_wma_handle wma,
 
 int wma_mgmt_tx_completion_handler(void *handle, uint8_t *cmpl_event_params,
 				   uint32_t len);
+
+int wma_qos_null_tx_compl_event_handler(void *handle, uint8_t *event_buff,
+					uint32_t len);
+
 int wma_mgmt_tx_bundle_completion_handler(void *handle,
 	uint8_t *cmpl_event_params, uint32_t len);
 uint32_t wma_get_vht_ch_width(void);
@@ -2794,7 +2818,6 @@ wma_get_mlo_sap_emlsr(struct wmi_unified *wmi_handle)
 int wma_peer_sta_kickout(struct cdp_ctrl_objmgr_psoc *cpsoc,
 			 uint16_t pdev_id, uint8_t *macaddr);
 
-#ifdef SAP_PERF_TUNING
 /**
  * wma_get_sap_perf_tuning_enabled() - Get sap perf tuning service capability.
  * @wmi_handle: wmi handler
@@ -2805,12 +2828,22 @@ int wma_peer_sta_kickout(struct cdp_ctrl_objmgr_psoc *cpsoc,
  */
 bool
 wma_get_sap_perf_tuning_enabled(struct wmi_unified *wmi_handle);
-#else
-static inline bool
-wma_get_sap_perf_tuning_enabled(struct wmi_unified *wmi_handle)
-{
-	return false;
-}
-#endif
+
+/**
+ * wma_register_qos_null_hdd_cb() - Register QoS NULL TX event hdd callback
+ * @callback: Callback function pointer
+ * @context: Context to pass back in callback
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS wma_register_qos_null_hdd_cb(qos_null_tx_compl_cb callback,
+					void *context);
+
+/**
+ * wma_deregister_qos_null_hdd_cb() - Deregister QoS NULL TX hdd callback
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS wma_deregister_qos_null_hdd_cb(void);
 
 #endif

@@ -238,6 +238,18 @@ enum {
 	MBO_TRANSITION_REASON_TRANSITIONING_TO_PREMIUM_AP,
 };
 
+/**
+ * struct sme_qos_null_req - QoS null frame request structure
+ * @vdev_id: VDEV ID
+ * @peer_addr: Peer MAC address
+ *
+ * Used for scheduler message from SME to LIM
+ */
+struct sme_qos_null_req {
+	uint8_t vdev_id;
+	uint8_t peer_addr[QDF_MAC_ADDR_SIZE];
+};
+
 /*-------------------------------------------------------------------------
   Function declarations and documentation
   ------------------------------------------------------------------------*/
@@ -3524,7 +3536,7 @@ void sme_update_eht_cap_nss(mac_handle_t mac_handle, uint8_t session_id,
  * Return: None
  */
 void sme_set_eht_bw_cap(mac_handle_t mac_handle, uint8_t vdev_id,
-			enum eSirMacHTChannelWidth chwidth);
+			enum phy_ch_width chwidth);
 
 /**
  * sme_update_eht_cap_mcs() - updates EHT MCS capability based on user request
@@ -3571,7 +3583,7 @@ static inline void sme_update_eht_cap_nss(mac_handle_t mac_handle,
 {}
 
 static inline void sme_set_eht_bw_cap(mac_handle_t mac_handle, uint8_t vdev_id,
-				      enum eSirMacHTChannelWidth chwidth)
+				      enum phy_ch_width chwidth)
 {}
 static inline void sme_update_eht_cap_mcs(mac_handle_t mac_handle,
 					  uint8_t session_id,
@@ -4098,7 +4110,7 @@ void sme_set_bss_max_idle_period(mac_handle_t mac_handle, uint16_t cfg_val);
 void sme_set_he_testbed_def(mac_handle_t mac_handle, uint8_t vdev_id);
 void sme_reset_he_caps(mac_handle_t mac_handle, uint8_t vdev_id);
 void sme_set_he_bw_cap(mac_handle_t mac_handle, uint8_t vdev_id,
-		       enum eSirMacHTChannelWidth chwidth);
+		       enum phy_ch_width chwidth);
 /**
  * sme_set_ru_242_tone_tx_cfg() - set ru 242 tone tx user cfg
  * @mac_handle: Opaque handle to the global MAC context
@@ -4135,7 +4147,7 @@ static inline void sme_reset_he_caps(mac_handle_t mac_handle, uint8_t vdev_id)
 }
 
 static inline void sme_set_he_bw_cap(mac_handle_t mac_handle, uint8_t vdev_id,
-				     enum eSirMacHTChannelWidth chwidth)
+				     enum phy_ch_width chwidth)
 {
 }
 static inline void sme_check_enable_ru_242_tx(mac_handle_t mac_handle,
@@ -5353,4 +5365,14 @@ void sme_pmkid_get_mld_addr(mac_handle_t mac_handle,
 {
 }
 #endif
+/**
+ * sme_probe_peer_req() - Schedule probe peer request to MLME layer
+ * @mac_handle: MAC handle for the device
+ * @vdev_id: Virtual device ID on which to probe the peer
+ * @peer_addr: MAC address of the peer to probe
+ *
+ * Return: QDF_STATUS_SUCCESS on success, error code on failure
+ */
+QDF_STATUS sme_probe_peer_req(mac_handle_t mac_handle, uint8_t vdev_id,
+			      uint8_t *peer_addr);
 #endif /* #if !defined( __SME_API_H ) */

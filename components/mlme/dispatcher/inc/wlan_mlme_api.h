@@ -5983,7 +5983,6 @@ QDF_STATUS wlan_mlme_send_mlo_sap_link_removal_cmd(struct wlan_objmgr_vdev *vdev
 						   size_t elem_len);
 #endif
 
-#if defined(SAP_PERF_TUNING)
 /**
  * wlan_mlme_get_sap_perf_tuning_enabled() - query current
  * SAP perf tuning support.
@@ -6034,13 +6033,6 @@ wlan_mlme_get_sap_perf_data_threshold(struct wlan_objmgr_psoc *psoc);
  */
 uint32_t
 wlan_mlme_get_sap_traffic_monitoring_time_s(struct wlan_objmgr_psoc *psoc);
-#else
-inline bool
-wlan_mlme_get_sap_perf_tuning_enabled(struct wlan_objmgr_psoc *psoc);
-
-inline bool
-wlan_mlme_get_sap_perf_tuning_serv_cap(struct wlan_objmgr_psoc *psoc);
-#endif
 
 /**
  * wlan_mlme_get_edca_txop_duration_ms() - query TXOP duration in unit of ms.
@@ -6099,7 +6091,7 @@ QDF_STATUS wlan_mlme_update_mcc_cck_support(struct wlan_objmgr_psoc *psoc);
  * Return: QDF_STATUS
  */
 QDF_STATUS wlan_mlme_get_sta_indoor_ch_peer_scc(struct wlan_objmgr_psoc *psoc,
-						bool *value);
+						uint8_t *value);
 
 /**
  * wlan_mlme_get_sta_dfs_ch_peer_scc() - Query STA connected DFS channel
@@ -6111,4 +6103,99 @@ QDF_STATUS wlan_mlme_get_sta_indoor_ch_peer_scc(struct wlan_objmgr_psoc *psoc,
  */
 QDF_STATUS wlan_mlme_get_sta_dfs_ch_peer_scc(struct wlan_objmgr_psoc *psoc,
 					     bool *value);
+
+/**
+ * wlan_mlme_get_high_band_roaming_threshold_time_ms() - Get high band roaming
+ * threshold time in millisecond.
+ * @psoc: pointer to psoc
+ *
+ * Return: High band roaming threshold time in millisecond.
+ */
+uint32_t
+wlan_mlme_get_high_band_roaming_threshold_time_ms(
+				struct wlan_objmgr_psoc *psoc);
+
+/**
+ * wlan_mlme_get_high_band_roaming_data_threshold() - Get high band roaming
+ * data threshold in KBps.
+ * @psoc: pointer to psoc
+ *
+ * Return: High band roaming data threshold in KBps.
+ */
+uint32_t
+wlan_mlme_get_high_band_roaming_data_threshold(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * wlan_mlme_get_enable_high_band_roaming() - Get enable high band roaming
+ * support
+ * @psoc: pointer to psoc
+ *
+ * Return: true if high band roaming is enabled, false otherwise
+ */
+bool
+wlan_mlme_get_enable_high_band_roaming(struct wlan_objmgr_psoc *psoc);
+
+/** wlan_mlme_get_p2p_go_cancel_one_shot_noa() - Get P2P GO one-shot NoA
+ * cancellation configuration
+ * @psoc: pointer to psoc object
+ *
+ * This function retrieves the configuration setting that controls whether
+ * P2P Group Owner (GO) should cancel one-shot Notice of Absence (NoA)
+ * when there is active traffic. When enabled, the GO can dynamically
+ * cancel a scheduled one-shot NoA period to maintain better throughput
+ * and reduce latency during active data transmission.
+ *
+ * Return: true if one-shot NoA cancellation is enabled, false otherwise
+ */
+bool wlan_mlme_get_p2p_go_cancel_one_shot_noa(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * wlan_mlme_set_p2p_go_cancel_one_shot_noa() - Set P2P GO one-shot NoA
+ * cancellation configuration
+ * @psoc: pointer to psoc object
+ * @value: true to enable one-shot NoA cancellation, false to disable
+ *
+ * This function configures whether P2P Group Owner (GO) should cancel
+ * one-shot Notice of Absence (NoA) when there is active traffic. When
+ * enabled, the GO can dynamically cancel a scheduled one-shot NoA period
+ * to maintain better throughput and reduce latency during active data
+ * transmission.
+ *
+ * Return: QDF_STATUS_SUCCESS on success, error code otherwise
+ */
+QDF_STATUS wlan_mlme_set_p2p_go_cancel_one_shot_noa(struct wlan_objmgr_psoc *psoc,
+						    bool value);
+
+/**
+ * wlan_mlme_get_p2p_gc_keep_awake_during_noa() - Get P2P GC keep-awake
+ * during NoA configuration
+ * @psoc: pointer to psoc object
+ *
+ * This function retrieves the configuration setting that controls whether
+ * P2P Group Client (GC) should remain awake during Notice of Absence (NoA)
+ * periods announced by the Group Owner. When enabled, the GC will not enter
+ * power save mode during NoA periods, allowing it to receive frames from
+ * other devices and maintain better connectivity, though at the cost of
+ * increased power consumption.
+ *
+ * Return: true if GC keep-awake during NoA is enabled, false otherwise
+ */
+bool wlan_mlme_get_p2p_gc_keep_awake_during_noa(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * wlan_mlme_set_p2p_gc_keep_awake_during_noa() - Set P2P GC keep-awake
+ * during NoA configuration
+ * @psoc: pointer to psoc object
+ * @value: true to keep GC awake during NoA, false to allow power save
+ *
+ * This function configures whether P2P Group Client (GC) should remain
+ * awake during Notice of Absence (NoA) periods announced by the Group
+ * Owner. When enabled, the GC will not enter power save mode during NoA
+ * periods, allowing it to receive frames from other devices and maintain
+ * better connectivity, though at the cost of increased power consumption.
+ *
+ * Return: QDF_STATUS_SUCCESS on success, error code otherwise
+ */
+QDF_STATUS wlan_mlme_set_p2p_gc_keep_awake_during_noa(struct wlan_objmgr_psoc *psoc,
+						      bool value);
 #endif /* _WLAN_MLME_API_H_ */

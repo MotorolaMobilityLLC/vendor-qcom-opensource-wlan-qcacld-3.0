@@ -1641,14 +1641,62 @@ static inline void wma_set_mlo_assoc_vdev(struct wlan_objmgr_vdev *vdev,
 /**
  * wmi_unified_send_peer_assoc() - send peer assoc command to fw
  * @wma: wma handle
- * @nw_type: nw type
  * @params: add sta params
+ * @cmd: pointer to peer_assoc_params
  *
  * This function send peer assoc command to firmware with
  * different parameters.
  *
  * Return: QDF_STATUS
  */
+static QDF_STATUS wma_handle_peer_assoc_send(tp_wma_handle wma,
+					     tpAddStaParams params,
+					     struct peer_assoc_params *cmd)
+{
+	QDF_STATUS status;
+	struct wma_txrx_node *intr;
+
+	intr = &wma->interfaces[params->smesessionId];
+
+	/* Skip sending peer assoc during MLO link switch in progress */
+	if (mlo_mgr_is_link_switch_in_progress(intr->vdev) &&
+	    mlo_mgr_is_sta_mlo_unified_connect_disconnect_enabled(wma->psoc)) {
+		wma_debug("vdev:%d skip peer assoc WMI command during link switch in progress",
+			  params->smesessionId);
+
+		/*
+		 * NOTE: Do NOT release wakelock here if it was acquired for
+		 * 4-way handshake. The wakelock will be maintained across the
+		 * link switch and will be released when the cached peer assoc
+		 * params are sent to firmware after link switch completes, or
+		 * when the key setting flow completes normally.
+		 *
+		 * Releasing the wakelock here would cause a synchronization
+		 * issue where the system could suspend during the 4-way
+		 * handshake after link switch completes.
+		 */
+
+		status = mlo_mgr_cache_peer_assoc_params(intr->vdev, cmd);
+		if (QDF_IS_STATUS_ERROR(status))
+			return status;
+
+		wma_handle_peer_assoc_conf(
+			wma, params->smesessionId,
+			QDF_STATUS_SUCCESS,
+			wma_is_vdev_in_ap_mode(wma, params->smesessionId) ?
+			params->staMac : params->bssId);
+
+		return QDF_STATUS_SUCCESS;
+	}
+
+	status = wmi_unified_peer_assoc_send(wma->wmi_handle, cmd);
+	if (QDF_IS_STATUS_ERROR(status))
+		wma_err("Failed to send peer assoc command status = %d",
+			status);
+
+	return status;
+}
+
 QDF_STATUS wma_send_peer_assoc(tp_wma_handle wma,
 				    tSirNwType nw_type,
 				    tpAddStaParams params)
@@ -2033,13 +2081,8 @@ QDF_STATUS wma_send_peer_assoc(tp_wma_handle wma,
 	wma_debug("vdev:%d AKM: 0x%x auth_mode:0x%x uc_cipher:0x%x",
 		  params->smesessionId, cmd->akm, authmode, uccipher);
 
-	status = wmi_unified_peer_assoc_send(wma->wmi_handle,
-					 cmd);
-	if (QDF_IS_STATUS_ERROR(status))
-		wma_alert("Failed to send peer assoc command status = %d",
-			 status);
+	status = wma_handle_peer_assoc_send(wma, params, cmd);
 	qdf_mem_free(cmd);
-
 	return status;
 }
 
@@ -4855,4 +4898,53 @@ cm_send_ies_for_roam_invoke(struct wlan_objmgr_vdev *vdev, uint16_t dot11_mode)
 	status = wma->pe_roam_set_ie_cb(wma->mac_context, vdev_id, dot11_mode,
 					op_mode);
 	return status;
+}
+
+int wma_qos_null_tx_compl_event_handler(void *handle, uint8_t *event_buff,
+					uint32_t len)
+{
+	tp_wma_handle wma_handle = (tp_wma_handle)handle;
+	struct qos_null_frame_tx_compl_params event = {0};
+	uint8_t vdev_id = WLAN_UMAC_VDEV_ID_MAX;
+	QDF_STATUS status;
+
+	if (!wma_handle) {
+		wma_err("Invalid WMA handle");
+		return -EINVAL;
+	}
+
+	if (wmi_extract_qos_null_frame_tx_compl_event(wma_handle->wmi_handle,
+						      event_buff, &event)) {
+		wma_err("Failed to extract QoS null completion event");
+		return -EINVAL;
+	}
+
+	wma_debug("QoS NULL TX event: desc_id=%u status=%u pdev_id=%u ppdu=%u "
+		  "ack_rssi=%d ieee_link_id_valid=%u ieee_link_id=%u",
+		  event.desc_id, event.status, event.pdev_id, event.ppdu_id,
+		  event.ack_rssi, event.ieee_link_id_valid, event.ieee_link_id);
+
+	status = lim_process_qos_null_tx_completion(wma_handle->mac_context,
+						    event.desc_id, &vdev_id);
+
+	if (QDF_IS_STATUS_ERROR(status)) {
+		wma_err("QoS null completion failed: desc_id=%u status=%d",
+			event.desc_id, status);
+		return -EINVAL;
+	}
+
+	if (wma_handle->qos_null_tx_compl_cb) {
+		wma_handle->qos_null_tx_compl_cb(vdev_id, event.status,
+						 event.ack_rssi, event.ppdu_id,
+						 event.ieee_link_id_valid,
+						 event.ieee_link_id,
+						 wma_handle->qos_null_tx_compl_cb_context);
+
+		wma_debug("Invoked HDD callback: vdev_id=%u status=%u", vdev_id,
+			  event.status);
+	} else {
+		wma_debug("No HDD callback registered");
+	}
+
+	return 0;
 }

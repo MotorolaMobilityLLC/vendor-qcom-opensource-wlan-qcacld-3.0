@@ -144,7 +144,13 @@
  * @buf_len: Length of the read memory requested
  * @offset: APF work memory offset to fetch from
  * @lock: APF Context lock
+ * @apf_inst_pool: Pointers to stored instructions
+ * @apf_inst_total_len: Total expected length for each slot
+ * @apf_inst_curr_len: Current accumulated length for each slot
+ * @apf_inst_index: Index of the current active slot (circular buffer)
+ * @apf_inst_timestamp: Timestamp when instruction was stored (microseconds)
  */
+#define APF_HISTORY_LEN 5
 struct hdd_apf_context {
 	unsigned int magic;
 	qdf_event_t qdf_apf_event;
@@ -154,6 +160,11 @@ struct hdd_apf_context {
 	uint32_t buf_len;
 	uint32_t offset;
 	qdf_spinlock_t lock;
+	uint8_t *apf_inst_pool[APF_HISTORY_LEN];
+	uint32_t apf_inst_total_len[APF_HISTORY_LEN];
+	uint32_t apf_inst_curr_len[APF_HISTORY_LEN];
+	uint8_t apf_inst_index;
+	uint64_t apf_inst_timestamp[APF_HISTORY_LEN];
 };
 #endif /* FEATURE_WLAN_APF */
 
@@ -590,6 +601,7 @@ typedef enum {
 	NET_DEV_HOLD_SENT_FRAME_TO_USERSPACE = 66,
 	NET_DEV_HOLD_SYSFS_APFMODE_STORE = 67,
 	NET_DEV_HOLD_CH_AVOID_UPDATED = 68,
+	NET_DEV_HOLD_APF_INSTRUCTION = 69,
 
 	/* Keep it at the end */
 	NET_DEV_HOLD_ID_MAX
@@ -2725,8 +2737,6 @@ struct hdd_channel_info {
 
 /**
  * struct hdd_chwidth_info - channel width related info
- * @sir_chwidth_valid: If nl_chan_width is valid in Sir
- * @sir_chwidth: enum eSirMacHTChannelWidth
  * @ch_bw: enum hw_mode_bandwidth
  * @ch_bw_str: ch_bw in string format
  * @phy_chwidth: enum phy_ch_width
@@ -2734,8 +2744,6 @@ struct hdd_channel_info {
  *		  WNI_CFG_CHANNEL_BONDING_MODE_ENABLE
  */
 struct hdd_chwidth_info {
-	bool sir_chwidth_valid;
-	enum eSirMacHTChannelWidth sir_chwidth;
 	enum hw_mode_bandwidth ch_bw;
 	char *ch_bw_str;
 	enum phy_ch_width phy_chwidth;
@@ -5843,21 +5851,13 @@ void wlan_hdd_set_pm_qos_request(struct hdd_context *hdd_ctx,
 #endif
 
 /**
- * hdd_nl80211_chwidth_to_chwidth - Get sir chan width from nl chan width
+ * hdd_nl80211_chwidth_to_phychwidth - Get phy chan width from nl chan width
  * @nl80211_chwidth: enum nl80211_chan_width
  *
- * Return: enum eSirMacHTChannelWidth or -INVAL for unsupported nl chan width
+ * Return: enum phy_ch_width  or -INVAL for unsupported nl chan width
  */
-enum eSirMacHTChannelWidth
-hdd_nl80211_chwidth_to_chwidth(uint8_t nl80211_chwidth);
-
-/**
- * hdd_chwidth_to_nl80211_chwidth - Get nl chan width from sir chan width
- * @chwidth: enum eSirMacHTChannelWidth
- *
- * Return: enum nl80211_chan_width or 0xFF for unsupported sir chan width
- */
-uint8_t hdd_chwidth_to_nl80211_chwidth(enum eSirMacHTChannelWidth chwidth);
+enum phy_ch_width
+hdd_nl80211_chwidth_to_phychwidth(uint8_t nl80211_chwidth);
 
 /**
  * hdd_phy_chwidth_to_nl80211_chwidth() - Get nl chan width from phy chan width
