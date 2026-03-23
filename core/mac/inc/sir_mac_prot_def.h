@@ -270,8 +270,8 @@ static const uint32_t vht_supported_datarate_bw80_gi800ns[] = {
 #define SIR_MAC_BAD_HTC_HE_VENDOR_OUI_LEN         4
 
 /* Maximum allowable size of a beacon,probe rsp and fils discovery frame */
-#define SIR_MAX_BEACON_SIZE     512
-#define SIR_MAX_PROBE_RESP_SIZE 512
+#define SIR_MAX_BEACON_SIZE     1024
+#define SIR_MAX_PROBE_RESP_SIZE 1024
 #define SIR_MAX_FD_TMPL_SIZE    512
 
 
@@ -912,16 +912,6 @@ typedef enum eSirMacHTMIMOPowerSaveState {
 	eSIR_HT_MIMO_PS_NA = 2, /* reserved */
 	eSIR_HT_MIMO_PS_NO_LIMIT = 3    /* SM Power Save disabled */
 } tSirMacHTMIMOPowerSaveState;
-
-typedef enum eSirMacHTChannelWidth {
-	eHT_CHANNEL_WIDTH_20MHZ = 0,
-	eHT_CHANNEL_WIDTH_40MHZ = 1,
-	eHT_CHANNEL_WIDTH_80MHZ = 2,
-	eHT_CHANNEL_WIDTH_160MHZ = 3,
-	eHT_CHANNEL_WIDTH_80P80MHZ = 4,
-	eHT_CHANNEL_WIDTH_320MHZ = 5,
-	eHT_MAX_CHANNEL_WIDTH
-} tSirMacHTChannelWidth;
 
 typedef enum eSirMacHTChannelType {
 	eHT_CHAN_NO_HT = 0,

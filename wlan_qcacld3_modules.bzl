@@ -55,6 +55,8 @@ _target_chipset_map = {
         "wcn7750",
         "fig",
         "fig-v2",
+        "wcn6450",
+        "adrastea",
     ],
     "alor-le": [
         "wcn7750",
@@ -82,7 +84,13 @@ _target_chipset_map = {
         "peach-v2",
         "fig",
         "fig-v2",
+        "wcn7750",
+	"kiwi-v2",
     ],
+    "chora": [
+	"wcn7750",
+	"wcn6450",
+    ]
 }
 _target_chipset_map["art16k"] = _target_chipset_map["art"]
 
@@ -102,6 +110,7 @@ _chipset_hw_map = {
     "wcn7760": "BERYLLIUM",
     "qca6574": "ROME",
     "qca6574au-3": "ROME-SDIO",
+    "adrastea" : "ADRASTEA",
 }
 
 _chipset_header_map = {
@@ -159,6 +168,8 @@ _chipset_header_map = {
     ],
     "qca6574au-3": [
     ],
+    "adrastea" : [
+    ],
 }
 
 _hw_header_map = {
@@ -183,6 +194,8 @@ _hw_header_map = {
     "ROME": [
     ],
     "ROME-SDIO": [
+    ],
+    "ADRASTEA" : [
     ],
 }
 
@@ -465,6 +478,7 @@ _fixed_ipaths = [
     "os_if/twt/inc",
     "os_if/telemetry/inc",
     "uapi/linux",
+    "cmn/hif/src/snoc",
 ]
 
 # paths where include files are private in src folders
@@ -1469,6 +1483,7 @@ _conditional_srcs = {
     "CONFIG_PLD_SNOC_ICNSS_FLAG": {
         True: [
             "core/pld/src/pld_snoc.c",
+	    "cmn/hif/src/snoc/if_snoc.c",
         ],
     },
     "CONFIG_POWER_MANAGEMENT_OFFLOAD": {
@@ -1957,6 +1972,17 @@ _conditional_srcs = {
             "cmn/umac/mlo_mgr/src/wlan_mlo_link_recfg.c",
         ],
     },
+    "CONFIG_WLAN_FEATURE_11BN": {
+        True: [
+            "core/hdd/src/wlan_hdd_uhr.c",
+            "core/wma/src/wma_uhr.c",
+        ],
+    },
+    "CONFIG_WLAN_FEATURE_11BN_SMD": {
+        True: [
+            "components/umac/mlme/mlo_mgr/src/wlan_smd_roam.c",
+        ],
+    },
     "CONFIG_WLAN_FEATURE_ACTION_OUI": {
         True: [
             "components/action_oui/core/src/wlan_action_oui_main.c",
@@ -2284,6 +2310,7 @@ _conditional_srcs = {
             "core/hdd/src/wlan_hdd_sysfs_modify_acl.c",
             "core/hdd/src/wlan_hdd_sysfs_policy_mgr.c",
             "core/hdd/src/wlan_hdd_sysfs_dp_aggregation.c",
+            "core/hdd/src/wlan_hdd_sysfs_power_datapath_stats.c",
         ],
     },
     "CONFIG_WLAN_SYSFS_CHANNEL": {
@@ -2809,7 +2836,7 @@ def _define_module_for_target_variant_chipset(target, variant, chipset):
     kconfig = "Kconfig"
     defconfig = ":configs/{}_defconfig_generate_{}".format(tvc, variant)
 
-    if chipset == "qca6750" or chipset == "wcn7750" or chipset == "wcn6450":
+    if chipset == "qca6750" or chipset == "wcn7750" or chipset == "wcn6450" or chipset == "adrastea":
         deps += [
             "//vendor/qcom/opensource/wlan/platform:{}_icnss2".format(tv),
         ]

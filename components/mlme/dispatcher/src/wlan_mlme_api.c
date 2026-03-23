@@ -42,6 +42,7 @@
 #include "../../core/src/wlan_cp_stats_defs.h"
 #include "wlan_reg_services_api.h"
 #include "wlan_policy_mgr_api.h"
+#include "wlan_cmn_ieee80211.h"
 
 /* quota in milliseconds */
 #define MCC_DUTY_CYCLE 70
@@ -7296,6 +7297,44 @@ QDF_STATUS mlme_cfg_get_eht_caps(struct wlan_objmgr_psoc *psoc,
 }
 #endif
 
+#ifdef WLAN_FEATURE_11BN
+QDF_STATUS mlme_update_tgt_uhr_caps_in_cfg(struct wlan_objmgr_psoc *psoc,
+					   struct wma_tgt_cfg *wma_cfg)
+{
+	struct wlan_mlme_psoc_ext_obj *mlme_obj = mlme_get_psoc_ext_obj(psoc);
+	struct wlan_uhr_cap_info *uhr_cap = &wma_cfg->uhr_cap;
+	bool uhr_capab;
+	struct mac_context *mac_ctx = cds_get_context(QDF_MODULE_ID_PE);
+
+	if (!mlme_obj || !mac_ctx || !wma_cfg)
+		return QDF_STATUS_E_FAILURE;
+
+	wlan_psoc_mlme_get_11bn_capab(psoc, &uhr_capab);
+	if (!uhr_capab)
+		return QDF_STATUS_SUCCESS;
+
+	mlme_obj->cfg.mlme_uhr_caps.present = 1;
+	qdf_mem_copy(&mlme_obj->cfg.mlme_uhr_caps, uhr_cap,
+		     sizeof(struct wlan_mlme_uhr_caps));
+
+	return QDF_STATUS_SUCCESS;
+}
+
+QDF_STATUS mlme_cfg_get_uhr_caps(struct wlan_objmgr_psoc *psoc,
+				 struct wlan_mlme_uhr_caps *uhr_cap)
+{
+	struct wlan_mlme_psoc_ext_obj *mlme_obj;
+
+	mlme_obj = mlme_get_psoc_ext_obj(psoc);
+	if (!mlme_obj)
+		return QDF_STATUS_E_FAILURE;
+
+	*uhr_cap = mlme_obj->cfg.mlme_uhr_caps;
+
+	return QDF_STATUS_SUCCESS;
+}
+#endif
+
 QDF_STATUS
 wlan_mlme_set_ba_2k_jump_iot_ap(struct wlan_objmgr_vdev *vdev, bool found)
 {
@@ -9902,9 +9941,16 @@ wlan_mlme_get_high_band_roaming_threshold_time_ms(
 		return cfg_get(psoc, CFG_HIGH_BAND_ROAMING_THRESHOLD_TIME_MS);
 	}
 
+	if (mlme_obj->cfg.lfr.roam_scan_hi_rssi_delay <
+	    mlme_obj->cfg.sta.high_band_roaming_threshold_time_ms) {
+	      mlme_debug("Capping high band threshold time %u to roam_scan_hi_rssi_delay %u",
+			 mlme_obj->cfg.sta.high_band_roaming_threshold_time_ms,
+			 mlme_obj->cfg.lfr.roam_scan_hi_rssi_delay);
+		return mlme_obj->cfg.lfr.roam_scan_hi_rssi_delay;
+	}
+
 	mlme_debug("high_band_roaming_threshold_time_ms %u",
 		   mlme_obj->cfg.sta.high_band_roaming_threshold_time_ms);
-
 	return mlme_obj->cfg.sta.high_band_roaming_threshold_time_ms;
 }
 

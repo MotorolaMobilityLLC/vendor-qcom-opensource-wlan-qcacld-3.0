@@ -103,12 +103,42 @@ send_big_data_stats_req(struct wlan_lmac_if_cp_stats_tx_ops *tx_ops,
 }
 #endif
 
+#ifdef WLAN_FEATURE_POWER_STATISTICS
+static void
+tgt_cp_stats_register_power_datapath_rx_ops(struct wlan_lmac_if_rx_ops *rx_ops)
+{
+	rx_ops->cp_stats_rx_ops.process_power_datapath_stats_event =
+			tgt_mc_cp_stats_process_power_datapath_stats_event;
+}
+#else
+static void
+tgt_cp_stats_register_power_datapath_rx_ops(struct wlan_lmac_if_rx_ops *rx_ops)
+{
+}
+#endif
+
+#ifdef WLAN_FEATURE_QSH_SCAN
+static void
+tgt_cp_stats_register_qsh_scan_rx_ops(struct wlan_lmac_if_rx_ops *rx_ops)
+{
+	rx_ops->cp_stats_rx_ops.process_scan_stats_event =
+			tgt_mc_cp_stats_process_qsh_scan_stats;
+}
+#else
+static void
+tgt_cp_stats_register_qsh_scan_rx_ops(struct wlan_lmac_if_rx_ops *rx_ops)
+{
+}
+#endif
+
 void tgt_cp_stats_register_rx_ops(struct wlan_lmac_if_rx_ops *rx_ops)
 {
 	rx_ops->cp_stats_rx_ops.process_stats_event =
 					tgt_mc_cp_stats_process_stats_event;
 	tgt_cp_stats_register_infra_cp_stats_rx_ops(rx_ops);
 	tgt_cp_stats_register_big_data_rx_ops(rx_ops);
+	tgt_cp_stats_register_power_datapath_rx_ops(rx_ops);
+	tgt_cp_stats_register_qsh_scan_rx_ops(rx_ops);
 }
 
 static void tgt_mc_cp_stats_extract_tx_power(struct wlan_objmgr_psoc *psoc,
@@ -1669,6 +1699,45 @@ static void tgt_mc_cp_send_lost_link_stats(struct wlan_objmgr_psoc *psoc,
 		psoc_cp_stats_priv->legacy_stats_cb(ev);
 }
 
+#ifdef WLAN_FEATURE_QSH_SCAN
+QDF_STATUS
+tgt_mc_cp_stats_process_qsh_scan_stats(struct wlan_objmgr_psoc *psoc,
+				       struct qsh_stats_event *ev)
+{
+	QDF_STATUS status;
+	struct request_info last_req = {0};
+	bool pending = false;
+
+	if (!ev) {
+		cp_stats_err("Scan stats event is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	status = ucfg_mc_cp_stats_get_pending_req(psoc,
+						  TYPE_QSH_SCAN_STATS,
+						  &last_req);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		cp_stats_err("ucfg_mc_cp_stats_get_pending_req failed");
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	cp_stats_debug("QSH scan stats: scan_count=%u", ev->scan_count);
+
+	ucfg_mc_cp_stats_reset_pending_req(psoc, TYPE_QSH_SCAN_STATS,
+					   &last_req, &pending);
+
+	if (!last_req.u.get_qsh_stats_cb || !pending) {
+		cp_stats_err("QSH stats fetch failed: pending : %d", pending);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	last_req.u.get_qsh_stats_cb(ev, last_req.cookie);
+	last_req.u.get_qsh_stats_cb = NULL;
+
+	return QDF_STATUS_SUCCESS;
+}
+#endif /* WLAN_FEATURE_QSH_SCAN */
+
 #ifdef WLAN_SUPPORT_INFRA_CTRL_PATH_STATS
 QDF_STATUS tgt_mc_cp_stats_process_infra_stats_event(
 				struct wlan_objmgr_psoc *psoc,
@@ -1750,6 +1819,254 @@ tgt_mc_cp_stats_process_big_data_stats_event(struct wlan_objmgr_psoc *psoc,
 }
 #endif
 
+#ifdef WLAN_FEATURE_POWER_STATISTICS
+static QDF_STATUS
+send_power_datapath_stats_req(struct wlan_lmac_if_cp_stats_tx_ops *tx_ops,
+			      struct wlan_objmgr_psoc *psoc,
+			      struct request_info *req)
+{
+	if (!tx_ops->send_req_power_datapath_stats) {
+		cp_stats_err("could not get send_req_power_datapath_stats");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	return tx_ops->send_req_power_datapath_stats(psoc, req);
+}
+#else
+static QDF_STATUS
+send_power_datapath_stats_req(struct wlan_lmac_if_cp_stats_tx_ops *tx_ops,
+			      struct wlan_objmgr_psoc *psoc,
+			      struct request_info *req)
+{
+	cp_stats_err("Power datapath stats feature not supported");
+	return QDF_STATUS_E_NOSUPPORT;
+}
+#endif
+
+#ifdef WLAN_FEATURE_QSH_SCAN
+static QDF_STATUS
+send_qsh_stats_req(struct wlan_lmac_if_cp_stats_tx_ops *tx_ops,
+		   struct wlan_objmgr_psoc *psoc,
+		   struct request_info *req)
+{
+	if (!tx_ops->send_req_qsh_stats) {
+		cp_stats_err("could not get send_req_qsh_stats");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	return tx_ops->send_req_qsh_stats(psoc, req);
+}
+#else
+static QDF_STATUS
+send_qsh_stats_req(struct wlan_lmac_if_cp_stats_tx_ops *tx_ops,
+		   struct wlan_objmgr_psoc *psoc,
+		   struct request_info *req)
+{
+	cp_stats_err("QSH scan stats feature not supported");
+	return QDF_STATUS_E_NOSUPPORT;
+}
+#endif
+
+#ifdef WLAN_FEATURE_POWER_STATISTICS
+/**
+ * tgt_mc_cp_stats_process_power_datapath_stats_event() - Process power
+ * datapath stats event
+ * @psoc: psoc object
+ * @event: power datapath stats event from WMI
+ *
+ * This function processes the power datapath stats event received from
+ * firmware and stores the data in the CP stats framework.
+ *
+ * Return: QDF_STATUS_SUCCESS on success, error code on failure
+ */
+QDF_STATUS
+tgt_mc_cp_stats_process_power_datapath_stats_event(
+	struct wlan_objmgr_psoc *psoc,
+	struct cp_stats_power_datapath_info *event)
+{
+	struct wlan_objmgr_pdev *pdev;
+	struct pdev_cp_stats *pdev_cp_stats_priv;
+	struct pdev_mc_cp_stats *pdev_mc_stats;
+	struct psoc_mc_cp_stats *psoc_mc_stats;
+	struct psoc_cp_stats *psoc_cp_stats_priv;
+	struct request_info pending_req = {0};
+	bool pending = false;
+	uint32_t pdev_id;
+	uint32_t i;
+	QDF_STATUS status = QDF_STATUS_SUCCESS;
+
+	if (!psoc || !event) {
+		cp_stats_err("Invalid input: psoc=%pK, event=%pK", psoc, event);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	/* Get pending request to retrieve correct pdev_id */
+	psoc_cp_stats_priv = wlan_cp_stats_get_psoc_stats_obj(psoc);
+	if (!psoc_cp_stats_priv) {
+		cp_stats_err("Failed to get psoc cp stats object");
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	wlan_cp_stats_psoc_obj_lock(psoc_cp_stats_priv);
+	psoc_mc_stats = psoc_cp_stats_priv->obj_stats;
+
+	/* Validate psoc_mc_stats before using it */
+	if (!psoc_mc_stats) {
+		cp_stats_err("psoc mc stats is null");
+		wlan_cp_stats_psoc_obj_unlock(psoc_cp_stats_priv);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	/* Check if there's a pending request */
+	if (!(psoc_mc_stats->pending.type_map &
+	      (1 << TYPE_POWER_DATAPATH_STATS))) {
+		cp_stats_err("No pending request for power datapath stats");
+		wlan_cp_stats_psoc_obj_unlock(psoc_cp_stats_priv);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	/* Get pdev_id from pending request */
+	pending_req = psoc_mc_stats->pending.req[TYPE_POWER_DATAPATH_STATS];
+	pdev_id = pending_req.pdev_id;
+
+	wlan_cp_stats_psoc_obj_unlock(psoc_cp_stats_priv);
+
+	/* Get pdev object using retrieved pdev_id */
+	pdev = wlan_objmgr_get_pdev_by_id(psoc, pdev_id, WLAN_CP_STATS_ID);
+	if (!pdev) {
+		cp_stats_err("Failed to get pdev object for pdev_id %u",
+			     pdev_id);
+		status = QDF_STATUS_E_FAILURE;
+		goto clear_pending_req;
+	}
+
+	/* Get CP stats private object */
+	pdev_cp_stats_priv = wlan_cp_stats_get_pdev_stats_obj(pdev);
+	if (!pdev_cp_stats_priv) {
+		cp_stats_err("Failed to get pdev cp stats object");
+		status = QDF_STATUS_E_FAILURE;
+		goto release_pdev_ref;
+	}
+
+	/* Lock pdev before accessing stats */
+	wlan_cp_stats_pdev_obj_lock(pdev_cp_stats_priv);
+
+	/* Get MC stats object */
+	pdev_mc_stats = pdev_cp_stats_priv->pdev_stats;
+	if (!pdev_mc_stats) {
+		cp_stats_err("pdev mc stats is null");
+		status = QDF_STATUS_E_FAILURE;
+		goto unlock_pdev;
+	}
+
+	/* Free existing arrays if allocated */
+	if (pdev_mc_stats->power_datapath_stats.power_stats) {
+		qdf_mem_free(pdev_mc_stats->power_datapath_stats.power_stats);
+		pdev_mc_stats->power_datapath_stats.power_stats = NULL;
+	}
+	if (pdev_mc_stats->power_datapath_stats.tx_rate_stats) {
+		qdf_mem_free(pdev_mc_stats->power_datapath_stats.tx_rate_stats);
+		pdev_mc_stats->power_datapath_stats.tx_rate_stats = NULL;
+	}
+
+	/* Update basic fields */
+	pdev_mc_stats->power_datapath_stats.status = event->status;
+	pdev_mc_stats->power_datapath_stats.stats_type_bitmap =
+		event->stats_type_bitmap;
+	pdev_mc_stats->power_datapath_stats.num_power_stats =
+		event->num_power_stats;
+	pdev_mc_stats->power_datapath_stats.num_tx_rate_stats =
+		event->num_tx_rate_stats;
+
+	/*
+	 * Validate array counts before allocation to prevent
+	 * memory exhaustion
+	 */
+	if (event->num_power_stats > MAX_POWER_STATS_ENTRIES) {
+		cp_stats_err("Invalid num_power_stats: %u (max: %u)",
+			     event->num_power_stats, MAX_POWER_STATS_ENTRIES);
+		status = QDF_STATUS_E_INVAL;
+		goto free_power_stats;
+	}
+
+	if (event->num_tx_rate_stats > MAX_TX_RATE_STATS_ENTRIES) {
+		cp_stats_err("Invalid num_tx_rate_stats: %u (max: %u)",
+			     event->num_tx_rate_stats,
+			     MAX_TX_RATE_STATS_ENTRIES);
+		status = QDF_STATUS_E_INVAL;
+		goto free_power_stats;
+	}
+
+	/* Allocate and copy power stats */
+	if (event->power_stats && event->num_power_stats > 0) {
+		size_t power_size;
+
+		power_size = sizeof(struct cp_stats_power_info) *
+			     event->num_power_stats;
+		pdev_mc_stats->power_datapath_stats.power_stats =
+			qdf_mem_malloc(power_size);
+
+		if (!pdev_mc_stats->power_datapath_stats.power_stats) {
+			cp_stats_err("Failed to allocate memory for power stats");
+			status = QDF_STATUS_E_NOMEM;
+			goto free_power_stats;
+		}
+
+		for (i = 0; i < event->num_power_stats; i++)
+			pdev_mc_stats->power_datapath_stats.power_stats[i] =
+				event->power_stats[i];
+	}
+
+	/* Allocate and copy TX rate stats */
+	if (event->tx_rate_stats && event->num_tx_rate_stats > 0) {
+		size_t tx_rate_size;
+
+		tx_rate_size = sizeof(struct cp_stats_tx_rate_info) *
+			       event->num_tx_rate_stats;
+		pdev_mc_stats->power_datapath_stats.tx_rate_stats =
+			qdf_mem_malloc(tx_rate_size);
+
+		if (!pdev_mc_stats->power_datapath_stats.tx_rate_stats) {
+			cp_stats_err("Failed to allocate memory for TX rate stats");
+			status = QDF_STATUS_E_NOMEM;
+			goto free_rate_stats;
+		}
+
+		for (i = 0; i < event->num_tx_rate_stats; i++)
+			pdev_mc_stats->power_datapath_stats.tx_rate_stats[i] =
+				event->tx_rate_stats[i];
+	}
+	/* Mark stats as valid */
+	pdev_mc_stats->power_datapath_stats_valid = true;
+
+	cp_stats_debug("Stored power datapath stats in pdev_id %u: %u power cores, %u tx rates",
+		       pdev_id, event->num_power_stats,
+		       event->num_tx_rate_stats);
+
+	goto unlock_pdev;
+
+free_rate_stats:
+	/* Free power stats if already allocated */
+	if (pdev_mc_stats->power_datapath_stats.power_stats) {
+		qdf_mem_free(pdev_mc_stats->power_datapath_stats.power_stats);
+		pdev_mc_stats->power_datapath_stats.power_stats = NULL;
+	}
+free_power_stats:
+	/* Clear count fields and mark as invalid on allocation failure */
+	pdev_mc_stats->power_datapath_stats.num_power_stats = 0;
+	pdev_mc_stats->power_datapath_stats.num_tx_rate_stats = 0;
+	pdev_mc_stats->power_datapath_stats_valid = false;
+unlock_pdev:
+	wlan_cp_stats_pdev_obj_unlock(pdev_cp_stats_priv);
+release_pdev_ref:
+	wlan_objmgr_pdev_release_ref(pdev, WLAN_CP_STATS_ID);
+clear_pending_req:
+	ucfg_mc_cp_stats_reset_pending_req(psoc, TYPE_POWER_DATAPATH_STATS,
+					   &pending_req, &pending);
+	return status;
+}
+#endif
+
 QDF_STATUS tgt_mc_cp_stats_inc_wake_lock_stats(struct wlan_objmgr_psoc *psoc,
 					       uint32_t reason,
 					       struct wake_lock_stats *stats,
@@ -1789,6 +2106,12 @@ QDF_STATUS tgt_send_mc_cp_stats_req(struct wlan_objmgr_psoc *psoc,
 		break;
 	case TYPE_BIG_DATA_STATS:
 		status = send_big_data_stats_req(tx_ops, psoc, req);
+		break;
+	case TYPE_POWER_DATAPATH_STATS:
+		status = send_power_datapath_stats_req(tx_ops, psoc, req);
+		break;
+	case TYPE_QSH_SCAN_STATS:
+		status = send_qsh_stats_req(tx_ops, psoc, req);
 		break;
 	default:
 		if (!tx_ops->send_req_stats) {

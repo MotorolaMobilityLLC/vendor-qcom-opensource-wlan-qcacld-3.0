@@ -47,6 +47,28 @@ uint8_t lim_check_rx_basic_rates(struct mac_context *, tSirMacRateSet, struct pe
 uint8_t lim_check_mcs_set(struct mac_context *mac, uint8_t *supportedMCSSet);
 
 /**
+ * lim_validate_he_mcs_for_bw() - Validate HE MCS maps for configured bandwidth
+ * @rx_he_mcs_map: HE Rx MCS map (for the bandwidth being validated)
+ * @tx_he_mcs_map: HE Tx MCS map (for the bandwidth being validated)
+ *
+ * This helper checks that the HE MCS maps for a given bandwidth are usable
+ * for both directions (Rx/Tx). It is typically used when negotiating HE
+ * bandwidth (e.g. 20/40/80/160 MHz) to ensure:
+ *
+ * - At least one spatial stream is enabled with a valid MCS in both
+ *   rx_he_mcs_map and tx_he_mcs_map
+ * - The Rx/Tx MCS maps are consistent for the selected bandwidth, so that
+ *   the negotiated bandwidth does not result in an unusable MCS configuration
+ *
+ * The function does not modify any state; it only inspects the two maps.
+ *
+ * Return:
+ * true  - if HE MCS configuration for this bandwidth is valid
+ * false - if no usable NSS/MCS combination exists or maps are inconsistent
+ */
+bool lim_validate_he_mcs_for_bw(uint16_t rx_he_mcs_map, uint16_t tx_he_mcs_map);
+
+/**
  * lim_cleanup_rx_path() - Called to cleanup STA state at SP & RFP.
  * @mac: Pointer to Global MAC structure
  * @sta: Pointer to the per STA data structure initialized by LIM
@@ -201,11 +223,32 @@ lim_is_add_sta_params_eht_capable(tpAddStaParams add_sta_params)
 {
 	return add_sta_params->eht_capable;
 }
+
+/**
+ * lim_calculate_ap_max_eht_ch_width() - Calculate AP max supported EHT width
+ * @pe_session: PE session entry
+ * @eht_cap: Pointer to EHT Capability IE (mandatory for EHT validation)
+ *
+ * This helper encapsulates the EHT max bandwidth decision logic so it can be
+ * used from multiple paths (e.g., assoc response and beacon-based validation).
+ *
+ * Return: Maximum AP supported channel width for EHT.
+ */
+enum phy_ch_width
+lim_calculate_ap_max_eht_ch_width(struct pe_session *pe_session,
+				  tDot11fIEeht_cap *eht_cap);
 #else
 static inline bool
 lim_is_add_sta_params_eht_capable(tpAddStaParams add_sta_params)
 {
 	return false;
+}
+
+static inline enum phy_ch_width
+lim_calculate_ap_max_eht_ch_width(struct pe_session *pe_session,
+				  tDot11fIEeht_cap *eht_cap)
+{
+	return CH_WIDTH_INVALID;
 }
 #endif
 
@@ -418,18 +461,52 @@ lim_extract_ies_from_deauth_disassoc(struct pe_session *session,
 				     uint16_t deauth_disassoc_frame_len);
 
 /**
+ * lim_get_vht_ap_max_ch_width() - Get AP max channel width from VHT caps
+ * @vht_caps: VHT capabilities IE from AP
+ *
+ * This function validates the VHT MCS maps and calculates the AP's maximum
+ * supported channel width based on the VHT Capabilities IE
+ * (supportedChannelWidthSet field).
+ *
+ * Return: AP max channel width on success, CH_WIDTH_INVALID if MCS maps
+ *         are invalid (all spatial streams disabled).
+ */
+enum phy_ch_width lim_get_vht_ap_max_ch_width(tDot11fIEVHTCaps *vht_caps);
+
+/**
  * lim_update_vhtcaps_assoc_resp : Update VHT caps in assoc response.
  * @mac_ctx Pointer to Global MAC structure
  * @pAddBssParams: parameters required for add bss params.
  * @vht_caps: VHT capabilities.
- * @pe_session : session entry.
  *
  * Return : void
  */
 void lim_update_vhtcaps_assoc_resp(struct mac_context *mac_ctx,
 				   struct bss_params *pAddBssParams,
-				   tDot11fIEVHTCaps *vht_caps,
-				   struct pe_session *pe_session);
+				   tDot11fIEVHTCaps *vht_caps);
+
+/**
+ * lim_update_vhtcaps_assoc_resp_bw() - Update VHT capabilities from Assoc Rsp
+ * @mac_ctx: Pointer to Global MAC structure
+ * @pAddBssParams: Parameters required for add bss params
+ * @vht_caps: VHT capabilities from association response
+ *
+ * Note: VHT rxMCSMap/txMCSMap (Supported MCS/NSS Set) is bandwidth-independent
+ * (same MCS index 0-9 applies for 20/40/80/160 MHz). Channel bandwidth is
+ * applied orthogonally during rate computation and via operational IEs
+ * (e.g., VHT Operation IE).
+ *
+ * This function processes the VHT Capability IE from the AP's association
+ * response frame. It validates the claimed bandwidth against the VHT
+ * Supported MCS Set to ensure the AP has valid MCS support. The result
+ * is stored in pAddBssParams->staContext.ap_max_ch_width.
+ *
+ * Return: true/false
+ */
+bool lim_update_vhtcaps_assoc_resp_bw(struct mac_context *mac_ctx,
+				      struct bss_params *pAddBssParams,
+				      tDot11fIEVHTCaps *vht_caps,
+				      struct wlan_objmgr_peer *peer);
 
 /**
  * lim_free_assoc_req_frm_buf() - free assoc request frame buffer

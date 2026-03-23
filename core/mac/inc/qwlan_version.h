@@ -32,9 +32,9 @@
 #define QWLAN_VERSION_MAJOR            5
 #define QWLAN_VERSION_MINOR            2
 #define QWLAN_VERSION_PATCH            1
-#define QWLAN_VERSION_EXTRA            "W"
-#define QWLAN_VERSION_BUILD            155
+#define QWLAN_VERSION_EXTRA            "A"
+#define QWLAN_VERSION_BUILD            159
 
-#define QWLAN_VERSIONSTR               "5.2.1.155W"
+#define QWLAN_VERSIONSTR               "5.2.1.159A"
 
 #endif /* QWLAN_VERSION_H */

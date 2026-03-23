@@ -57,6 +57,8 @@
 #ifdef WLAN_FEATURE_MLO_SAP_LINK_REMOVAL
 #include "wlan_mlo_mgr_ap.h"
 #endif
+#include "wlan_mlo_mgr_link_switch.h"
+#include "lim_send_sme_rsp_messages.h"
 
 static struct vdev_mlme_ops sta_mlme_ops;
 static struct vdev_mlme_ops ap_mlme_ops;
@@ -454,15 +456,17 @@ static QDF_STATUS sta_mlme_vdev_up_send(struct vdev_mlme_obj *vdev_mlme,
 					uint16_t event_data_len,
 					void *event_data)
 {
+	uint8_t vdev_id;
 	QDF_STATUS status;
 
-	mlme_legacy_debug("vdev id = %d ",
-			  vdev_mlme->vdev->vdev_objmgr.vdev_id);
-	status = wma_sta_vdev_up_send(vdev_mlme, event_data_len, event_data);
+	vdev_id = wlan_vdev_get_id(vdev_mlme->vdev);
+	mlme_legacy_debug("vdev id = %d ", vdev_id);
 
+	status = wma_sta_vdev_up_send(vdev_mlme, event_data_len, event_data);
 	if (QDF_IS_STATUS_SUCCESS(status)) {
 		mlme_sr_update(vdev_mlme->vdev, true);
 		wlan_p2p_validate_ap_assist_dfs_group(vdev_mlme->vdev);
+		status = wma_post_vdev_up_config(vdev_mlme->vdev);
 	}
 
 	return status;
@@ -2335,6 +2339,53 @@ vdevmgr_vdev_start_rsp_handle(struct vdev_mlme_obj *vdev_mlme,
 }
 
 /**
+ * vdevmgr_vdev_unified_connect_rsp_handle() - callback to handle unified
+ * connect response
+ * @vdev: pointer to vdev
+ * @rsp: pointer to vdev unified connect response
+ * @status: status received from firmware as part of the event
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+vdevmgr_vdev_unified_connect_rsp_handle(
+				struct wlan_objmgr_vdev *vdev,
+				struct vdev_unified_connect_response *rsp,
+				QDF_STATUS status)
+{
+	struct mac_context *mac_ctx;
+
+	if (!vdev || !rsp) {
+		mlme_legacy_err("Invalid input parameters");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	wma_set_vdev_mac_id_from_response(rsp);
+
+	/* Get MAC context */
+	mac_ctx = cds_get_context(QDF_MODULE_ID_PE);
+	if (!mac_ctx) {
+		mlme_legacy_err("MAC context is NULL");
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	 /* Validate vdev_id */
+	if (rsp->vdev_id >= WLAN_MAX_VDEVS) {
+		mlme_legacy_err("Invalid vdev_id: %d", rsp->vdev_id);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	wma_set_vdev_mac_id_from_response(rsp);
+
+	/* Send unified connect response */
+	lim_send_unified_connect_rsp(mac_ctx, rsp->vdev_id, status);
+
+	/* Clear the unified connect in progress flag */
+	mlo_mgr_set_unified_connect_in_progress(vdev, false);
+
+	return status;
+}
+/**
  * vdevmgr_vdev_peer_delete_all_rsp_handle() - callback to handle vdev delete
  *                                             all response
  * @vdev_mlme: vdev mlme object
@@ -2693,6 +2744,44 @@ wlan_sap_get_user_config_acs_ch_list(uint8_t vdev_id,
 	return wlansap_get_user_config_acs_ch_list(vdev_id, filter);
 }
 
+static QDF_STATUS
+vdevmgr_vdev_bss_oper_res_change(struct vdev_mlme_obj *vdev_mlme,
+				 struct wlan_bss_op_res *params)
+{
+	struct wlan_bss_op_res updated_params;
+
+	qdf_mem_copy(&updated_params, &vdev_mlme->proto.generic.bss_op_res,
+		     sizeof(struct wlan_bss_op_res));
+
+	if (params->ch_width_valid) {
+		updated_params.ch_width = params->ch_width;
+		updated_params.ch_width_valid = true;
+	}
+
+	if (params->nss_valid) {
+		updated_params.tx_nss = params->tx_nss;
+		updated_params.rx_nss = params->rx_nss;
+		updated_params.nss_valid = true;
+	}
+
+	if (params->chains_valid) {
+		updated_params.tx_chains = params->tx_chains;
+		updated_params.rx_chains = params->rx_chains;
+		updated_params.chains_valid = true;
+	}
+
+	qdf_mem_copy(&vdev_mlme->proto.generic.bss_op_res, &updated_params,
+		     sizeof(struct wlan_bss_op_res));
+
+	mlme_nofl_debug("VDEV-%d curr bss oper res: Tx/Rx NSS: %dx%d, Tx/Rx Chains: %dx%d BW: %d",
+			wlan_vdev_get_id(vdev_mlme->vdev),
+			updated_params.tx_nss, updated_params.rx_nss,
+			updated_params.tx_chains, updated_params.rx_chains,
+			updated_params.ch_width);
+
+	return QDF_STATUS_SUCCESS;
+}
+
 static struct vdev_mlme_ops sta_mlme_ops = {
 	.mlme_vdev_start_send = sta_mlme_vdev_start_send,
 	.mlme_vdev_restart_send = sta_mlme_vdev_restart_send,
@@ -2709,6 +2798,8 @@ static struct vdev_mlme_ops sta_mlme_ops = {
 	.mlme_vdev_notify_down_complete = vdevmgr_notify_down_complete,
 	.mlme_vdev_ext_stop_rsp = vdevmgr_vdev_stop_rsp_handle,
 	.mlme_vdev_ext_start_rsp = vdevmgr_vdev_start_rsp_handle,
+	.mlme_vdev_ext_unified_connect_rsp =
+				vdevmgr_vdev_unified_connect_rsp_handle,
 	.mlme_vdev_sta_disconn_start = sta_mlme_vdev_sta_disconnect_start,
 	.mlme_vdev_ext_peer_delete_all_rsp =
 			vdevmgr_vdev_peer_delete_all_rsp_handle,
@@ -2722,6 +2813,7 @@ static struct vdev_mlme_ops sta_mlme_ops = {
 
 #endif
 	.mlme_vdev_peer_oper_mode_notify = vdevmgr_peer_oper_mode_notify,
+	.mlme_vdev_op_res_chg_evt = vdevmgr_vdev_bss_oper_res_change,
 };
 
 static struct vdev_mlme_ops ap_mlme_ops = {
@@ -2748,6 +2840,7 @@ static struct vdev_mlme_ops ap_mlme_ops = {
 	.mlme_vdev_link_reconfig_remove = ap_mlme_vdev_send_link_removal,
 	.mlme_vdev_set_link_remove_delay = ap_mlme_vdev_set_link_removal_delay,
 	.mlme_vdev_peer_oper_mode_notify = vdevmgr_peer_oper_mode_notify,
+	.mlme_vdev_op_res_chg_evt = vdevmgr_vdev_bss_oper_res_change,
 };
 
 static struct vdev_mlme_ops mon_mlme_ops = {

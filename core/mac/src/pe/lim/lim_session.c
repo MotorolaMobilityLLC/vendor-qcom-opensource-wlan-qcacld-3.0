@@ -43,6 +43,7 @@
 #include <lim_process_fils.h>
 #include <wlan_action_oui_main.h>
 #include <lim_mlo.h>
+#include "wlan_mlo_mgr_link_switch.h"
 
 #ifdef WLAN_ALLOCATE_GLOBAL_BUFFERS_DYNAMICALLY
 static struct sDphHashNode *g_dph_node_array;
@@ -1132,6 +1133,10 @@ lim_roam_store_nss_from_reassoc_req(struct mac_context *mac_ctx,
 		pe_debug("VDEV not found for %d", cur_vdev_id);
 		return QDF_STATUS_E_NULL_VALUE;
 	}
+
+	qdf_mem_copy(mlme_get_dynamic_vdev_config(vdev),
+		     mlme_get_ini_vdev_config(vdev),
+		     sizeof(struct wlan_mlme_nss_chains));
 
 	assoc_req = qdf_mem_malloc(sizeof(*assoc_req));
 	if (!assoc_req) {

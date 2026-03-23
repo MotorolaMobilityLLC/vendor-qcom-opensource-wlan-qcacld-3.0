@@ -4803,11 +4803,6 @@ static int drv_cmd_bt_coex_mode(struct wlan_hdd_link_info *link_info,
 	if ('1' == *coex_mode) {
 		hdd_debug("BTCOEXMODE %d", *coex_mode);
 		hdd_ctx->bt_coex_mode_set = true;
-		ret = wlan_hdd_scan_abort(link_info);
-		if (ret < 0) {
-			hdd_err("Failed to abort existing scan status: %d",
-				ret);
-		}
 	} else if ('2' == *coex_mode) {
 		hdd_debug("BTCOEXMODE %d", *coex_mode);
 		hdd_ctx->bt_coex_mode_set = false;
@@ -6766,7 +6761,8 @@ static int drv_cmd_set_channel_switch(struct wlan_hdd_link_info *link_info,
 	qdf_event_reset(&hostapd_state->qdf_event);
 
 	status = hdd_softap_set_channel_change(link_info, chan_number, 0, width,
-					       NO_SCHANS_PUNC, false, true);
+					       NO_SCHANS_PUNC, false, true,
+					       NULL);
 	if (status) {
 		hdd_err("Set channel change fail");
 		hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_ID);

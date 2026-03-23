@@ -1419,10 +1419,11 @@ cm_roam_scan_offload_rssi_thresh(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 
 		roam_high_rssi_delta =
 			wlan_cm_get_roam_scan_high_rssi_offset(psoc);
+
+		params->hi_rssi_scan_rssi_delta = roam_high_rssi_delta;
 		if (roam_high_rssi_delta) {
 			qdf_freq_t op_freq;
 
-			params->hi_rssi_scan_rssi_delta = roam_high_rssi_delta;
 			op_freq = wlan_get_operation_chan_freq(vdev);
 			/*
 			 * Firmware will use this flag to enable 5 to 6 GHz
@@ -6371,12 +6372,10 @@ static void cm_roam_start_init(struct wlan_objmgr_psoc *psoc,
 	 */
 	cm_store_sae_single_pmk_to_global_cache(psoc, pdev, vdev);
 
-	if (!MLME_IS_ROAM_SYNCH_IN_PROGRESS(psoc, vdev_id)) {
-		wlan_clear_sae_auth_logs_cache(psoc, vdev_id);
-		wlan_cm_roam_state_change(pdev, vdev_id,
-					  WLAN_ROAM_RSO_ENABLED,
-					  REASON_CTX_INIT);
-	}
+	wlan_clear_sae_auth_logs_cache(psoc, vdev_id);
+	wlan_cm_roam_state_change(pdev, vdev_id,
+				  WLAN_ROAM_RSO_ENABLED,
+				  REASON_CTX_INIT);
 }
 
 void cm_roam_start_init_on_connect(struct wlan_objmgr_pdev *pdev,

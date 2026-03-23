@@ -504,11 +504,12 @@ uint32_t wma_mcs_rate_match(uint16_t raw_rate, bool is_he,
 	uint8_t gi_index_max = 2;
 	uint32_t ret_rate = 0;
 	uint8_t current_nss;
+	uint8_t max_nss = (*nss) ? (*nss) : 4;
 
 	if (is_he)
 		gi_index_max = 3;
 
-	for (current_nss = 0; current_nss < 4; current_nss++) {
+	for (current_nss = 0; current_nss < max_nss; current_nss++) {
 		for (gi_index = 0; gi_index < gi_index_max; gi_index++) {
 			if (raw_rate == nss_rate[current_nss][gi_index]) {
 				*nss = current_nss + 1;
@@ -4338,6 +4339,17 @@ bool wma_is_p2p_lo_capable(void)
 }
 #endif
 
+bool wma_is_vdev_operating_params_event_support_enabled(void)
+{
+	tp_wma_handle wma = cds_get_context(QDF_MODULE_ID_WMA);
+
+	if (!wma)
+		return false;
+
+	return wmi_service_enabled(wma->wmi_handle,
+				   wmi_service_vdev_operating_params_event_support);
+}
+
 #ifdef WLAN_FEATURE_ROAM_OFFLOAD
 QDF_STATUS wma_get_roam_scan_ch(wmi_unified_t wmi_handle,
 				uint8_t vdev_id)
@@ -5162,7 +5174,9 @@ QDF_STATUS wma_mon_mlme_vdev_up_send(struct vdev_mlme_obj *vdev_mlme,
 	vdev_mlme->proto.sta.assoc_id = 0;
 
 	status = vdev_mgr_up_send(vdev_mlme);
-	if (QDF_IS_STATUS_ERROR(status))
+	if (QDF_IS_STATUS_SUCCESS(status))
+		status = wma_post_vdev_up_config(vdev_mlme->vdev);
+	else
 		wma_err("Failed to send vdev up cmd: vdev %d", vdev_id);
 
 	return status;

@@ -3172,6 +3172,71 @@ lim_disable_ht_he_dynamic_smps(struct pe_session *session,
 	}
 }
 
+/**
+ * lim_validate_and_update_session_ht_bw_params() - Validate HT IEs and update
+ * session BW params
+ * @mac_ctx: Pointer to Global MAC structure
+ * @session: PE session entry
+ * @bss_desc: BSS description
+ *
+ * Determines the HT channel bonding mode via wlan_get_cb_mode(), which
+ * validates HT Capabilities IE (Supported Channel Width Set), HT Operation
+ * IE (STA Channel Width + Secondary Channel Offset), and regulatory
+ * constraints. An action-OUI policy override is applied after HT IE
+ * validation. Session HT BW parameters are updated accordingly.
+ *
+ * On any validation failure, falls back to safe 20 MHz operation.
+ *
+ * Return: None
+ */
+static void
+lim_validate_and_update_session_ht_bw_params(struct mac_context *mac_ctx,
+					     struct pe_session *session,
+					     struct bss_description *bss_desc)
+{
+	tDot11fBeaconIEs *ie_struct;
+	ePhyChanBondState cb_mode;
+
+	ie_struct = &bss_desc->bcn_ies;
+
+	cb_mode = wlan_get_cb_mode(mac_ctx, session->curr_op_freq, ie_struct,
+				   session);
+
+	/* Force 20MHz in 2.4GHz if policy requires it */
+	if (WLAN_REG_IS_24GHZ_CH_FREQ(bss_desc->chan_freq) &&
+	    wlan_cm_get_force_20mhz_in_24ghz(session->vdev))
+		cb_mode = PHY_SINGLE_CHANNEL_CENTERED;
+
+	/*
+	 * Keep action-oui based BW limiting as an explicit policy override.
+	 * (Not part of HT IE consistency validation.)
+	 */
+	if (session->action_oui_limit_bw_2g)
+		cb_mode = PHY_SINGLE_CHANNEL_CENTERED;
+
+	session->htSupportedChannelWidthSet = cb_mode ? 1 : 0;
+	session->htRecommendedTxWidthSet = session->htSupportedChannelWidthSet;
+	session->htSecondaryChannelOffset = cb_mode;
+
+	if (cb_mode == PHY_DOUBLE_CHANNEL_HIGH_PRIMARY) {
+		session->ch_center_freq_seg0 =
+			wlan_reg_freq_to_chan(mac_ctx->pdev,
+					      session->curr_op_freq) - 2;
+		session->ch_width = CH_WIDTH_40MHZ;
+	} else if (cb_mode == PHY_DOUBLE_CHANNEL_LOW_PRIMARY) {
+		session->ch_center_freq_seg0 =
+			wlan_reg_freq_to_chan(mac_ctx->pdev,
+					      session->curr_op_freq) + 2;
+		session->ch_width = CH_WIDTH_40MHZ;
+	} else {
+		session->ch_center_freq_seg0 = 0;
+		session->ch_width = CH_WIDTH_20MHZ;
+	}
+
+	session->ap_ch_width = session->ch_width;
+	session->ch_center_freq_seg1 = 0;
+}
+
 QDF_STATUS
 lim_fill_pe_session(struct mac_context *mac_ctx, struct pe_session *session,
 		    struct bss_description *bss_desc,
@@ -3181,7 +3246,6 @@ lim_fill_pe_session(struct mac_context *mac_ctx, struct pe_session *session,
 	uint8_t bss_chan_id;
 	tDot11fBeaconIEs *ie_struct;
 	QDF_STATUS status;
-	ePhyChanBondState cb_mode;
 	const uint8_t *vendor_ie;
 	uint16_t ie_len;
 	int8_t local_power_constraint = 0;
@@ -3242,13 +3306,6 @@ lim_fill_pe_session(struct mac_context *mac_ctx, struct pe_session *session,
 	status = lim_fill_dot11_mode(mac_ctx, session, phy_mode);
 	if (QDF_IS_STATUS_ERROR(status))
 		return QDF_STATUS_E_FAILURE;
-
-	cb_mode = wlan_get_cb_mode(mac_ctx, session->curr_op_freq, ie_struct,
-				   session);
-
-	if (WLAN_REG_IS_24GHZ_CH_FREQ(bss_desc->chan_freq) &&
-	    wlan_cm_get_force_20mhz_in_24ghz(session->vdev))
-		cb_mode = PHY_SINGLE_CHANNEL_CENTERED;
 
 	status = wlan_get_rate_set(mac_ctx, ie_struct, session);
 	if (QDF_IS_STATUS_ERROR(status)) {
@@ -3380,28 +3437,8 @@ lim_fill_pe_session(struct mac_context *mac_ctx, struct pe_session *session,
 	session->gLimPhyMode = bss_desc->nwType;
 	handle_ht_capabilityand_ht_info(mac_ctx, session);
 
-	if (session->action_oui_limit_bw_2g)
-		cb_mode = PHY_SINGLE_CHANNEL_CENTERED;
-	session->htSupportedChannelWidthSet = cb_mode ? 1 : 0;
-	session->htRecommendedTxWidthSet =
-		session->htSupportedChannelWidthSet;
-	session->htSecondaryChannelOffset = cb_mode;
-
-	if (cb_mode == PHY_DOUBLE_CHANNEL_HIGH_PRIMARY) {
-		session->ch_center_freq_seg0 =
-			wlan_reg_freq_to_chan(
-			mac_ctx->pdev, session->curr_op_freq) - 2;
-		session->ch_width = CH_WIDTH_40MHZ;
-	} else if (cb_mode == PHY_DOUBLE_CHANNEL_LOW_PRIMARY) {
-		session->ch_center_freq_seg0 =
-			wlan_reg_freq_to_chan(
-			mac_ctx->pdev, session->curr_op_freq) + 2;
-		session->ch_width = CH_WIDTH_40MHZ;
-	} else {
-		session->ch_center_freq_seg0 = 0;
-		session->ch_width = CH_WIDTH_20MHZ;
-	}
-	session->ap_ch_width = session->ch_width;
+	lim_validate_and_update_session_ht_bw_params(mac_ctx, session,
+						     bss_desc);
 
 	if (IS_DOT11_MODE_HE(session->dot11mode)) {
 		lim_update_session_he_capable(mac_ctx, session);
@@ -9601,6 +9638,33 @@ end:
 				       REASON_CH_WIDTH_UPDATE);
 }
 
+static bool lim_is_valid_dnw(struct pe_session *session,
+			     enum phy_ch_width ch_width,
+			     enum phy_ch_width new_ch_width)
+{
+	struct mac_context *mac_ctx;
+	struct wlan_channel *des_chan;
+
+	if (!session || !session->vdev) {
+		pe_err("NULL session or vdev");
+		return false;
+	}
+
+	mac_ctx = cds_get_context(QDF_MODULE_ID_PE);
+	if (!mac_ctx || !mac_ctx->pdev) {
+		pe_err("NULL mac_ctx or pdev");
+		return false;
+	}
+	des_chan = wlan_vdev_mlme_get_des_chan(session->vdev);
+	if (!des_chan) {
+		pe_err("NULL des_chan");
+		return false;
+	}
+
+	return wlan_is_valid_dnw(mac_ctx->pdev, des_chan->ch_freq,
+				 ch_width, new_ch_width);
+}
+
 static enum phy_ch_width
 lim_calculate_peer_ch_width(struct pe_session *session,
 			    uint8_t *mac_addr,
@@ -9618,7 +9682,9 @@ lim_calculate_peer_ch_width(struct pe_session *session,
 	qdf_mem_copy(&data.peer_mac_address.bytes, mac_addr, QDF_MAC_ADDR_SIZE);
 	status = wlan_mlme_get_peer_indicated_ch_width(
 				wlan_vdev_get_psoc(session->vdev), &data);
-	if (QDF_IS_STATUS_SUCCESS(status))
+	/* Allow BW upgrade for DFS No Wait case */
+	if (QDF_IS_STATUS_SUCCESS(status) &&
+	    !lim_is_valid_dnw(session, session->ch_width, new_ch_width))
 		updated_bw = data.new_bw;
 
 	pe_debug("Peer: " QDF_MAC_ADDR_FMT " dot11 max bw %d, peer updated bw %d, new target bw %d",
@@ -10994,30 +11060,20 @@ void
 lim_notify_channel_switch_started(struct mac_context *mac_ctx,
 				  struct pe_session *session)
 {
-	struct switch_channel_ind *pSirSmeSwitchChInd;
+	struct switch_channel_ind *chan_sw_ind;
 	struct scheduler_msg msg = {0};
 	struct ch_params ch_params = {0};
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
 
-	pSirSmeSwitchChInd = qdf_mem_malloc(sizeof(*pSirSmeSwitchChInd));
-	if (!pSirSmeSwitchChInd)
+	chan_sw_ind = qdf_mem_malloc(sizeof(*chan_sw_ind));
+	if (!chan_sw_ind)
 		return;
 
-	pSirSmeSwitchChInd->messageType = eWNI_SME_CH_SWITCH_STARTED_NOTIFY;
-	pSirSmeSwitchChInd->length = sizeof(*pSirSmeSwitchChInd);
-	pSirSmeSwitchChInd->sessionId = session->vdev_id;
-	pSirSmeSwitchChInd->freq =
+	chan_sw_ind->messageType = eWNI_SME_CH_SWITCH_STARTED_NOTIFY;
+	chan_sw_ind->length = sizeof(*chan_sw_ind);
+	chan_sw_ind->vdev_id = session->vdev_id;
+	chan_sw_ind->freq =
 			session->gLimChannelSwitch.sw_target_freq;
-	pSirSmeSwitchChInd->status = status;
-	qdf_mem_copy(pSirSmeSwitchChInd->bssid.bytes, session->bssId,
-		     QDF_MAC_ADDR_SIZE);
-
-	pSirSmeSwitchChInd->ch_phymode =
-			wma_chan_phy_mode(
-				session->gLimChannelSwitch.sw_target_freq,
-				session->gLimChannelSwitch.ch_width,
-				session->dot11mode);
-
 	ch_params.ch_width = session->gLimChannelSwitch.ch_width;
 	wlan_reg_set_channel_params_for_pwrmode(
 				wlan_vdev_get_pdev(session->vdev),
@@ -11025,15 +11081,15 @@ lim_notify_channel_switch_started(struct mac_context *mac_ctx,
 				session->gLimChannelSwitch.sec_ch_offset,
 				&ch_params, REG_CURRENT_PWR_MODE);
 
-	pSirSmeSwitchChInd->chan_params = ch_params;
+	chan_sw_ind->chan_params = ch_params;
 
 	msg.type = eWNI_SME_CH_SWITCH_STARTED_NOTIFY;
-	msg.bodyptr = pSirSmeSwitchChInd;
+	msg.bodyptr = chan_sw_ind;
 
 	status = mac_ctx->lim.sme_msg_callback(mac_ctx, &msg);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		pe_err("channel switch started notify failed");
-		qdf_mem_free(pSirSmeSwitchChInd);
+		qdf_mem_free(chan_sw_ind);
 	}
 }
 

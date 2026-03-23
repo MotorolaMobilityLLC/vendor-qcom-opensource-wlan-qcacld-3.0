@@ -429,6 +429,7 @@ void lim_send_sme_mgmt_frame_ind(struct mac_context *mac_ctx, uint8_t frame_type
 				 uint16_t vdev_id, uint32_t rx_freq,
 				 int8_t rx_rssi, enum rxmgmt_flags rx_flags);
 
+
 /*
  * lim_deactivate_timers() - Function to deactivate lim timers
  * @mac_ctx: Pointer to global mac structure
@@ -1463,16 +1464,35 @@ void lim_add_bss_he_cfg(struct bss_params *add_bss, struct pe_session *session);
 void lim_copy_bss_he_cap(struct pe_session *session);
 
 /**
- * lim_update_he_6gop_assoc_resp() - Update HE 6GHz op info to BSS params
- * @add_bss: pointer to add bss params
- * @he_op: Pointer to HE operation info IE
- * @session: Pointer to Session entry struct
+ * lim_update_he_6gop_assoc_resp() - Update HE 6 GHz operation parameters
+ * @pAddBssParams: Pointer to BSS parameters to be updated
+ * @he_op: Pointer to HE operation IE (from beacon/assoc response)
+ * @pe_session: Pointer to PE session
+ *
+ * This function validates and updates the HE 6 GHz operation fields in the
+ * BSS (add_bss) context based on the HE Operation element:
+ *
+ * - Only applies when the session is in 6 GHz HE mode
+ * - Derives the operational channel width from he_op and the current session
+ *   configuration
+ * - Ensures the resulting channel width does not exceed the session's
+ *   configured channel width
+ * - Updates the session's HE operation (he_op) structure so it reflects the
+ *   final operating bandwidth and center frequency segments
+ * - Programs the per-peer MLME state with the negotiated bandwidth so FW
+ *   uses consistent HE 6 GHz operating parameters
+ *
+ * This helper does not return a value; it directly updates:
+ * - pAddBssParams->staContext.he_op
+ * - pe_session->he_op
+ * and associated bandwidth fields in the session.
  *
  * Return: None
  */
 void lim_update_he_6gop_assoc_resp(struct bss_params *pAddBssParams,
 				   tDot11fIEhe_op *he_op,
-				   struct pe_session *pe_session);
+				   struct pe_session *pe_session,
+				   struct wlan_objmgr_peer *peer);
 /**
  * lim_copy_join_req_he_cap() - Copy HE capability to PE session from Join req
  * and update as per bandwidth supported
@@ -1544,6 +1564,32 @@ void lim_log_he_bss_color(struct mac_context *mac,
 void lim_log_he_cap(struct mac_context *mac, tDot11fIEhe_cap *he_cap);
 
 /**
+ * lim_get_he_max_ch_width() - Get AP's maximum HE channel width
+ * @he_cap: Pointer to HE capability IE from the AP
+ * @session: Pointer to PE session
+ *
+ * This function calculates the AP's maximum supported HE channel width by
+ * analyzing the HE capability IE and validating it against the HE MCS maps.
+ * It implements the bandwidth selection and fallback logic for all bands.
+ *
+ * The function performs the following operations:
+ * 1. Validates base HE MCS maps (<= 80 MHz)
+ * 2. For 5GHz/6GHz: Checks 80+80MHz, 160MHz, 80MHz support with MCS validation
+ * 3. For 2.4GHz: Checks 40MHz support
+ * 4. Falls back to lower bandwidths based on MCS validation
+ *
+ * Bandwidth selection priority for 5GHz/6GHz:
+ * - 80+80MHz (CH_WIDTH_80P80MHZ) - if chan_width_3 is set and MCS valid
+ * - 160MHz (CH_WIDTH_160MHZ) - if chan_width_2/5 is set and MCS valid
+ * - 80MHz (CH_WIDTH_80MHZ) - if chan_width_1/6 is set and MCS valid
+ * - 20MHz (CH_WIDTH_20MHZ) - mandatory fallback
+ *
+ * Return: enum phy_ch_width representing AP's maximum HE bandwidth
+ */
+enum phy_ch_width
+lim_get_he_max_ch_width(tDot11fIEhe_cap *he_cap, struct pe_session *session);
+
+/**
  * lim_check_he_80_mcs11_supp() - Check whether MCS 0-11 rates are supported
  * @session: pointer to PE session
  * @he_cap: pointer to HE capabilities
@@ -1612,11 +1658,30 @@ static inline bool lim_is_session_he_capable(struct pe_session *session)
 }
 
 /**
- * lim_update_he_bw_cap_mcs(): Update he mcs map per bandwidth
- * @session_entry: pointer to PE session
- * @bcn_ies: Pointer to beacon IEs
+ * lim_update_he_bw_cap_mcs() - Update HE bandwidth capabilities and MCS maps
+ * @session: Pointer to PE session
+ * @bcn_ies: Pointer to parsed beacon IEs from AP
  *
- * Return: None
+ * This function updates the session's HE bandwidth capabilities and MCS maps
+ * based on the AP's advertised capabilities, user preferences, and the
+ * negotiated channel width. It performs the following operations:
+ *
+ * 1. Validates HE 160MHz MCS map compatibility between STA and AP
+ * 2. Applies user preference for 80MHz over 160MHz if configured
+ * 3. Adjusts HE capability bits based on the final negotiated bandwidth:
+ *    - Disables >80MHz capabilities if operating at 80MHz or below
+ *    - Disables 80+80MHz capabilities if not using that mode
+ *    - Clears all >20MHz capabilities for 20MHz connections
+ * 4. Applies band-specific capability adjustments (2.4GHz vs 5/6GHz)
+ * 5. Disables 160MHz-specific features if not operating in 160MHz mode
+ *
+ * The function ensures that the STA advertises only the capabilities that are
+ * relevant for the actual operating bandwidth, preventing capability mismatch
+ * issues with the AP.
+ *
+ * Context: Called during AP capability extraction after bandwidth negotiation
+ *
+ * Return: None (void function - updates session HE configuration)
  */
 void lim_update_he_bw_cap_mcs(struct pe_session *session,
 			      tDot11fBeaconIEs *bcn_ies);
@@ -1825,7 +1890,8 @@ static inline void lim_add_bss_he_cfg(struct bss_params *add_bss,
 static inline void lim_update_he_6gop_assoc_resp(
 					struct bss_params *pAddBssParams,
 					tDot11fIEhe_op *he_op,
-					struct pe_session *pe_session)
+					struct pe_session *pe_session,
+					struct wlan_objmgr_peer *peer)
 {
 }
 
@@ -1890,6 +1956,7 @@ static inline void lim_log_he_cap(struct mac_context *mac,
 {
 }
 
+
 static inline void lim_update_sta_he_capable(struct mac_context *mac,
 			tpAddStaParams add_sta_params,
 			tpDphHashNode sta_ds, struct pe_session *session_entry)
@@ -1901,10 +1968,30 @@ static inline bool lim_is_session_he_capable(struct pe_session *session)
 	return false;
 }
 
+static inline void lim_extract_he_op(struct mac_context *mac,
+				     struct pe_session *session,
+				     tDot11fBeaconIEs *bcn_ies)
+{
+}
+
+static inline void lim_check_is_he_mcs_valid(struct pe_session *session,
+					     tDot11fBeaconIEs *bcn_ies)
+{
+}
+
+static inline void
+lim_process_he_capability_validation(struct pe_session *session,
+				     tDot11fBeaconIEs *bcn_ies)
+{
+}
+
 static inline void lim_update_he_bw_cap_mcs(struct pe_session *session,
 					    tDot11fBeaconIEs *bcn_ies)
 {
 }
+
+void lim_update_he_mcs_12_13_map(struct wlan_objmgr_psoc *psoc,
+				 uint8_t vdev_id, uint16_t he_mcs_12_13_map);
 
 static inline bool lim_is_he_6ghz_band(struct pe_session *session)
 {
@@ -2067,11 +2154,31 @@ QDF_STATUS lim_populate_eht_mcs_set(struct mac_context *mac_ctx,
 				    uint8_t tx_nss, uint8_t rx_nss, bool is_2g);
 
 /**
- * lim_update_eht_bw_cap_mcs(): Update eht mcs map per bandwidth
- * @session_entry: pointer to PE session
- * @bcn_ies: Pointer to beacon IEs
+ * lim_update_eht_bw_cap_mcs() - Update EHT bandwidth capabilities and MCS maps
+ * @session: Pointer to PE session
+ * @bcn_ies: Pointer to parsed beacon IEs from AP
  *
- * Return: None
+ * This function updates the session's EHT (802.11be) bandwidth capabilities
+ * based on the AP's advertised EHT capabilities. It performs the following:
+ *
+ * 1. Validates and adjusts 320MHz support in 6GHz band:
+ *    - Disables 320MHz capability if AP doesn't support it
+ *    - This ensures the STA doesn't advertise 320MHz support when connecting
+ *      to an AP that only supports up to 160MHz
+ *
+ * 2. Adjusts beamforming capabilities for 320MHz:
+ *    - Disables number of sounding dimensions for 320MHz if either:
+ *      a) AP doesn't support 320MHz, OR
+ *      b) AP doesn't support SU beamformer capability
+ *    - This prevents advertising beamforming capabilities that cannot be used
+ *
+ * The function ensures capability alignment between STA and AP for EHT
+ * features, particularly for the new 320MHz bandwidth introduced in 802.11be.
+ *
+ * Context: Called during AP capability extraction for EHT-capable connections
+ *          in STA or P2P client mode
+ *
+ * Return: None (void function - updates session EHT configuration)
  */
 void lim_update_eht_bw_cap_mcs(struct pe_session *session,
 			       tDot11fBeaconIEs *bcn_ies);
@@ -3476,6 +3583,15 @@ void lim_update_nss(struct mac_context *mac_ctx, tpDphHashNode sta_ds,
  * Return: VHT channel width
  */
 uint8_t lim_convert_phy_width_to_vht_width(enum phy_ch_width ch_width);
+
+/**
+ * lim_convert_vht_width_to_phy_width() - Convert FW/CFG VHT channel width
+ * definition to enum phy_ch_width.
+ * @vht_ch_width: FW/CFG VHT channel width value (WNI_CFG_VHT_CHANNEL_WIDTH_*)
+ *
+ * Return: enum phy_ch_width corresponding to @vht_ch_width
+ */
+enum phy_ch_width lim_convert_vht_width_to_phy_width(uint32_t vht_ch_width);
 
 /**
  * lim_update_channel_width() - Function to update channel width

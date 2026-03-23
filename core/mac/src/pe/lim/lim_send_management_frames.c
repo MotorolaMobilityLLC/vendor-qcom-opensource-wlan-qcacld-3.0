@@ -67,6 +67,8 @@
 #include "wlan_action_oui_main.h"
 #include "wlan_objmgr_pdev_obj.h"
 #include "wlan_mgmt_txrx_utils_api.h"
+#include "wlan_mgmt_txrx_tgt_api.h"
+
 /**
  *
  * \brief This function is called to add the sequence number to the
@@ -887,8 +889,8 @@ lim_send_probe_rsp_mgmt_frame(struct mac_context *mac_ctx,
 			noalen = lim_get_noa_attr_stream(mac_ctx,
 					noa_stream, pe_session);
 			if (noalen) {
-				if ((p2p_ie[1] + noalen) >
-				    WNI_CFG_PROBE_RSP_BCN_ADDNIE_DATA_LEN) {
+				if ((p2p_ie[1] + (uint16_t)noalen) >
+						WNI_CFG_P2P_ADDNIE_DATA_LEN) {
 					total_noalen = lim_build_p2p_ie(
 								mac_ctx,
 								&noa_ie[0],
@@ -3420,6 +3422,48 @@ lim_send_assoc_req_mgmt_frame(struct mac_context *mac_ctx,
 	else if (pe_session->he_with_wep_tkip)
 		populate_dot11f_ht_caps(mac_ctx, NULL, &frm->HTCaps);
 
+	/*
+	 * Advertise STA's maximum bandwidth capability in Association Request
+	 * (for dynamic upgrade and AP decision making) but still honor the
+	 * effective channel bonding policy for the current band.
+	 *
+	 * Save current (intersected/operational) bandwidth values and
+	 * temporarily set to STA's maximum capability for advertisement.
+	 */
+	enum phy_ch_width saved_ch_width = pe_session->ch_width;
+	uint8_t saved_ht_supported_ch_width =
+		pe_session->htSupportedChannelWidthSet;
+
+	/* Temporarily set to STA's maximum capability for advertisement */
+	pe_session->ch_width = pe_session->sta_max_ch_width;
+
+	/*
+	 * Set HT channel width based on STA maximum capability, while
+	 * respecting the effective channel bonding policy for the current
+	 * operating frequency (e.g. user channel bonding INI or force-20MHz).
+	 *
+	 * htSupportedChannelWidthSet controls the HT Capabilities "Supported
+	 * Channel Width Set" bit:
+	 *  - 0 = 20 MHz only
+	 *  - 1 = both 20 MHz and 40 MHz supported
+	 *
+	 * If the STA is capable of >= 40MHz, advertise HT40 only when the
+	 * policy for this band allows bonding (via lim_get_cb_mode_for_freq()).
+	 */
+	if (pe_session->sta_max_ch_width >= CH_WIDTH_40MHZ) {
+		pe_session->htSupportedChannelWidthSet =
+			(lim_get_cb_mode_for_freq(mac_ctx, pe_session,
+						  pe_session->curr_op_freq) ==
+			 WNI_CFG_CHANNEL_BONDING_MODE_DISABLE) ? 0 : 1;
+	} else {
+		pe_session->htSupportedChannelWidthSet = 0;
+	}
+
+	pe_debug("Advertising STA max capability: sta_max_ch_width=%d adv_ch_width=%d ht40_adv=%d (saved: oper_ch_width=%d oper_ht40=%d)",
+		 pe_session->sta_max_ch_width, pe_session->ch_width,
+		 pe_session->htSupportedChannelWidthSet, saved_ch_width,
+		 saved_ht_supported_ch_width);
+
 	if (pe_session->vhtCapability &&
 	    pe_session->vhtCapabilityPresentInBeacon) {
 		populate_dot11f_vht_caps(mac_ctx, pe_session, &frm->VHTCaps);
@@ -3480,6 +3524,23 @@ lim_send_assoc_req_mgmt_frame(struct mac_context *mac_ctx,
 		populate_dot11f_eht_caps(mac_ctx, pe_session, &frm->eht_cap);
 		lim_strip_mlo_ie(mac_ctx, add_ie, &add_ie_len);
 	}
+
+	/*
+	 * Restore original (intersected) bandwidth values.
+	 * pe_session maintains the operational parameters for the connection.
+	 * While we temporarily modify them to advertise the STA's
+	 * *capabilities*
+	 * in the Association Request, we must revert them immediately after
+	 * populating the frame so that the driver continues to operate with the
+	 * negotiated parameters (intersection of STA and AP capabilities).
+	 * The AP may later decide to switch to a wider bandwidth (e.g. via
+	 * Channel Switch Announcement) based on the advertised capabilities.
+	 */
+	pe_session->ch_width = saved_ch_width;
+	pe_session->htSupportedChannelWidthSet = saved_ht_supported_ch_width;
+
+	pe_debug("Restored operating bandwidth: ch_width=%d ht_width=%d",
+		 saved_ch_width, saved_ht_supported_ch_width);
 
 	/* Populate Non-AP STA Regulatory connectivity element */
 	if (IS_DOT11_MODE_HE(pe_session->dot11mode))
@@ -9310,7 +9371,7 @@ QDF_STATUS lim_process_qos_null_req(struct scheduler_msg *msg)
 
 	if (QDF_IS_STATUS_ERROR(status)) {
 		pe_err("Failed to send QoS null frame to WMA: %d", status);
-		wlan_mgmt_txrx_desc_id_free(pdev, desc_id, frame, NULL);
+		wlan_mgmt_txrx_desc_id_free(pdev, desc_id, NULL);
 		if (status != QDF_STATUS_E_PENDING)
 			qdf_nbuf_free(frame);
 		frame = NULL;
@@ -9327,7 +9388,6 @@ cleanup:
 	qdf_mem_free(req);
 	return status;
 }
-
 
 QDF_STATUS lim_process_qos_null_tx_completion(struct mac_context *mac_ctx,
 					      uint32_t desc_id,
@@ -9346,7 +9406,6 @@ QDF_STATUS lim_process_qos_null_tx_completion(struct mac_context *mac_ctx,
 	}
 
 	qdf_dev = wlan_psoc_get_qdf_dev(mac_ctx->psoc);
-
 	if (!qdf_dev) {
 		pe_err("Failed to get qdf_dev from psoc");
 		return QDF_STATUS_E_INVAL;
@@ -9354,7 +9413,6 @@ QDF_STATUS lim_process_qos_null_tx_completion(struct mac_context *mac_ctx,
 
 	pdev = wlan_objmgr_get_pdev_by_id(mac_ctx->psoc, pdev_id,
 					  WLAN_LEGACY_MAC_ID);
-
 	if (!pdev) {
 		pe_err("Failed to get pdev for pdev_id=%u", pdev_id);
 		return QDF_STATUS_E_INVAL;
@@ -9366,19 +9424,24 @@ QDF_STATUS lim_process_qos_null_tx_completion(struct mac_context *mac_ctx,
 		goto release_pdev;
 	}
 
-	status = wlan_mgmt_txrx_desc_id_free(pdev, desc_id, frame, vdev_id);
-	if (QDF_IS_STATUS_ERROR(status)) {
+	frame = tgt_mgmt_txrx_get_nbuf_from_desc_id(pdev, desc_id);
+	if (!frame) {
+		pe_err("Failed to get frame for desc_id=%u", desc_id);
 		status = QDF_STATUS_E_INVAL;
 		goto release_pdev;
 	}
 
-	if (frame) {
-		qdf_nbuf_unmap_single(qdf_dev, frame, QDF_DMA_TO_DEVICE);
-		qdf_nbuf_free(frame);
-		pe_debug("Unmapped DMA buffer for desc_id=%u", desc_id);
+	qdf_nbuf_unmap_single(qdf_dev, frame, QDF_DMA_TO_DEVICE);
+	pe_debug("Unmapped DMA buffer for desc_id=%u", desc_id);
+
+	status = wlan_mgmt_txrx_desc_id_free(pdev, desc_id, vdev_id);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		pe_err("Failed to free desc_id=%u, status=%d", desc_id, status);
+
 	}
 
-	pe_debug("Freed descriptor: desc_id=%u", desc_id);
+	qdf_nbuf_free(frame);
+	pe_debug("Freed frame and descriptor: desc_id=%u", desc_id);
 
 	status = QDF_STATUS_SUCCESS;
 

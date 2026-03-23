@@ -18,6 +18,7 @@
 #include <wma_api.h>
 #include "cds_api.h"
 #include "cdp_txrx_ctrl.h"
+#include <wlan_hdd_hostapd.h>
 
 static struct hdd_wondertap_context *g_wt_ctx;
 static DEFINE_MUTEX(g_wt_ctx_mutex);
@@ -309,6 +310,15 @@ int __wlan_hdd_start_wondertap_intf(struct hdd_context *hdd_ctx,
 	}
 	set_bit(DEVICE_IFACE_OPENED, &adapter->event_flags);
 
+	if (hdd_is_connection_in_progress(NULL, NULL) ||
+	    hdd_is_sta_connect_or_link_switch_in_prog(hdd_ctx,
+						      adapter->device_mode)) {
+		ret = -EBUSY;
+		hdd_err_rl("Failed to start wonder tap as either connection or link switch is in progress ret = %d",
+			   ret);
+		goto stop_adapter;
+	}
+
 	if (!policy_mgr_allow_concurrency(hdd_ctx->psoc,
 					  PM_PASSTHRU_MODE,
 					  params->channel.freq,
@@ -528,8 +538,12 @@ int wlan_hdd_wondertap_init(void **handle,
 		goto destroy_sync;
 	}
 
-	if (hdd_is_connection_in_progress(NULL, NULL)) {
+	if (hdd_is_connection_in_progress(NULL, NULL) ||
+	    hdd_is_sta_connect_or_link_switch_in_prog(hdd_ctx,
+						      QDF_PASSTHRU_MODE)) {
 		errno = -EBUSY;
+		hdd_err_rl("Failed to start wonder tap as either connection or link switch is in progress errno = %d",
+			   errno);
 		goto destroy_sync;
 	}
 
@@ -667,6 +681,7 @@ static
 void wlan_hdd_wondertap_deinit(void *handle,
 			       const qdf_wondertap_deinit_params_t *params)
 {
+	struct hdd_wondertap_context *wt_ctx;
 	struct hdd_context *hdd_ctx;
 	struct hdd_adapter *wt_adapter;
 	struct hdd_adapter *sta_adapter;
@@ -676,15 +691,24 @@ void wlan_hdd_wondertap_deinit(void *handle,
 	int errno;
 
 	hdd_enter();
-	if (!g_wt_ctx || handle != (void *)g_wt_ctx->magic) {
+
+	/*
+	 * Serialize access to g_wt_ctx across init/deinit/setters and avoid
+	 * races where multiple deinit callers free g_wt_ctx concurrently.
+	 */
+	mutex_lock(&g_wt_ctx_mutex);
+	wt_ctx = g_wt_ctx;
+	if (!wt_ctx || handle != (void *)wt_ctx->magic) {
+		mutex_unlock(&g_wt_ctx_mutex);
 		hdd_debug("Incorrect handle received - rejecting deinit");
 		return;
 	}
 
-	ASSERT_RTNL();
+	hdd_ctx = wt_ctx->hdd_ctx;
+	wt_adapter = wt_ctx->wt_adapter;
+	mutex_unlock(&g_wt_ctx_mutex);
 
-	hdd_ctx = g_wt_ctx->hdd_ctx;
-	wt_adapter = g_wt_ctx->wt_adapter;
+	ASSERT_RTNL();
 
 	errno = osif_vdev_sync_trans_start_wait(wt_adapter->dev, &vdev_sync);
 	if (errno)
@@ -694,7 +718,7 @@ void wlan_hdd_wondertap_deinit(void *handle,
 	if (errno)
 		goto destroy_sync;
 
-	if (g_wt_ctx->is_frame_filter_set) {
+	if (wt_ctx->is_frame_filter_set) {
 		filter_req.filter_action = HDD_RCV_FILTER_CLEAR;
 		errno = wlan_hdd_set_filter(hdd_ctx, &filter_req,
 					    wt_adapter->deflink->vdev_id);
@@ -728,17 +752,27 @@ void wlan_hdd_wondertap_deinit(void *handle,
 
 	hdd_info("Enabling TDLS off channel");
 	wlan_hdd_disable_offchan_tdls(hdd_ctx, ENABLE_CHANSWITCH);
-	qdf_runtime_pm_allow_suspend(&g_wt_ctx->wondertap_rtpm_lock);
-	qdf_wake_lock_release(&g_wt_ctx->wondertap_wakelock,
+	qdf_runtime_pm_allow_suspend(&wt_ctx->wondertap_rtpm_lock);
+	qdf_wake_lock_release(&wt_ctx->wondertap_wakelock,
 			      WIFI_POWER_EVENT_WAKELOCK_PASSTHRU);
-	qdf_wake_lock_destroy(&g_wt_ctx->wondertap_wakelock);
-	qdf_runtime_lock_deinit(&g_wt_ctx->wondertap_rtpm_lock);
+	qdf_wake_lock_destroy(&wt_ctx->wondertap_wakelock);
+	qdf_runtime_lock_deinit(&wt_ctx->wondertap_rtpm_lock);
 
 	mutex_lock(&g_wt_ctx_mutex);
-	qdf_event_destroy(&g_wt_ctx->wondertap_vdev_event);
-	qdf_mem_free(g_wt_ctx);
-	g_wt_ctx = NULL;
-	mutex_unlock(&g_wt_ctx_mutex);
+	/*
+	 * Ensure only the matching instance clears/frees the global context.
+	 * If a new session got created concurrently (unlikely, but possible),
+	 * avoid tearing it down here.
+	 */
+	if (g_wt_ctx == wt_ctx) {
+		qdf_event_destroy(&wt_ctx->wondertap_vdev_event);
+		g_wt_ctx = NULL;
+		mutex_unlock(&g_wt_ctx_mutex);
+
+		qdf_mem_free(wt_ctx);
+	} else {
+		mutex_unlock(&g_wt_ctx_mutex);
+	}
 
 destroy_sync:
 	osif_vdev_sync_trans_stop(vdev_sync);
@@ -1069,10 +1103,14 @@ void wlan_hdd_wondertap_unregister_ops(struct device *dev, bool force_cleanup)
 		  g_wt_ctx ? 1 : 0, force_cleanup);
 
 	hdd_hold_rtnl_lock();
+	mutex_lock(&g_wt_ctx_mutex);
 
 	if (force_cleanup && g_wt_ctx) {
 		hdd_ctx = g_wt_ctx->hdd_ctx;
 		adapter = g_wt_ctx->wt_adapter;
+		/* Keep reference to event for later use */
+		qdf_event_t *vdev_event = &g_wt_ctx->wondertap_vdev_event;
+		mutex_unlock(&g_wt_ctx_mutex);
 
 		wlan_hdd_netif_queue_control(adapter,
 				     WLAN_STOP_ALL_NETIF_QUEUE_N_CARRIER,
@@ -1080,11 +1118,11 @@ void wlan_hdd_wondertap_unregister_ops(struct device *dev, bool force_cleanup)
 
 		dev_close(adapter->dev);
 
-		qdf_event_reset(&g_wt_ctx->wondertap_vdev_event);
+		qdf_event_reset(vdev_event);
 		sme_delete_pe_session(hdd_ctx->mac_handle, adapter->deflink->vdev_id,
 				      QDF_PASSTHRU_MODE);
 
-		status = qdf_wait_for_event_completion(&g_wt_ctx->wondertap_vdev_event,
+		status = qdf_wait_for_event_completion(vdev_event,
 						       WLAN_WONDERTAP_VDEV_OP_TIMEOUT_MS);
 		if (QDF_IS_STATUS_ERROR(status))
 			hdd_err("wondertap vdev teardown failed:%d", status);
@@ -1100,18 +1138,24 @@ void wlan_hdd_wondertap_unregister_ops(struct device *dev, bool force_cleanup)
 
 		__wlan_hdd_destroy_wondertap_intf(hdd_ctx, adapter);
 
-		qdf_runtime_pm_allow_suspend(&g_wt_ctx->wondertap_rtpm_lock);
-		qdf_wake_lock_release(&g_wt_ctx->wondertap_wakelock,
-				      WIFI_POWER_EVENT_WAKELOCK_PASSTHRU);
-		qdf_wake_lock_destroy(&g_wt_ctx->wondertap_wakelock);
-		qdf_runtime_lock_deinit(&g_wt_ctx->wondertap_rtpm_lock);
-
+		/* Final cleanup under mutex */
 		mutex_lock(&g_wt_ctx_mutex);
-		qdf_event_destroy(&g_wt_ctx->wondertap_vdev_event);
-		qdf_mem_free(g_wt_ctx);
-		g_wt_ctx = NULL;
-		mutex_unlock(&g_wt_ctx_mutex);
+		if (g_wt_ctx) {
+			qdf_runtime_pm_allow_suspend(
+						&g_wt_ctx->wondertap_rtpm_lock);
+			qdf_wake_lock_release(
+					&g_wt_ctx->wondertap_wakelock,
+					WIFI_POWER_EVENT_WAKELOCK_PASSTHRU);
+			qdf_wake_lock_destroy(&g_wt_ctx->wondertap_wakelock);
+			qdf_runtime_lock_deinit(&g_wt_ctx->wondertap_rtpm_lock);
+
+			qdf_event_destroy(&g_wt_ctx->wondertap_vdev_event);
+			qdf_mem_free(g_wt_ctx);
+			g_wt_ctx = NULL;
+		}
 	}
+
+	mutex_unlock(&g_wt_ctx_mutex);
 
 	hdd_release_rtnl_lock();
 	hdd_exit();

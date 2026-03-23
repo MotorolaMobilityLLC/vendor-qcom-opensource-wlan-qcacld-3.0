@@ -1272,6 +1272,102 @@ static QDF_STATUS target_if_cp_stats_send_big_data_stats_req(
 }
 #endif
 
+#ifdef WLAN_FEATURE_POWER_STATISTICS
+static int
+target_if_mc_cp_stats_power_datapath_stats_event_handler(
+	ol_scn_t scn,
+	uint8_t *data,
+	uint32_t datalen)
+{
+	QDF_STATUS status = QDF_STATUS_E_INVAL;
+	struct cp_stats_power_datapath_info ev = {0};
+	struct wlan_objmgr_psoc *psoc;
+	struct wmi_unified *wmi_handle;
+	struct wlan_lmac_if_cp_stats_rx_ops *rx_ops;
+
+	if (!scn || !data) {
+		cp_stats_err("scn: 0x%pK, data: 0x%pK", scn, data);
+		goto end;
+	}
+	psoc = target_if_get_psoc_from_scn_hdl(scn);
+	if (!psoc) {
+		cp_stats_err("null psoc");
+		goto end;
+	}
+
+	rx_ops = target_if_cp_stats_get_rx_ops(psoc);
+	if (!rx_ops || !rx_ops->process_power_datapath_stats_event) {
+		cp_stats_err("callback not registered");
+		status = QDF_STATUS_E_NOSUPPORT;
+		goto end;
+	}
+
+	wmi_handle = get_wmi_unified_hdl_from_psoc(psoc);
+	if (!wmi_handle) {
+		cp_stats_err("wmi_handle is null");
+		status = QDF_STATUS_E_NULL_VALUE;
+		goto end;
+	}
+
+	status = wmi_extract_power_datapath_stats_event(wmi_handle, data, &ev);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		cp_stats_err("extract event failed");
+		goto end;
+	}
+
+	status = rx_ops->process_power_datapath_stats_event(psoc, &ev);
+
+end:
+	/* Free allocated memory for power stats array */
+	if (ev.power_stats) {
+		qdf_mem_free(ev.power_stats);
+		ev.power_stats = NULL;
+	}
+
+	/* Free allocated memory for TX rate stats array */
+	if (ev.tx_rate_stats) {
+		qdf_mem_free(ev.tx_rate_stats);
+		ev.tx_rate_stats = NULL;
+	}
+
+	return qdf_status_to_os_return(status);
+}
+
+/**
+ * target_if_cp_stats_send_power_datapath_stats_req() - Send stats request
+ * @psoc: pointer to psoc object
+ * @req: pointer to object containing stats request parameters
+ *
+ * Return: status of operation.
+ */
+static QDF_STATUS target_if_cp_stats_send_power_datapath_stats_req(
+				struct wlan_objmgr_psoc *psoc,
+				struct request_info *req)
+{
+	struct wmi_unified *wmi_handle;
+	struct wmi_power_datapath_stats_cmd_param param = {0};
+
+	wmi_handle = get_wmi_unified_hdl_from_psoc(psoc);
+	if (!wmi_handle) {
+		cp_stats_err("wmi_handle is null.");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	/* Validate req pointer */
+	if (!req) {
+		cp_stats_err("req is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	param.core_index = req->power_dp_core_index;
+	param.operation = req->power_dp_operation;
+	param.stats_type = req->power_dp_stats_type;
+
+	return wmi_unified_power_datapath_stats_request_send(wmi_handle,
+							      &param);
+}
+#endif
+
 static QDF_STATUS
 target_if_cp_stats_extract_peer_stats_event(struct wmi_unified *wmi_hdl,
 					    struct stats_event *ev,
@@ -1280,7 +1376,7 @@ target_if_cp_stats_extract_peer_stats_event(struct wmi_unified *wmi_hdl,
 	QDF_STATUS status;
 	wmi_host_stats_event stats_param = {0};
 	struct peer_stats_info_ext_event *peer_stats_info;
-	wmi_host_peer_stats_info stats_info;
+	wmi_host_peer_stats_info stats_info = {0};
 	uint32_t peer_stats_info_size;
 	int i, j;
 	uint32_t tx_rate_count_idx = 0, rx_rate_count_idx = 0;
@@ -1580,6 +1676,142 @@ target_if_big_data_stats_unregister_tx_ops(struct wlan_lmac_if_cp_stats_tx_ops
 {}
 #endif
 
+#ifdef WLAN_FEATURE_POWER_STATISTICS
+static QDF_STATUS
+target_if_register_power_datapath_event_handler(
+	struct wmi_unified *wmi_handle)
+{
+	return wmi_unified_register_event_handler(
+		wmi_handle, wmi_pdev_power_datapath_stats_eventid,
+		target_if_mc_cp_stats_power_datapath_stats_event_handler,
+		WMI_RX_WORK_CTX);
+}
+
+static void
+target_if_unregister_power_datapath_event_handler(
+	struct wmi_unified *wmi_handle)
+{
+	wmi_unified_unregister_event_handler(
+		wmi_handle,
+		wmi_pdev_power_datapath_stats_eventid);
+}
+
+static QDF_STATUS
+target_if_power_datapath_stats_register_tx_ops(
+			struct wlan_lmac_if_cp_stats_tx_ops *cp_stats_tx_ops)
+{
+	cp_stats_tx_ops->send_req_power_datapath_stats =
+			target_if_cp_stats_send_power_datapath_stats_req;
+	return QDF_STATUS_SUCCESS;
+}
+
+static void
+target_if_power_datapath_stats_unregister_tx_ops(
+			struct wlan_lmac_if_cp_stats_tx_ops *cp_stats_tx_ops)
+{
+	if (!cp_stats_tx_ops) {
+		cp_stats_err("cp_stats_tx_ops is null");
+		return;
+	}
+
+	cp_stats_tx_ops->send_req_power_datapath_stats = NULL;
+}
+#else
+static QDF_STATUS
+target_if_register_power_datapath_event_handler(struct wmi_unified *wmi_handle)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static void
+target_if_unregister_power_datapath_event_handler(
+			struct wmi_unified *wmi_handle)
+{}
+
+static QDF_STATUS
+target_if_power_datapath_stats_register_tx_ops(
+			struct wlan_lmac_if_cp_stats_tx_ops *cp_stats_tx_ops)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static void
+target_if_power_datapath_stats_unregister_tx_ops(
+			struct wlan_lmac_if_cp_stats_tx_ops *cp_stats_tx_ops)
+{}
+#endif
+
+#ifdef WLAN_FEATURE_QSH_SCAN
+/**
+ * target_if_cp_stats_send_qsh_req() - API to send QSH scan stats
+ * request to wmi
+ * @psoc: pointer to psoc object
+ * @req: pointer to object containing stats request parameters
+ *
+ * Return: status of operation.
+ */
+static QDF_STATUS target_if_cp_stats_send_qsh_req(
+					struct wlan_objmgr_psoc *psoc,
+					struct request_info *req)
+{
+	struct wmi_unified *wmi_handle;
+	struct wmi_get_scan_stats_param param = {0};
+
+	wmi_handle = get_wmi_unified_hdl_from_psoc(psoc);
+	if (!wmi_handle) {
+		cp_stats_err("wmi_handle is null.");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	/* Validate request parameters */
+	if (!req) {
+		cp_stats_err("Invalid request parameters");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	/* Use LPI client ID for QSH scan stats */
+	param.scan_req_id = WMI_SCAN_CLIENT_LPI;
+
+	cp_stats_debug("Sending QSH scan stats request with client_id: %u",
+		       param.scan_req_id);
+
+	return wmi_unified_get_scan_stats_cmd_send(wmi_handle, &param);
+}
+
+static QDF_STATUS
+target_if_qsh_stats_register_tx_ops(
+			struct wlan_lmac_if_cp_stats_tx_ops *cp_stats_tx_ops)
+{
+	cp_stats_tx_ops->send_req_qsh_stats =
+			target_if_cp_stats_send_qsh_req;
+	return QDF_STATUS_SUCCESS;
+}
+
+static void
+target_if_qsh_stats_unregister_tx_ops(
+			struct wlan_lmac_if_cp_stats_tx_ops *cp_stats_tx_ops)
+{
+	if (!cp_stats_tx_ops) {
+		cp_stats_err("cp_stats_tx_ops is null");
+		return;
+	}
+
+	cp_stats_tx_ops->send_req_qsh_stats = NULL;
+}
+#else
+static QDF_STATUS
+target_if_qsh_stats_register_tx_ops(
+			struct wlan_lmac_if_cp_stats_tx_ops *cp_stats_tx_ops)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static void
+target_if_qsh_stats_unregister_tx_ops(
+			struct wlan_lmac_if_cp_stats_tx_ops *cp_stats_tx_ops)
+{}
+#endif /* WLAN_FEATURE_QSH_SCAN */
+
 #ifdef WLAN_FEATURE_SON
 static int
 target_if_mc_cp_stats_inst_rssi_stats_event_handler(ol_scn_t scn,
@@ -1695,6 +1927,10 @@ target_if_mc_cp_stats_register_event_handler(struct wlan_objmgr_psoc *psoc)
 	if (QDF_IS_STATUS_ERROR(ret_val))
 		cp_stats_err("Failed to register big data stats info event cb");
 
+	ret_val = target_if_register_power_datapath_event_handler(wmi_handle);
+	if (QDF_IS_STATUS_ERROR(ret_val))
+		cp_stats_err("Failed to register power datapath stats event cb");
+
 	ret_val = target_if_register_inst_rssi_event_handler(wmi_handle);
 	if (QDF_IS_STATUS_ERROR(ret_val))
 		cp_stats_err("Failed to register inst rssi stats event cb");
@@ -1719,6 +1955,7 @@ target_if_mc_cp_stats_unregister_event_handler(struct wlan_objmgr_psoc *psoc)
 	}
 
 	target_if_unregister_inst_rssi_event_handler(wmi_handle);
+	target_if_unregister_power_datapath_event_handler(wmi_handle);
 	target_if_unregister_big_data_event_handler(wmi_handle);
 
 	wmi_unified_unregister_event_handler(wmi_handle,
@@ -1926,6 +2163,8 @@ target_if_mc_cp_stats_register_tx_ops(struct wlan_lmac_if_tx_ops *tx_ops)
 		target_if_cp_stats_send_peer_stats_req;
 
 	target_if_big_data_stats_register_tx_ops(cp_stats_tx_ops);
+	target_if_power_datapath_stats_register_tx_ops(cp_stats_tx_ops);
+	target_if_qsh_stats_register_tx_ops(cp_stats_tx_ops);
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -1947,6 +2186,8 @@ target_if_mc_cp_stats_unregister_tx_ops(struct wlan_lmac_if_tx_ops *tx_ops)
 	}
 
 	target_if_big_data_stats_unregister_tx_ops(cp_stats_tx_ops);
+	target_if_power_datapath_stats_unregister_tx_ops(cp_stats_tx_ops);
+	target_if_qsh_stats_unregister_tx_ops(cp_stats_tx_ops);
 	cp_stats_tx_ops->inc_wake_lock_stats = NULL;
 	cp_stats_tx_ops->send_req_stats = NULL;
 	cp_stats_tx_ops->set_pdev_stats_update_period = NULL;

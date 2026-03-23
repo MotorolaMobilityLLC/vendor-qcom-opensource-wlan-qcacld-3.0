@@ -522,6 +522,10 @@ config FEATURE_RSSI_MONITOR
 	bool "Enable FEATURE_RSSI_MONITOR"
 	default n
 
+config WLAN_STA_SEAMLESS_ROAMING
+	bool "Enable WLAN_STA_SEAMLESS_ROAMING"
+	default n
+
 config FEATURE_RX_LINKSPEED_ROAM_TRIGGER
 	bool "Enable FEATURE_RX_LINKSPEED_ROAM_TRIGGER"
 	default n
@@ -1484,6 +1488,10 @@ config WLAN_FEATURE_11AX
 	bool "Enable 11AX(High Efficiency) feature"
 	default n
 
+config WLAN_FEATURE_11BN
+	bool "Enable WLAN_FEATURE_11BN"
+	default n
+
 config WLAN_FEATURE_11BE
 	bool "Enable WLAN_FEATURE_11BE"
 	default n
@@ -1498,6 +1506,10 @@ config CFG80211_SETUP_LINK_RECONFIG_SUPPORT
 
 config WLAN_FEATURE_11BE_MLO
 	bool "Enable WLAN_FEATURE_11BE_MLO"
+	default n
+
+config WLAN_FEATURE_11BN_SMD
+	bool "Enable WLAN_FEATURE_11BN_SMD"
 	default n
 
 config WLAN_HDD_MULTI_VDEV_SINGLE_NDEV
@@ -1522,6 +1534,10 @@ config WLAN_FEATURE_BIG_DATA_STATS
 
 config WLAN_FEATURE_POWER_STATISTICS
 	bool "Enable WLAN_FEATURE_POWER_STATISTICS"
+	default n
+
+config WLAN_FEATURE_QSH_SCAN
+	bool "Enable WLAN_FEATURE_QSH_SCAN"
 	default n
 
 config WLAN_FEATURE_CAL_FAILURE_TRIGGER
@@ -1574,6 +1590,10 @@ config DP_TX_MON_BUF_RING_HISTORY
 
 config WLAN_FEATURE_DP_RX_RING_HISTORY
 	bool "Enable WLAN_FEATURE_DP_RX_RING_HISTORY"
+	default n
+
+config DP_RX_MSDU_DONE_FAILURE_DEBUG
+	bool "Enable DP_RX_MSDU_DONE_FAILURE_DEBUG"
 	default n
 
 config WLAN_FEATURE_DP_RX_THREADS
@@ -2287,7 +2307,7 @@ config WLAN_DIAG_DEBUG_FEATURE
 	default n
 
 config CONFIG_WLAN_DUMP_IN_PROGRESS
-	bool "enable WLAN_DUMP_IN_PROGRESS"
+	bool "enable CONFIG_WLAN_DUMP_IN_PROGRESS"
 	default n
 
 config WLAN_CHIPSET_STATS
@@ -2388,6 +2408,10 @@ config DP_SWLM
 
 config DP_TX_TRACKING
 	bool "Enable DP_TX_TRACKING"
+	default n
+
+config DP_TCP_MEM_PARAM_CTRL
+	bool "Enable DP_TCP_MEM_PARAM_CTRL"
 	default n
 
 config WLAN_DP_MLO_DEV_CTX
@@ -2960,6 +2984,10 @@ config DP_COMP_FW_REINJECT_WAR
 	bool "enable DP_COMP_FW_REINJECT_WAR"
 	default n
 
+config DP_FEATURE_DIRECT_REFILL
+	bool "Enable Direct refill ring feature"
+	default n
+
 config AUTO_PLATFORM
 	bool "Enable Auto platform"
 	default n
@@ -3116,4 +3144,83 @@ config DRIVER_PASSTHRU_MODE
 	bool "Enable Driver Passthrough mode"
 	default n
 
+config ICNSS2_MODULE
+	bool "Enable ICNSS2 module"
+	default n
+
+config ICNSS2_HELIUM
+	bool "Enable ICNSS2 feature for Helium"
+	default n
+
+if ICNSS2_HELIUM
+config ROME_IF
+	string "Enable ROME_IF"
+	default snoc
+endif
+
+config PLD_SNOC_ICNSS_FLAG
+	bool "Enable pld snoc ICNSS flag"
+	default n
+
+config QCACLD_FEATURE_METERING
+	bool "Enable QCACLD_FEATURE_METERING"
+	default n
+
+config WLAN_SYNC_TSF
+	bool "Enable QCOM sync multi devices tsf feature"
+	default n
+
+config MPC_UT_FRAMEWORK
+	bool "Enable Unit test framework for multiport concurrency"
+	default n
+
+config BUILD_DEBUG_VERSION
+	bool "Enable build debug version"
+	default n
+
+config BUILD_DIAG_VERSION
+	bool "Enable build diag version"
+	default n
+
+config HIF_SNOC
+	bool "Enable hif snoc feature"
+	default n
+
+config PKTLOG_LEGACY
+	bool "Enable legacy packet log support"
+	default n
+
+config MCL
+	bool "Enable MCL"
+	default n
+
+config FEATURE_BLACKLIST_MGR
+	bool "Enable blacklist manager"
+	default n
+
+config INTERFACE_MGR
+	bool "Enable INTERFACE_MGR"
+	default n
+
+config ENABLE_LOW_POWER_MODE
+	bool "Enable ENABLE_LOW_POWER_MODE"
+	default n
+
+config CNSS_ADRASTEA
+	bool "Enable CNSS_ADRASTEA"
+	default n
+
+config FEATURE_ENABLE_CE_DP_IRQ_AFFINE
+	bool "Enable FEATURE_ENABLE_CE_DP_IRQ_AFFINE"
+	default n
+
+config WLAN_FASTPATH_AND_NOT_RHINE
+	bool "Enable WLAN_FASTPATH_AND_NOT_RHINE"
+	default n
+
+if CNSS_ADRASTEA
+config HIF_LARGE_CE_RING_HISTORY
+	int "Enable HIF_LARGE_CE_RING_HISTORY"
+	default 8192
+endif
 endif # QCA_CLD_WLAN

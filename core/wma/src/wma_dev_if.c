@@ -861,6 +861,40 @@ send_fail_resp:
 	wma_send_start_resp(wma, add_bss_rsp, rsp);
 }
 
+QDF_STATUS
+wma_set_vdev_mac_id_from_response(struct vdev_unified_connect_response *rsp)
+{
+	tp_wma_handle wma;
+	target_resource_config *wlan_res_cfg;
+	uint8_t mac_id, rsp_mac_id;
+
+	/* Get WMA handle and validate */
+	wma = cds_get_context(QDF_MODULE_ID_WMA);
+	if (!wma)
+		return QDF_STATUS_E_FAILURE;
+
+	wlan_res_cfg = lmac_get_tgt_res_cfg(wma->psoc);
+	if (!wlan_res_cfg) {
+		wma_err("Wlan resource config is NULL");
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	rsp_mac_id = rsp->vdev_start_resp.mac_id;
+	if (wlan_res_cfg->use_pdev_id) {
+		if (rsp_mac_id == OL_TXRX_PDEV_ID) {
+			wma_err("soc level id received for mac id");
+			return QDF_STATUS_E_INVAL;
+		}
+		mac_id = WMA_PDEV_TO_MAC_MAP(rsp_mac_id);
+	} else {
+		mac_id = rsp_mac_id;
+	}
+
+	wlan_mlme_set_vdev_mac_id(wma->pdev, rsp->vdev_id, mac_id);
+
+	return QDF_STATUS_SUCCESS;
+}
+
 #ifdef FEATURE_AP_MCC_CH_AVOIDANCE
 /**
  * wma_find_mcc_ap() - finds if device is operating AP in MCC mode or not
@@ -2309,7 +2343,7 @@ static int wma_peer_create_resp_notify(tp_wma_handle wma,
 				       QDF_STATUS status)
 {
 	struct mac_context *mac = cds_get_context(QDF_MODULE_ID_PE);
-	struct wlan_objmgr_vdev *vdev = wma->interfaces[vdev_id].vdev;
+	struct wlan_objmgr_vdev *vdev;
 	void *dp_soc = cds_get_context(QDF_MODULE_ID_SOC);
 	struct wlan_objmgr_peer *peer;
 	struct wma_target_req *req_msg = NULL;
@@ -2317,6 +2351,15 @@ static int wma_peer_create_resp_notify(tp_wma_handle wma,
 	struct peer_create_rsp_params *rsp_data;
 	uint8_t req_msg_type;
 	int ret = 0;
+
+	if (!wma_is_vdev_valid(vdev_id))
+		return -EINVAL;
+
+	vdev = wma->interfaces[vdev_id].vdev;
+	if (!vdev) {
+		wma_err("Couldn't find vdev for vdev id %d", vdev_id);
+		return -EINVAL;
+	}
 
 	req_msg = wma_find_remove_req_msgtype(wma, vdev_id,
 					      NULL,
@@ -3717,6 +3760,31 @@ static void wma_update_beacon_tx_rate_code(struct vdev_mlme_obj *mlme_obj)
 }
 #endif
 
+QDF_STATUS wma_post_vdev_up_config(struct wlan_objmgr_vdev *vdev)
+{
+	QDF_STATUS status = QDF_STATUS_SUCCESS;
+	struct wlan_mlme_nss_chains *dyn_cfg =
+				mlme_get_dynamic_vdev_config(vdev);
+
+	if (!dyn_cfg) {
+		wma_debug("Failed to get vdev %d dyn config",
+			  wlan_vdev_get_id(vdev));
+		return QDF_STATUS_E_INVAL;
+	}
+
+	if (mlme_is_nss_chains_force_config(dyn_cfg)) {
+		status = wma_vdev_nss_chain_params_send(wlan_vdev_get_id(vdev),
+							dyn_cfg);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			wma_debug("Failed to config dyn nss on vdev %d",
+				  wlan_vdev_get_id(vdev));
+			return status;
+		}
+	}
+
+	return status;
+}
+
 QDF_STATUS wma_vdev_pre_start(uint8_t vdev_id, bool restart)
 {
 	tp_wma_handle wma = cds_get_context(QDF_MODULE_ID_WMA);
@@ -3889,6 +3957,9 @@ QDF_STATUS wma_handle_peer_assoc_conf(tp_wma_handle wma, uint8_t vdev_id,
 	struct wma_target_req *req_msg;
 	QDF_STATUS qdf_status = QDF_STATUS_SUCCESS;
 	struct wlan_objmgr_vdev *vdev;
+
+	if (!wma_is_vdev_valid(vdev_id))
+		return QDF_STATUS_E_INVAL;
 
 	req_msg = wma_find_req(wma, vdev_id, WMA_PEER_ASSOC_CNF_START, NULL);
 
@@ -4378,7 +4449,8 @@ void wma_hold_req_timer(void *data)
 					  (uint8_t *)tgt_req->user_data);
 		qdf_mem_free(tgt_req->user_data);
 	} else if ((tgt_req->msg_type == WMA_PEER_CREATE_REQ) &&
-		   (tgt_req->type == WMA_PASN_PEER_CREATE_RESPONSE)) {
+		   (tgt_req->type == WMA_PASN_PEER_CREATE_RESPONSE ||
+		    tgt_req->type == WMA_NAN_PASN_PEER_CREATE_RESPONSE)) {
 		struct peer_create_rsp_params *peer_create_rsp;
 		struct qdf_mac_addr *peer_mac;
 
@@ -4427,6 +4499,8 @@ void wma_hold_req_timer(void *data)
 					      pAddStaParams->updateSta, NULL,
 					      QDF_STATUS_E_FAILURE);
 		qdf_mem_free(tgt_req->user_data);
+	} else if (tgt_req->type == WMA_QOS_NULL_TX_REQ) {
+		wma_qos_null_tx_timeout_handler(wma, tgt_req);
 	} else {
 		wma_err("Unhandled timeout for msg_type:%d and type:%d",
 				tgt_req->msg_type, tgt_req->type);

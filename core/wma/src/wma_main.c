@@ -127,6 +127,7 @@
 #include "wma_pasn_peer_api.h"
 #include "target_if_mgmt_rx_srng.h"
 #include "wlan_cp_stats_utils_api.h"
+#include "wma_uhr.h"
 
 #define WMA_LOG_COMPLETION_TIMER 500 /* 500 msecs */
 #define WMI_TLV_HEADROOM 128
@@ -2098,9 +2099,11 @@ wma_vdev_nss_chain_params_send(uint8_t vdev_id,
 	vdev_user_cfg.better_chain_rssi_threshold =
 					user_cfg->better_chain_rssi_threshold;
 
+	vdev_user_cfg.force_nss_chains =
+			mlme_is_nss_chains_force_config(user_cfg);
+
 	return wmi_unified_vdev_nss_chain_params_send(wma_handle->wmi_handle,
-						      vdev_id,
-						      &vdev_user_cfg);
+						      vdev_id, &vdev_user_cfg);
 }
 
 /**
@@ -3907,7 +3910,8 @@ QDF_STATUS wma_open(struct wlan_objmgr_psoc *psoc,
 	qdf_atomic_init(&wma_handle->is_wow_bus_suspended);
 	qdf_atomic_init(&wma_handle->sap_num_clients_connected);
 	qdf_atomic_init(&wma_handle->go_num_clients_connected);
-
+	wma_handle->qos_null_tx_vdev_id = WLAN_UMAC_VDEV_ID_MAX;
+	qdf_spinlock_create(&wma_handle->qos_null_tx_lock);
 	/* register for STA kickout function */
 	wmi_unified_register_event_handler(wma_handle->wmi_handle,
 					   wmi_peer_sta_kickout_event_id,
@@ -5168,6 +5172,8 @@ QDF_STATUS wma_close(void)
 	qdf_runtime_lock_deinit(&wma_handle->wmi_cmd_rsp_runtime_lock);
 	qdf_spinlock_destroy(&wma_handle->wma_hold_req_q_lock);
 
+	qdf_spinlock_destroy(&wma_handle->qos_null_tx_lock);
+
 	if (wma_handle->pGetRssiReq) {
 		qdf_mem_free(wma_handle->pGetRssiReq);
 		wma_handle->pGetRssiReq = NULL;
@@ -5609,6 +5615,7 @@ static inline void wma_update_target_services(struct wmi_unified *wmi_handle,
 
 	wma_he_update_tgt_services(wmi_handle, cfg);
 	wma_eht_update_tgt_services(wmi_handle, cfg);
+	wma_uhr_update_tgt_services(wmi_handle, cfg);
 
 	cfg->get_peer_info_enabled =
 		wmi_service_enabled(wmi_handle,
@@ -5721,12 +5728,12 @@ wma_update_target_vht_cap(struct target_psoc_info *tgt_hdl,
 
 
 	if (vht_cap_info & WMI_VHT_CAP_CH_WIDTH_80P80_160MHZ) {
-		cfg->supp_chan_width = 1 << eHT_CHANNEL_WIDTH_80P80MHZ;
-		cfg->supp_chan_width |= 1 << eHT_CHANNEL_WIDTH_160MHZ;
+		cfg->supp_chan_width = 1 << CH_WIDTH_80P80MHZ;
+		cfg->supp_chan_width |= 1 << CH_WIDTH_160MHZ;
 	} else if (vht_cap_info & WMI_VHT_CAP_CH_WIDTH_160MHZ) {
-		cfg->supp_chan_width = 1 << eHT_CHANNEL_WIDTH_160MHZ;
+		cfg->supp_chan_width = 1 << CH_WIDTH_160MHZ;
 	} else {
-		cfg->supp_chan_width = 1 << eHT_CHANNEL_WIDTH_80MHZ;
+		cfg->supp_chan_width = 1 << CH_WIDTH_80MHZ;
 	}
 
 	cfg->vht_rx_ldpc = vht_cap_info & WMI_VHT_CAP_RX_LDPC;
@@ -5936,14 +5943,14 @@ static void wma_derive_ext_vht_cap(
 
 		if (value & WMI_VHT_CAP_CH_WIDTH_80P80_160MHZ) {
 			vht_cap->supp_chan_width =
-				1 << eHT_CHANNEL_WIDTH_80P80MHZ;
+				1 << CH_WIDTH_80P80MHZ;
 			vht_cap->supp_chan_width |=
-				1 << eHT_CHANNEL_WIDTH_160MHZ;
+				1 << CH_WIDTH_160MHZ;
 		} else if (value & WMI_VHT_CAP_CH_WIDTH_160MHZ) {
 			vht_cap->supp_chan_width =
-				1 << eHT_CHANNEL_WIDTH_160MHZ;
+				1 << CH_WIDTH_160MHZ;
 		} else {
-			vht_cap->supp_chan_width = 1 << eHT_CHANNEL_WIDTH_80MHZ;
+			vht_cap->supp_chan_width = 1 << CH_WIDTH_80MHZ;
 		}
 		vht_cap->vht_rx_ldpc = value & WMI_VHT_CAP_RX_LDPC;
 		vht_cap->vht_short_gi_80 = value & WMI_VHT_CAP_SGI_80MHZ;
@@ -5971,12 +5978,12 @@ static void wma_derive_ext_vht_cap(
 		vht_cap->vht_max_mpdu = QDF_MIN(vht_cap->vht_max_mpdu, tmp);
 
 		if ((value & WMI_VHT_CAP_CH_WIDTH_80P80_160MHZ)) {
-			tmp = (1 << eHT_CHANNEL_WIDTH_80P80MHZ) |
-				(1 << eHT_CHANNEL_WIDTH_160MHZ);
+			tmp = (1 << CH_WIDTH_80P80MHZ) |
+				(1 << CH_WIDTH_160MHZ);
 		} else if (value & WMI_VHT_CAP_CH_WIDTH_160MHZ) {
-			tmp = 1 << eHT_CHANNEL_WIDTH_160MHZ;
+			tmp = 1 << CH_WIDTH_160MHZ;
 		} else {
-			tmp = 1 << eHT_CHANNEL_WIDTH_80MHZ;
+			tmp = 1 << CH_WIDTH_80MHZ;
 		}
 		vht_cap->supp_chan_width =
 			QDF_MAX(vht_cap->supp_chan_width, tmp);
@@ -6567,6 +6574,7 @@ static int wma_update_hdd_cfg(tp_wma_handle wma_handle)
 
 	wma_update_target_ext_he_cap(tgt_hdl, &tgt_cfg);
 	wma_update_target_ext_eht_cap(tgt_hdl, &tgt_cfg);
+	wma_update_target_ext_uhr_cap(tgt_hdl, &tgt_cfg);
 
 	tgt_cfg.target_fw_version = target_if_get_fw_version(tgt_hdl);
 	if (service_ext_param)

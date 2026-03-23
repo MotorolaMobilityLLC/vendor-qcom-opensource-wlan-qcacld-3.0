@@ -64,6 +64,8 @@
  * @TYPE_PEER_STATS_INFO_EXT: peer stats info ext was requested
  * @TYPE_CONGESTION_STATS: congestion stats was requested
  * @TYPE_BIG_DATA_STATS: big data stats was requested
+ * @TYPE_POWER_DATAPATH_STATS: power datapath stats was requested
+ * @TYPE_QSH_SCAN_STATS: QSH scan stats was requested
  * @TYPE_MAX: maximum value
  */
 enum stats_req_type {
@@ -74,6 +76,8 @@ enum stats_req_type {
 	TYPE_PEER_STATS_INFO_EXT,
 	TYPE_CONGESTION_STATS,
 	TYPE_BIG_DATA_STATS,
+	TYPE_POWER_DATAPATH_STATS,
+	TYPE_QSH_SCAN_STATS,
 	TYPE_MAX,
 };
 
@@ -249,6 +253,11 @@ struct medium_assess_data {
  * @peer_mac_addr: peer mac address
  * @ml_vdev_info: mlo_stats_vdev_params structure
  * @ml_peer_mac_addr: Array of ml peer mac addresses
+ * @power_dp_operation: Power datapath operation type (0=disable, 1=enable,
+ *                      2=retrieve)
+ * @power_dp_stats_type: Power datapath stats type (0x01=power, 0x02=datapath,
+ *                       0x03=all)
+ * @power_dp_core_index: Power datapath core index (0=MAC0, 0xFF=all MACs)
  */
 struct request_info {
 	void *cookie;
@@ -268,6 +277,10 @@ struct request_info {
 		void (*get_big_data_stats_cb)(struct big_data_stats_event *ev,
 					      void *cookie);
 #endif
+#ifdef WLAN_FEATURE_QSH_SCAN
+		void (*get_qsh_stats_cb)(struct qsh_stats_event *ev,
+					 void *cookie);
+#endif
 	} u;
 	uint32_t vdev_id;
 	uint32_t pdev_id;
@@ -275,6 +288,11 @@ struct request_info {
 #ifdef WLAN_FEATURE_11BE_MLO
 	struct mlo_stats_vdev_params ml_vdev_info;
 	uint8_t ml_peer_mac_addr[WLAN_UMAC_MLO_MAX_VDEVS][QDF_MAC_ADDR_SIZE];
+#endif
+#ifdef WLAN_FEATURE_POWER_STATISTICS
+	uint32_t power_dp_operation;
+	uint32_t power_dp_stats_type;
+	uint32_t power_dp_core_index;
 #endif
 };
 
@@ -397,6 +415,72 @@ struct per_channel_stats {
 		 channel_status_list[NUM_CHANNELS];
 };
 
+#ifdef WLAN_FEATURE_POWER_STATISTICS
+/**
+ * struct cp_stats_power_info - CP stats power information
+ * @core_index: Core index (PDEV ID)
+ * @radio_on_time: Time radio was on (ms)
+ * @radio_off_time: Time radio was off (ms)
+ * @wlan_pwr_on_time: WLAN power on time (ms)
+ * @tx_time: ms duration radio is in continuous transmit state
+ * @rx_time: ms duration radio is in continuous receiving state
+ * @sleep_levels_num: Number of sleep levels being sent to host
+ * @sleep_time_per_levels: Sleep time per level array (ms)
+ */
+struct cp_stats_power_info {
+	uint32_t core_index;
+	uint32_t radio_on_time;
+	uint32_t radio_off_time;
+	uint32_t wlan_pwr_on_time;
+	uint32_t tx_time;
+	uint32_t rx_time;
+	uint32_t sleep_levels_num;
+	uint32_t sleep_time_per_levels[WMI_MAX_SLEEP_LEVELS];
+};
+
+/**
+ * struct cp_stats_tx_rate_info - CP stats TX rate information
+ * @core_index: Core index
+ * @rate_index: Rate index
+ * @band: Band (2.4GHz/5GHz/6GHz)
+ * @bw: Bandwidth
+ * @nss: Number of spatial streams
+ * @count: Packet count
+ * @tx_retry_count: TX retry count (accumulated over time)
+ */
+struct cp_stats_tx_rate_info {
+	uint32_t core_index;
+	uint32_t rate_index;
+	uint32_t band;
+	uint32_t bw;
+	uint32_t nss;
+	uint32_t count;
+	uint32_t tx_retry_count;
+};
+
+/**
+ * struct cp_stats_power_datapath_info - CP stats power and datapath info
+ * @status: Status from firmware (0 = success, non-zero = error)
+ * @stats_type_bitmap: Stats type bitmap indicating which stats are included
+ * @num_power_stats: Number of power stats entries (num_cores)
+ * @num_tx_rate_stats: Number of TX rate stats entries
+ * @power_stats: Power statistics array (dynamically allocated)
+ * @power_stats_valid: Indicates if power_stats is valid
+ * @tx_rate_stats: TX rate statistics array (dynamically allocated)
+ * @tx_rate_stats_valid: Indicates if tx_rate_stats is valid
+ */
+struct cp_stats_power_datapath_info {
+	uint32_t status;
+	uint32_t stats_type_bitmap;
+	uint32_t num_power_stats;
+	uint32_t num_tx_rate_stats;
+	struct cp_stats_power_info *power_stats;
+	bool power_stats_valid;
+	struct cp_stats_tx_rate_info *tx_rate_stats;
+	bool tx_rate_stats_valid;
+};
+#endif
+
 /**
  * struct pdev_mc_cp_stats: pdev specific stats
  * @max_pwr: max tx power for pdev
@@ -405,6 +489,8 @@ struct per_channel_stats {
  * @cycle_count: accumulative cycle count (total time) of pdev
  * @tx_frame_count: accumulative tx frame count (total time) of pdev
  * @chan_stats: per channel info stats
+ * @power_datapath_stats: power and datapath statistics from firmware
+ * @power_datapath_stats_valid: indicates if power_datapath_stats is valid
  */
 struct pdev_mc_cp_stats {
 	int32_t max_pwr;
@@ -413,6 +499,10 @@ struct pdev_mc_cp_stats {
 	uint32_t cycle_count;
 	uint32_t tx_frame_count;
 	struct per_channel_stats chan_stats;
+#ifdef WLAN_FEATURE_POWER_STATISTICS
+	struct cp_stats_power_datapath_info power_datapath_stats;
+	bool power_datapath_stats_valid;
+#endif
 };
 
 /**
@@ -742,6 +832,16 @@ struct summary_stats_event {
 struct chain_rssi_event {
 	uint8_t vdev_id;
 	int8_t chain_rssi[WLAN_MAX_VDEV_CHAINS];
+};
+
+/**
+ * struct qsh_stats_event - QSH scan stats event param
+ * @scan_req_id: scan module id of the event
+ * @scan_count: Wi-Fi scan count from sensor
+ */
+struct qsh_stats_event {
+	uint8_t scan_req_id;
+	uint32_t scan_count;
 };
 
 /**
