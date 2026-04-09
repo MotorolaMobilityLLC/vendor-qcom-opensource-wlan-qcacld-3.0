@@ -6543,12 +6543,37 @@ void lim_del_pmf_sa_query_timer(struct mac_context *mac_ctx, struct pe_session *
 	}
 }
 
+/**
+ * lim_shift_arr_index(): move element of provided index to last
+ * @arr: elements
+ * @curr_index: index of element that will be moved to last
+ * @arr_len: total no of elements
+ *
+ * Return: NA
+ */
+static void
+lim_shift_arr_index(uint8_t *arr, uint8_t curr_index, uint8_t arr_len)
+{
+	uint8_t i;
+
+	/** element to remove is already at last index in array **/
+	if (curr_index == arr_len - 1)
+		return;
+
+	for (i = curr_index; i < arr_len - 1; i++)
+		arr[i] = arr[i+1];
+
+	return;
+}
+
 QDF_STATUS lim_strip_supp_op_class_update_struct(struct mac_context *mac_ctx,
 		uint8_t *addn_ie, uint16_t *addn_ielen,
-		tDot11fIESuppOperatingClasses *dst)
+		tDot11fIESuppOperatingClasses *dst, bool eht_capable)
 {
 	uint8_t extracted_buff[DOT11F_IE_SUPPOPERATINGCLASSES_MAX_LEN + 2];
 	QDF_STATUS status;
+	uint8_t *class;
+	uint8_t i;
 
 	qdf_mem_zero((uint8_t *)&extracted_buff[0],
 		    DOT11F_IE_SUPPOPERATINGCLASSES_MAX_LEN + 2);
@@ -6569,6 +6594,19 @@ QDF_STATUS lim_strip_supp_op_class_update_struct(struct mac_context *mac_ctx,
 		return QDF_STATUS_E_FAILURE;
 	}
 
+	/* Remove op class 137 if connection is not EHT */
+	if (!eht_capable) {
+		class = &extracted_buff[2];
+		for(i = 0; i < (uint8_t)extracted_buff[1]; i++) {
+			if (*(class + i) == 137) {
+				lim_shift_arr_index(class, i,
+						    extracted_buff[1]);
+				extracted_buff[1] =
+						(uint8_t)extracted_buff[1] -1;
+				break;
+			}
+		}
+	}
 	/* update the extracted supp op class to struct*/
 	if (DOT11F_PARSE_SUCCESS != dot11f_unpack_ie_supp_operating_classes(
 	    mac_ctx, &extracted_buff[2], extracted_buff[1], dst, false)) {
@@ -7795,6 +7833,16 @@ lim_revise_req_he_cap_per_band(struct mlme_legacy_priv *mlme_priv,
 		he_config->rx_he_mcs_map_lt_80 =
 			mac->he_cap_5g.rx_he_mcs_map_lt_80;
 
+		*(uint16_t *)he_config->tx_he_mcs_map_160 =
+			*(uint16_t *)mac->he_cap_5g.tx_he_mcs_map_160;
+		*(uint16_t *)he_config->rx_he_mcs_map_160 =
+			*(uint16_t *)mac->he_cap_5g.rx_he_mcs_map_160;
+
+		*(uint16_t *)he_config->tx_he_mcs_map_80_80 =
+			*(uint16_t *)mac->he_cap_5g.tx_he_mcs_map_80_80;
+		*(uint16_t *)he_config->rx_he_mcs_map_80_80 =
+			*(uint16_t *)mac->he_cap_5g.rx_he_mcs_map_80_80;
+
 		he_config->num_sounding_lt_80 =
 			mac->he_cap_5g.num_sounding_lt_80;
 		he_config->max_ampdu_len_exp_ext =
@@ -8591,11 +8639,6 @@ QDF_STATUS lim_populate_he_mcs_set(struct mac_context *mac_ctx,
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	if (!IS_DOT11_MODE_HE(session_entry->dot11mode)) {
-		pe_debug("HE is not set in session");
-		return QDF_STATUS_E_FAILURE;
-	}
-
 	ch_width = lim_get_bw_for_mcs_set(mac_ctx, session_entry,
 					  session_entry->ch_width);
 	pe_debug("session chan width: %d", ch_width);
@@ -9348,6 +9391,254 @@ void lim_decide_eht_op(struct mac_context *mac_ctx, uint32_t *mlme_eht_ops,
 
 	session->eht_op.mcs15_disable = true;
 }
+
+#ifdef WLAN_FEATURE_11BN
+static void lim_intersect_uhr_caps(struct wlan_uhr_cap_info *rcvd_uhr,
+				   struct wlan_uhr_cap_info *peer_uhr,
+				   struct pe_session *session)
+{
+	struct wlan_uhr_cap_info *session_uhr = &session->uhr_config;
+
+	qdf_mem_copy(peer_uhr, rcvd_uhr, sizeof(*peer_uhr));
+
+	peer_uhr->max_nss_rx_ndp_sounding_80mhz =
+			session_uhr->max_nss_rx_ndp_sounding_80mhz ?
+			peer_uhr->max_nss_rx_ndp_sounding_80mhz : 0;
+
+	peer_uhr->max_nss_rx_ndp_sounding_160mhz =
+			session_uhr->max_nss_rx_ndp_sounding_160mhz ?
+			peer_uhr->max_nss_rx_ndp_sounding_160mhz : 0;
+	peer_uhr->max_nss_rx_ndp_sounding_320mhz =
+			session_uhr->max_nss_rx_ndp_sounding_320mhz ?
+			peer_uhr->max_nss_rx_ndp_sounding_320mhz : 0;
+	peer_uhr->elr_rx_support = session_uhr->elr_tx_support &
+				rcvd_uhr->elr_rx_support;
+	peer_uhr->elr_tx_support = session_uhr->elr_rx_support &
+				rcvd_uhr->elr_tx_support;
+}
+
+void lim_intersect_ap_uhr_caps(struct pe_session *session,
+			       struct bss_params *add_bss,
+			       tpSirAssocRsp assoc_rsp)
+{
+	struct wlan_uhr_cap_info *rcvd_uhr;
+	struct wlan_uhr_cap_info *peer_uhr = &add_bss->staContext.uhr_config;
+
+	if (!assoc_rsp || !assoc_rsp->uhr_cap_ie.present) {
+		pe_err("UHR cap not present in assoc response");
+		return;
+	}
+
+	rcvd_uhr = &assoc_rsp->uhr_cap_ie;
+
+	lim_intersect_uhr_caps(rcvd_uhr, peer_uhr, session);
+	add_bss->staContext.uhr_capable = true;
+}
+
+void lim_update_sta_uhr_capable(struct mac_context *mac,
+				tpAddStaParams add_sta_params,
+				tpDphHashNode sta_ds,
+				struct pe_session *session_entry)
+{
+	if (LIM_IS_AP_ROLE(session_entry))
+		add_sta_params->uhr_capable =
+			sta_ds->mlmStaContext.uhr_capable &&
+				session_entry->uhr_capable;
+	else
+		add_sta_params->uhr_capable = session_entry->uhr_capable;
+
+	pe_debug("STA uhr capable: %d", add_sta_params->uhr_capable);
+}
+
+void lim_update_stads_uhr_caps(struct mac_context *mac_ctx,
+			       tpDphHashNode sta_ds,
+			       tpSirAssocRsp assoc_rsp,
+			       struct pe_session *session_entry)
+{
+	/* If UHR is not supported, do not fill sta_ds and return */
+	if (!IS_DOT11_MODE_UHR(session_entry->dot11mode))
+		return;
+
+	/* assoc resp and beacon doesn't have uhr caps */
+	if (!assoc_rsp->uhr_cap_ie.present) {
+		pe_err("UHR cap IE is missing in assoc response");
+		return;
+	}
+
+	sta_ds->mlmStaContext.uhr_capable = assoc_rsp->uhr_cap_ie.present;
+
+	qdf_mem_copy(&sta_ds->uhr_config, &assoc_rsp->uhr_cap_ie,
+		     sizeof(struct wlan_uhr_cap_info));
+}
+
+void lim_add_bss_uhr_cap(struct bss_params *add_bss, tpSirAssocRsp assoc_rsp)
+{
+	struct wlan_uhr_cap_info *uhr_cap;
+	struct wlan_uhr_op_ie *uhr_op;
+
+	if (!assoc_rsp->uhr_cap_ie.present)
+		return;
+
+	uhr_cap = &assoc_rsp->uhr_cap_ie;
+	uhr_op = &assoc_rsp->uhr_op_ie;
+	add_bss->uhr_capable = uhr_cap->present;
+	if (uhr_cap)
+		qdf_mem_copy(&add_bss->staContext.uhr_config,
+			     uhr_cap, sizeof(*uhr_cap));
+	if (uhr_op)
+		qdf_mem_copy(&add_bss->staContext.uhr_op_ie,
+			     uhr_op, sizeof(*uhr_op));
+}
+
+#define UHR_OP_LEN (WLAN_UHR_UHR_OP_MAX_LEN + UHR_OP_OUI_SIZE * 2 + ONE_BYTE)
+void lim_decide_uhr_op(struct mac_context *mac_ctx, uint32_t *mlme_uhr_ops,
+		       struct pe_session *session)
+{
+	struct add_ie_params *add_ie = &session->add_ie_params;
+	uint8_t extracted_buff[UHR_OP_LEN + 2];
+	QDF_STATUS status;
+	struct wlan_uhr_op_ie *uhr_op_ie;
+
+	if (!session)
+		return;
+
+	uhr_op_ie = &session->uhr_op_ie;
+	pe_debug("beacon ie:");
+	qdf_trace_hex_dump(QDF_MODULE_ID_PE, QDF_TRACE_LEVEL_DEBUG,
+			   add_ie->probeRespBCNData_buff,
+			   add_ie->probeRespBCNDataLen);
+
+	qdf_mem_zero(extracted_buff, sizeof(extracted_buff));
+	status = lim_strip_ie(mac_ctx, add_ie->probeRespBCNData_buff,
+			      &add_ie->probeRespBCNDataLen,
+			      WLAN_ELEMID_EXTN_ELEM, ONE_BYTE,
+			      UHR_OP_OUI_TYPE, (uint8_t)UHR_OP_OUI_SIZE,
+			      extracted_buff, UHR_OP_LEN);
+	if (QDF_STATUS_SUCCESS != status) {
+		pe_debug("Failed to strip UHR OP IE status: %d", status);
+		return;
+	}
+
+	pe_debug("uhr op:");
+	qdf_trace_hex_dump(QDF_MODULE_ID_PE, QDF_TRACE_LEVEL_DEBUG,
+			   extracted_buff, UHR_OP_LEN);
+
+	status = lim_unpack_ieee80211_uhr_op_payload(
+			extracted_buff,
+			UHR_OP_LEN, uhr_op_ie);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		pe_debug("lim_unpack_ieee80211_uhr_op_payload failed: %d",
+			 status);
+		qdf_mem_zero(uhr_op_ie, sizeof(*uhr_op_ie));
+		return;
+	}
+
+	pe_debug("UHR parsed: dps:%d npca:%d pedca:%d dbe:%d dbe_bw:%u opinfo_len:%u",
+		 uhr_op_ie->dps_enabled, uhr_op_ie->npca_enabled,
+		 uhr_op_ie->p_edca_enabled, uhr_op_ie->dbe_enabled,
+		 uhr_op_ie->dbe_bandwidth, uhr_op_ie->uhr_op_info_len);
+}
+
+void lim_update_usr_uhr_cap(struct mac_context *mac_ctx,
+			    struct pe_session *session)
+{
+	struct add_ie_params *add_ie = &session->add_ie_params;
+	uint8_t extracted_buff[WLAN_UHR_CAP_IE_MAX_LEN + 2];
+	QDF_STATUS status;
+
+	qdf_mem_zero(extracted_buff, sizeof(extracted_buff));
+	status = lim_strip_ie(mac_ctx, add_ie->probeRespBCNData_buff,
+			      &add_ie->probeRespBCNDataLen,
+			      WLAN_ELEMID_EXTN_ELEM, ONE_BYTE,
+			      UHR_CAP_OUI_TYPE, (uint8_t)UHR_CAP_OUI_SIZE,
+			      extracted_buff, WLAN_UHR_CAP_IE_MAX_LEN);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		pe_debug("Failed to strip UHR cap IE status: %d", status);
+		return;
+	}
+}
+
+void
+lim_revise_req_uhr_cap_per_band(struct mlme_legacy_priv *mlme_priv,
+				struct pe_session *session)
+{
+	struct mac_context *mac = session->mac_ctx;
+
+	if (wlan_reg_is_24ghz_ch_freq(session->curr_op_freq))
+		qdf_mem_copy(&mlme_priv->uhr_config, &mac->uhr_cap_2g,
+			     sizeof(struct wlan_mlme_uhr_caps));
+	else
+		qdf_mem_copy(&mlme_priv->uhr_config, &mac->uhr_cap_5g,
+			     sizeof(struct wlan_mlme_uhr_caps));
+}
+
+void lim_copy_join_req_uhr_cap(struct pe_session *session)
+{
+	struct mlme_legacy_priv *mlme_priv;
+
+	mlme_priv = wlan_vdev_mlme_get_ext_hdl(session->vdev);
+	if (!mlme_priv)
+		return;
+
+	lim_revise_req_uhr_cap_per_band(mlme_priv, session);
+	qdf_mem_copy(&session->uhr_config, &mlme_priv->uhr_config,
+		     sizeof(session->uhr_config));
+}
+
+void lim_add_self_uhr_cap(tpAddStaParams add_sta_params,
+			  struct pe_session *session)
+{
+	if (!session)
+		return;
+
+	add_sta_params->uhr_capable = true;
+
+	qdf_mem_copy(&add_sta_params->uhr_config, &session->uhr_config,
+		     sizeof(add_sta_params->uhr_config));
+	/* TODO: Copy UHR OP */
+}
+
+QDF_STATUS lim_fill_complete_uhr_cap_ie(struct pe_session *session,
+					uint16_t total_len, uint8_t *target)
+{
+	struct wlan_uhr_cap_info *uhr_config;
+	uint16_t ie_len;
+
+	if (!session || !target || total_len < MIN_IE_LEN)
+		return QDF_STATUS_E_INVAL;
+
+	uhr_config = &session->uhr_config;
+
+	/* Must have at least EID + LEN */
+	if (uhr_config->num_data < MIN_IE_LEN)
+		return QDF_STATUS_E_INVAL;
+
+	/*
+	 * The UHR CAP IE is sent unfragmented.
+	 * Ensure its on-air Length (data[1]) equals (num_data - 2),
+	 * and that it does not exceed WLAN_MAX_IE_LEN (sanity).
+	 */
+	ie_len = (uint16_t)(uhr_config->num_data - MIN_IE_LEN);
+	if (ie_len > WLAN_MAX_IE_LEN)
+		return QDF_STATUS_E_INVAL;
+
+	uhr_config->data[TAG_LEN_POS] = (uint8_t)ie_len;
+
+	/* Ensure caller's buffer is large enough for the entire IE */
+	if (total_len < uhr_config->num_data)
+		return QDF_STATUS_E_INVAL;
+
+	/* Copy the complete (unfragmented) UHR Operation IE */
+	qdf_mem_copy(target, uhr_config->data, uhr_config->num_data);
+
+	pe_debug("pack uhr cap ie %u bytes (unfragmented)",
+		 uhr_config->num_data);
+	qdf_trace_hex_dump(QDF_MODULE_ID_PE, QDF_TRACE_LEVEL_DEBUG,
+			   target, uhr_config->num_data);
+
+	return QDF_STATUS_SUCCESS;
+}
+#endif
 
 void lim_update_stads_eht_capable(tpDphHashNode sta_ds, tpSirAssocReq assoc_req)
 {
@@ -11718,8 +12009,13 @@ QDF_STATUS lim_set_session_channel_params(struct mac_context *mac,
 	/* ch_params.mhz_freq_seg1 would be 0 only if the
 	 * session->ch_center_freq_seg1 is invalid/disabled. Downgrade the bw
 	 * to 160 MHz as 320 MHz can't be a valid bw for such channel.
+	 * 320 mhz sap need downgrade to 160 mhz if it cause sbs or dbs.
 	 */
-	if (!ch_params.mhz_freq_seg1 &&
+	if ((!ch_params.mhz_freq_seg1 || (LIM_IS_AP_ROLE(session) &&
+	     policy_mgr_is_conn_lead_to_bw_downgrade(mac->psoc,
+						     session->vdev_id,
+						     session->curr_op_freq,
+						     session->ch_width))) &&
 	    ch_params.ch_width == CH_WIDTH_320MHZ) {
 		pe_debug("Downgrade ch_width to 160MHz");
 		ch_params.ch_width = CH_WIDTH_160MHZ;
@@ -11813,13 +12109,6 @@ QDF_STATUS lim_set_session_channel_params(struct mac_context *mac,
 
 		wlan_mlme_set_ap_oper_ch_width(session->vdev,
 					       session->ch_width);
-		if (session->ch_width == CH_WIDTH_320MHZ &&
-		    policy_mgr_is_conn_lead_to_bw_downgrade(mac->psoc,
-							    session->vdev_id,
-							    session->curr_op_freq,
-							    session->ch_width))
-			wlan_mlme_set_ap_oper_ch_width(session->vdev,
-						       CH_WIDTH_160MHZ);
 	}
 
 	return QDF_STATUS_SUCCESS;
@@ -13388,3 +13677,46 @@ bool lim_mismatch_bssid_da(tpSirMacMgmtHdr hdr)
 	}
 	return false;
 }
+
+#ifdef WLAN_FEATURE_11BN_TEST_SAP
+QDF_STATUS lim_fill_complete_uhr_op_ie(struct pe_session *session,
+				       uint16_t total_len, uint8_t *target)
+{
+	struct wlan_uhr_op_ie *uhr_op_ie;
+	uint16_t ie_len;
+
+	if (!session || !target || total_len < MIN_IE_LEN)
+		return QDF_STATUS_E_INVAL;
+
+	uhr_op_ie = &session->uhr_op_ie;
+
+	/* Must have at least EID + LEN */
+	if (uhr_op_ie->num_data < MIN_IE_LEN)
+		return QDF_STATUS_E_INVAL;
+
+	/*
+	 * The UHR Op IE is sent unfragmented.
+	 * Ensure its on-air Length (data[1]) equals (num_data - 2),
+	 * and that it does not exceed WLAN_MAX_IE_LEN (sanity).
+	 */
+	ie_len = (uint16_t)(uhr_op_ie->num_data - MIN_IE_LEN);
+	if (ie_len > WLAN_MAX_IE_LEN)
+		return QDF_STATUS_E_INVAL;
+
+	uhr_op_ie->data[TAG_LEN_POS] = (uint8_t)ie_len;
+
+	/* Ensure caller's buffer is large enough for the entire IE */
+	if (total_len < uhr_op_ie->num_data)
+		return QDF_STATUS_E_INVAL;
+
+	/* Copy the complete (unfragmented) UHR Operation IE */
+	qdf_mem_copy(target, uhr_op_ie->data, uhr_op_ie->num_data);
+
+	pe_debug("pack uhr op ie %u bytes (unfragmented)",
+		 uhr_op_ie->num_data);
+	qdf_trace_hex_dump(QDF_MODULE_ID_PE, QDF_TRACE_LEVEL_DEBUG,
+			   target, uhr_op_ie->num_data);
+
+	return QDF_STATUS_SUCCESS;
+}
+#endif

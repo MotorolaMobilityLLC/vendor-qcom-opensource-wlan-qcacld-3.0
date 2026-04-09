@@ -250,6 +250,8 @@ struct mlme_edca_ac_vo {
  * @MLME_DOT11_MODE_11AX_ONLY: vdev just supports 11AX mode
  * @MLME_DOT11_MODE_11BE: vdev supports 11BE mode, and modes above it
  * @MLME_DOT11_MODE_11BE_ONLY: vdev just supports 11BE mode
+ * @MLME_DOT11_MODE_11BN: vdev supports 11BN mode, and modes above it
+ * @MLME_DOT11_MODE_11BN_ONLY: vdev just supports 11N mode
  * @MLME_DOT11_MODE_MAX: dot11 mode max
  */
 enum mlme_dot11_mode {
@@ -268,6 +270,8 @@ enum mlme_dot11_mode {
 	MLME_DOT11_MODE_11AX_ONLY,
 	MLME_DOT11_MODE_11BE,
 	MLME_DOT11_MODE_11BE_ONLY,
+	MLME_DOT11_MODE_11BN,
+	MLME_DOT11_MODE_11BN_ONLY,
 	MLME_DOT11_MODE_MAX,
 };
 
@@ -1141,7 +1145,7 @@ struct wlan_mlme_eht_caps {
 /**
  * struct wlan_mlme_uhr_caps - UHR (Ultra High Reliability) capability info
  * @present: UHR capability IE present
- * @dps_support: Dynamic Power Save support
+ * @dps_present: Dynamic Power Save support
  * @dps_assist_support: Dynamic Power Save assist support
  * @ap_static_hcm_support: AP static HCM (Host Connection Manager) support
  * @ml_power_mgmt: Multi-link power management
@@ -1190,7 +1194,7 @@ struct wlan_mlme_eht_caps {
  */
 struct wlan_mlme_uhr_caps {
 	bool                   present;
-	uint16_t          dps_support:1;
+	uint16_t          dps_present:1;
 	uint16_t   dps_assist_support:1;
 	uint16_t ap_static_hcm_support:1;
 	uint16_t        ml_power_mgmt:1;
@@ -1684,7 +1688,7 @@ struct wlan_mlme_generic {
 	uint8_t mgmt_retry_max;
 	bool enable_he_mcs0_for_6ghz_mgmt;
 	bool bmiss_skip_full_scan;
-	bool enable_ring_buffer;
+	uint32_t enable_ring_buffer;
 	bool enable_peer_unmap_conf_support;
 	uint8_t dfs_chan_ageout_time;
 	bool bigtk_support;

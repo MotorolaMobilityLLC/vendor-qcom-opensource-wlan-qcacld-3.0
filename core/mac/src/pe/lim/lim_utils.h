@@ -1320,6 +1320,7 @@ lim_add_bssid_to_reject_list(struct wlan_objmgr_pdev *pdev,
  * @addn_ie: Additional IE buffer
  * @addn_ielen: Length of additional IE
  * @dst: Supp operating class IE structure to be updated
+ * @eht_capable: eht capable or not
  *
  * This function is used to strip supp op class IE from IE buffer and
  * update the passed structure.
@@ -1328,7 +1329,7 @@ lim_add_bssid_to_reject_list(struct wlan_objmgr_pdev *pdev,
  */
 QDF_STATUS lim_strip_supp_op_class_update_struct(struct mac_context *mac_ctx,
 		uint8_t *addn_ie, uint16_t *addn_ielen,
-		tDot11fIESuppOperatingClasses *dst);
+		tDot11fIESuppOperatingClasses *dst, bool eht_capable);
 
 uint8_t lim_get_80Mhz_center_channel(uint8_t primary_channel);
 void lim_update_obss_scanparams(struct pe_session *session,
@@ -4162,4 +4163,241 @@ QDF_STATUS lim_set_session_channel_params(struct mac_context *mac,
  * Return: true if bssid and destination address are different
  */
 bool lim_mismatch_bssid_da(tpSirMacMgmtHdr hdr);
+
+#ifdef WLAN_FEATURE_11BN
+/**
+ * lim_revise_req_uhr_cap_per_band() - Revise UHR caps as per operation band
+ * @mlme_priv: Pointer to MLME priv
+ * @session: PE session entry
+ *
+ * Return: None
+ */
+void
+lim_revise_req_uhr_cap_per_band(struct mlme_legacy_priv *mlme_priv,
+				struct pe_session *session);
+
+/**
+ * lim_update_sta_uhr_capable() - Update UHR capable flag in Add STA params and
+ *                               STA DPH hash table entry
+ * @mac: pointer to mac context
+ * @add_sta_params: pointer to ADD STA params
+ * @sta_ds: pointer to sta dph hash table entry
+ * @session_entry: pointer to PE session
+ *
+ * Return: None
+ */
+void lim_update_sta_uhr_capable(struct mac_context *mac,
+				tpAddStaParams add_sta_params,
+				tpDphHashNode sta_ds,
+				struct pe_session *session_entry);
+
+/**
+ * lim_add_bss_uhr_cap() - Copy UHR capability into ADD BSS params
+ * @add_bss: pointer to add bss params
+ * @assoc_rsp: pointer to assoc response
+ *
+ * Return: None
+ */
+void lim_add_bss_uhr_cap(struct bss_params *add_bss, tpSirAssocRsp assoc_rsp);
+
+/**
+ * lim_update_stads_uhr_caps() - Copy UHR capability into STA DPH hash table
+ *                               entry
+ * @mac_ctx: pointer to mac context
+ * @sta_ds: pointer to sta dph hash table entry
+ * @assoc_rsp: pointer to assoc response
+ * @session_entry: pointer to PE session
+ *
+ * Return: None
+ */
+void lim_update_stads_uhr_caps(struct mac_context *mac_ctx,
+			       tpDphHashNode sta_ds, tpSirAssocRsp assoc_rsp,
+			       struct pe_session *session_entry);
+
+/**
+ * lim_intersect_ap_uhr_caps() - Intersect AP and self STA UHR capabilities
+ * @session: pointer to PE session
+ * @add_bss: pointer to ADD BSS params
+ * @assoc_rsp: pointer to assoc response
+ *
+ * Return: None
+ */
+void lim_intersect_ap_uhr_caps(struct pe_session *session,
+			       struct bss_params *add_bss,
+			       tpSirAssocRsp assoc_rsp);
+
+/**
+ * lim_is_session_uhr_capable() - Check if session is UHR capable
+ * @session: PE session entry
+ *
+ * Return: true if session is UHR capable, false otherwise
+ */
+static inline bool lim_is_session_uhr_capable(struct pe_session *session)
+{
+	if (!session)
+		return false;
+
+	return session->uhr_capable;
+}
+
+static inline bool lim_is_sta_uhr_capable(tpDphHashNode sta_ds)
+{
+	return sta_ds->mlmStaContext.uhr_capable;
+}
+
+/**
+ * lim_decide_uhr_op() - Determine UHR operation elements
+ * @mac_ctx: global mac context
+ * @uhr_ops: mlme uhr ops
+ * @session: PE session entry
+ *
+ * Parse the UHR Operation IE and populate the fields to be
+ * sent to FW as part of add bss.
+ */
+void lim_decide_uhr_op(struct mac_context *mac_ctx, uint32_t *mlme_uhr_ops,
+		       struct pe_session *session);
+
+/**
+ * lim_update_usr_uhr_cap() - Update UHR capability based on userspace
+ * @mac_ctx: global mac context
+ * @session: PE session entry
+ *
+ * Parse the UHR Capability IE and populate the fields to be
+ * sent to FW as part of add bss and update PE session.
+ */
+void lim_update_usr_uhr_cap(struct mac_context *mac_ctx,
+			    struct pe_session *session);
+
+/**
+ * lim_copy_join_req_uhr_cap() - Copy UHR capability to PE session from Join req
+ * and update as per bandwidth supported
+ * @session: pointer to PE session
+ *
+ * Return: None
+ */
+void lim_copy_join_req_uhr_cap(struct pe_session *session);
+
+/**
+ * lim_add_self_uhr_cap() - Copy UHR capability into add sta from PE session
+ * @add_sta_params: pointer to add sta params
+ * @session: pointer to PE Session
+ *
+ * Return: None
+ */
+void lim_add_self_uhr_cap(tpAddStaParams add_sta_params,
+			  struct pe_session *session);
+
+/**
+ * lim_update_session_uhr_capable(): Update uhr_capable in PE session
+ * @session: pointer to PE session
+ * @val: UHR capability
+ *
+ * Return: None
+ */
+void lim_update_session_uhr_capable(struct pe_session *session, bool val);
+
+/**
+ * lim_fill_complete_uhr_cap_ie() - Fill complete UHR capability IE
+ * @session: pointer to PE session
+ * @total_len: total length of the IE
+ * @target: pointer to the target buffer
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS lim_fill_complete_uhr_cap_ie(struct pe_session *session,
+					uint16_t total_len, uint8_t *target);
+#else
+static inline void
+lim_update_sta_uhr_capable(struct mac_context *mac,
+			   tpAddStaParams add_sta_params,
+			   tpDphHashNode sta_ds,
+			   struct pe_session *session_entry)
+{
+}
+
+static inline void lim_add_bss_uhr_cap(struct bss_params *add_bss,
+				       tpSirAssocRsp assoc_rsp)
+{
+}
+
+static inline void
+lim_update_stads_uhr_caps(struct mac_context *mac_ctx,
+			  tpDphHashNode sta_ds, tpSirAssocRsp assoc_rsp,
+			  struct pe_session *session_entry)
+{
+}
+
+static inline
+void lim_intersect_ap_uhr_caps(struct pe_session *session,
+			       struct bss_params *add_bss,
+			       tpSirAssocRsp assoc_rsp)
+{
+}
+
+static inline bool lim_is_session_uhr_capable(struct pe_session *session)
+{
+	return false;
+}
+
+static inline bool lim_is_sta_uhr_capable(tpDphHashNode sta_ds)
+{
+	return false;
+}
+
+static inline void
+lim_decide_uhr_op(struct mac_context *mac_ctx, uint32_t *mlme_uhr_ops,
+		  struct pe_session *session)
+{
+}
+
+static inline void
+lim_update_usr_uhr_cap(struct mac_context *mac_ctx,
+		       struct pe_session *session)
+{
+}
+
+static inline void lim_copy_join_req_uhr_cap(struct pe_session *session)
+{
+}
+
+static inline void lim_add_self_uhr_cap(tpAddStaParams add_sta_params,
+					struct pe_session *session)
+{
+}
+
+static inline void
+lim_update_session_uhr_capable(struct pe_session *session, bool val)
+{
+}
+
+static inline QDF_STATUS
+lim_fill_complete_uhr_cap_ie(struct pe_session *session,
+			     uint16_t total_len, uint8_t *target)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+#endif /* WLAN_FEATURE_11BN */
+
+#ifdef WLAN_FEATURE_11BN_TEST_SAP
+/**
+ * lim_fill_complete_uhr_op_ie - Pack UHR Operation IE with fragmentation
+ * @session: PE session containing prebuilt UHR Operation IE
+ * @total_len: total bytes expected to copy (including ID/LEN and any
+ *             fragmentation headers)
+ * @target: output buffer to receive the packed IE bytes
+ *
+ * Return: QDF_STATUS_SUCCESS on success, or an error code on failures.
+ */
+QDF_STATUS lim_fill_complete_uhr_op_ie(struct pe_session *session,
+				       uint16_t total_len,
+				       uint8_t *target);
+#else
+static inline QDF_STATUS
+lim_fill_complete_uhr_op_ie(struct pe_session *session,
+			    uint16_t total_len,
+			    uint8_t *target)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+#endif /* WLAN_FEATURE_11BN_TEST_SAP */
 #endif /* __LIM_UTILS_H */

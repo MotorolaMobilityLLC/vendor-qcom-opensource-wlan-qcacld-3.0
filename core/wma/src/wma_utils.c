@@ -74,6 +74,7 @@
 #include "wlan_dp_ucfg_api.h"
 #include "cfg_hif.h"
 #include "wlan_pmo_wow.h"
+#include "wlan_mlo_mgr_link_switch.h"
 
 /* MCS Based rate table */
 /* HT MCS parameters with Nss = 1 */
@@ -1030,8 +1031,9 @@ int wma_stats_ext_event_handler(void *handle, uint8_t *event_buf,
 	QDF_STATUS status;
 	struct scheduler_msg cds_msg = {0};
 	uint8_t *buf_ptr;
-	uint32_t alloc_len = 0, i, partner_links_data_len = 0;
+	uint32_t alloc_len = 0, i;
 	struct cdp_txrx_ext_stats ext_stats = {0};
+	size_t event_data_capacity = 0;
 	struct cdp_soc_t *soc_hdl = cds_get_context(QDF_MODULE_ID_SOC);
 	wmi_partner_link_stats *link_stats;
 	wmi_stats_ext_event_vdev_ext_t *vdev_ext_stats;
@@ -1056,15 +1058,41 @@ int wma_stats_ext_event_handler(void *handle, uint8_t *event_buf,
 	alloc_len += sizeof(struct cdp_txrx_ext_stats);
 
 	if (param_buf->num_partner_link_stats) {
+		uint32_t total_data_len = 0;
+
 		link_stats = param_buf->partner_link_stats;
 		if (link_stats) {
 			for (i = 0; i < param_buf->num_partner_link_stats; i++) {
-				partner_links_data_len += link_stats->data_length;
+				uint32_t data_len = link_stats->offset +
+					       link_stats->data_length;
+
+				if (data_len > total_data_len)
+					total_data_len = data_len;
+
 				link_stats++;
 			}
-		alloc_len += partner_links_data_len;
-		alloc_len += param_buf->num_partner_link_stats *
-			     sizeof(struct cdp_txrx_ext_stats);
+
+			/* Validate partner_link_data buffer existence and
+			 * size
+			 */
+			if (!param_buf->partner_link_data) {
+				wma_err("partner_link_data is NULL while partner_link_stats present");
+				return -EINVAL;
+			}
+
+			/* If the TLV provides partner data length, ensure
+			 * bounds
+			 */
+			if (total_data_len > param_buf->num_partner_link_data) {
+				wma_err("partner_link_data out of bounds: required %u available %u",
+					total_data_len,
+					param_buf->num_partner_link_data);
+				return -EINVAL;
+			}
+
+			alloc_len += total_data_len;
+			alloc_len += param_buf->num_partner_link_stats *
+				     sizeof(struct cdp_txrx_ext_stats);
 		}
 	}
 
@@ -1088,14 +1116,39 @@ int wma_stats_ext_event_handler(void *handle, uint8_t *event_buf,
 	if (!stats_ext_event)
 		return -ENOMEM;
 
+	if (!param_buf->data) {
+		wma_err("stats ext event data TLV is NULL");
+		qdf_mem_free(stats_ext_event);
+		return -EINVAL;
+	}
 	buf_ptr = (uint8_t *)param_buf->data;
 
 	stats_ext_event->vdev_id = stats_ext_info->vdev_id;
 	stats_ext_event->event_data_len = stats_ext_info->data_len;
+	event_data_capacity = alloc_len - sizeof(*stats_ext_event);
+
+	if (stats_ext_event->event_data_len > event_data_capacity) {
+		wma_err("Initial event_data_len:%u exceeds capacity:%zu",
+			stats_ext_event->event_data_len, event_data_capacity);
+		qdf_mem_free(stats_ext_event);
+		return -EINVAL;
+	}
+
 	qdf_mem_copy(stats_ext_event->event_data,
 		     buf_ptr, stats_ext_event->event_data_len);
 
 	cdp_txrx_ext_stats_request(soc_hdl, OL_TXRX_PDEV_ID, &ext_stats);
+
+	if (stats_ext_event->event_data_len + sizeof(struct cdp_txrx_ext_stats) >
+	    event_data_capacity) {
+		wma_err("Ext stats copy overflow: used:%u add:%zu cap:%zu",
+			stats_ext_event->event_data_len,
+			sizeof(struct cdp_txrx_ext_stats),
+			event_data_capacity);
+		qdf_mem_free(stats_ext_event);
+		return -EINVAL;
+	}
+
 	qdf_mem_copy(stats_ext_event->event_data +
 		     stats_ext_event->event_data_len,
 		     &ext_stats, sizeof(struct cdp_txrx_ext_stats));
@@ -1105,7 +1158,39 @@ int wma_stats_ext_event_handler(void *handle, uint8_t *event_buf,
 	if (param_buf->num_partner_link_stats) {
 		link_stats = param_buf->partner_link_stats;
 		if (link_stats) {
+			if (!param_buf->partner_link_data) {
+				wma_err("partner_link_data is NULL");
+				qdf_mem_free(stats_ext_event);
+				return -EINVAL;
+			}
 			for (i = 0; i < param_buf->num_partner_link_stats; i++) {
+				/* Per-entry bounds check before copy */
+				if (link_stats->offset >
+				    param_buf->num_partner_link_data ||
+				    link_stats->data_length >
+				    (param_buf->num_partner_link_data -
+				     link_stats->offset)) {
+					wma_err("Invalid partner_link_data bounds: offset %u len %u avail %u",
+						link_stats->offset,
+						link_stats->data_length,
+						param_buf->num_partner_link_data);
+					qdf_mem_free(stats_ext_event);
+					return -EINVAL;
+				}
+
+				/* Ensure partner data + ext_stats fits into event_data buffer */
+				if (stats_ext_event->event_data_len +
+				    link_stats->data_length +
+				    sizeof(struct cdp_txrx_ext_stats) > event_data_capacity) {
+					wma_err("partner_link copy overflow: used:%u link:%u ext:%zu cap:%zu",
+						stats_ext_event->event_data_len,
+						link_stats->data_length,
+						sizeof(struct cdp_txrx_ext_stats),
+						event_data_capacity);
+					qdf_mem_free(stats_ext_event);
+					return -EINVAL;
+				}
+
 				qdf_mem_copy(((uint8_t *)stats_ext_event->event_data) +
 					     stats_ext_event->event_data_len,
 					     param_buf->partner_link_data +
@@ -1134,11 +1219,25 @@ int wma_stats_ext_event_handler(void *handle, uint8_t *event_buf,
 		link_stats = param_buf->partner_link_stats;
 		if (param_buf->num_partner_link_stats && link_stats) {
 			for (i = 0; i < param_buf->num_partner_link_stats; i++) {
-				vdev_ext_stats =
+				/* Guard partner_link_data dereference */
+				if (!param_buf->partner_link_data) {
+					wma_err("partner_link_data is NULL, skip partner link vdev ext print");
+				} else if (link_stats->offset >
+					   param_buf->num_partner_link_data ||
+					   link_stats->data_length >
+					   (param_buf->num_partner_link_data -
+					    link_stats->offset)) {
+					wma_err("partner_link_data print out of bounds: offset %u len %u avail %u",
+						link_stats->offset,
+						link_stats->data_length,
+						param_buf->num_partner_link_data);
+				} else {
+					vdev_ext_stats =
 					(wmi_stats_ext_event_vdev_ext_t *)
 					(param_buf->partner_link_data +
-					link_stats->offset);
-				wma_stats_ext_print(vdev_ext_stats);
+					 link_stats->offset);
+					wma_stats_ext_print(vdev_ext_stats);
+				}
 				link_stats++;
 			}
 		}
@@ -3821,7 +3920,8 @@ int wma_unified_debug_print_event_handler(void *handle, uint8_t *datap,
 enum wlan_phymode
 wma_peer_phymode(tSirNwType nw_type, uint8_t sta_type,
 		 uint8_t is_ht, uint8_t ch_width,
-		 uint8_t is_vht, bool is_he, bool is_eht)
+		 uint8_t is_vht, bool is_he, bool is_eht,
+		 bool is_uhr)
 {
 	enum wlan_phymode phymode = WLAN_PHYMODE_AUTO;
 
@@ -3841,17 +3941,32 @@ wma_peer_phymode(tSirNwType nw_type, uint8_t sta_type,
 #endif /* FEATURE_WLAN_TDLS */
 	{
 		phymode = WLAN_PHYMODE_11B;
-		if (is_ht || is_vht || is_he || is_eht)
+		if (is_ht || is_vht || is_he || is_eht || is_uhr)
 			wma_err("HT/VHT is enabled with 11B NW type");
 	}
 		break;
 	case eSIR_11G_NW_TYPE:
-		if (!(is_ht || is_vht || is_he || is_eht)) {
+		if (!(is_ht || is_vht || is_he || is_eht || is_uhr)) {
 			phymode = WLAN_PHYMODE_11G;
 			break;
 		}
 		if (CH_WIDTH_40MHZ < ch_width)
 			wma_err("80/160 MHz BW sent in 11G, configured 40MHz");
+
+#ifdef WLAN_FEATURE_11BN
+	if (ch_width)
+		phymode = (is_uhr) ? WLAN_PHYMODE_11BNG_UHR40 :
+			  (is_eht) ? WLAN_PHYMODE_11BEG_EHT40 :
+			  (is_he) ? WLAN_PHYMODE_11AXG_HE40 :
+			  (is_vht) ? WLAN_PHYMODE_11AC_VHT40_2G :
+			  WLAN_PHYMODE_11NG_HT40;
+	else
+		phymode = (is_uhr) ? WLAN_PHYMODE_11BNG_UHR20 :
+			  (is_eht) ? WLAN_PHYMODE_11BEG_EHT20 :
+			  (is_he) ? WLAN_PHYMODE_11AXG_HE20 :
+			  (is_vht) ? WLAN_PHYMODE_11AC_VHT20_2G :
+			  WLAN_PHYMODE_11NG_HT20;
+#else
 #ifdef WLAN_FEATURE_11BE
 		if (ch_width)
 			phymode = (is_eht) ? WLAN_PHYMODE_11BEG_EHT40 :
@@ -3873,12 +3988,27 @@ wma_peer_phymode(tSirNwType nw_type, uint8_t sta_type,
 					WLAN_PHYMODE_11AC_VHT20_2G :
 					WLAN_PHYMODE_11NG_HT20;
 #endif
+#endif
 		break;
 	case eSIR_11A_NW_TYPE:
-		if (!(is_ht || is_vht || is_he || is_eht)) {
+		if (!(is_ht || is_vht || is_he || is_eht || is_uhr)) {
 			phymode = WLAN_PHYMODE_11A;
 			break;
 		}
+#if defined(WLAN_FEATURE_11BN)
+		if (is_uhr) {
+			if (ch_width == CH_WIDTH_160MHZ)
+				phymode = WLAN_PHYMODE_11BNA_UHR160;
+			else if (ch_width == CH_WIDTH_320MHZ)
+				phymode = WLAN_PHYMODE_11BNA_UHR320;
+			else if (ch_width == CH_WIDTH_80MHZ)
+				phymode = WLAN_PHYMODE_11BNA_UHR80;
+			else
+				phymode = (ch_width) ?
+					WLAN_PHYMODE_11BNA_UHR40 :
+					WLAN_PHYMODE_11BNA_UHR20;
+		} else
+#endif
 #if defined(WLAN_FEATURE_11BE)
 		if (is_eht) {
 			if (ch_width == CH_WIDTH_160MHZ)
@@ -3923,8 +4053,9 @@ wma_peer_phymode(tSirNwType nw_type, uint8_t sta_type,
 		wma_err("Invalid nw type %d", nw_type);
 		break;
 	}
-	wma_debug("nw_type %d is_ht %d ch_width %d is_vht %d is_he %d is_eht %d phymode %d",
-		  nw_type, is_ht, ch_width, is_vht, is_he, is_eht, phymode);
+	wma_debug("nw_type %d is_ht %d ch_width %d is_vht %d is_he %d is_eht %d is_uhr %d phymode %d",
+		  nw_type, is_ht, ch_width, is_vht, is_he, is_eht,
+		  is_uhr, phymode);
 
 	return phymode;
 }
@@ -4908,7 +5039,9 @@ QDF_STATUS wma_sta_vdev_up_send(struct vdev_mlme_obj *vdev_mlme,
 	}
 
 	wma_set_vdev_mgmt_rate(wma, vdev_id);
-	if (iface->beacon_filter_enabled)
+	if (iface->beacon_filter_enabled &&
+	    !mlo_mgr_optimized_link_switch_in_progress(wma->psoc,
+						       vdev_mlme->vdev))
 		wma_add_beacon_filter(wma, &iface->beacon_filter);
 
 	return QDF_STATUS_SUCCESS;

@@ -1861,6 +1861,26 @@ void csr_update_session_eht_cap(struct mac_context *mac_ctx,
 }
 #endif
 
+#ifdef WLAN_FEATURE_11BN
+void csr_update_session_uhr_cap(struct mac_context *mac_ctx,
+				struct csr_roam_session *session,
+				struct wlan_objmgr_vdev *vdev)
+{
+	struct wlan_mlme_uhr_caps *uhr_cap;
+	struct mlme_legacy_priv *mlme_priv;
+
+	mlme_priv = wlan_vdev_mlme_get_ext_hdl(vdev);
+	if (!mlme_priv)
+		return;
+
+	qdf_mem_copy(&mlme_priv->uhr_config,
+		     &mac_ctx->mlme_cfg->mlme_uhr_caps,
+		     sizeof(mlme_priv->uhr_config));
+	uhr_cap = &mlme_priv->uhr_config;
+	uhr_cap->present = true;
+}
+#endif
+
 #ifdef WLAN_FEATURE_11AX
 void csr_update_session_he_cap(struct mac_context *mac_ctx,
 			       struct csr_roam_session *session)
@@ -3599,6 +3619,7 @@ csr_roam_chk_lnk_set_ctx_rsp(struct mac_context *mac_ctx, tSirSmeRsp *msg_ptr)
 	eCsrRoamResult result = eCSR_ROAM_RESULT_NONE;
 	struct set_context_rsp *pRsp = (struct set_context_rsp *)msg_ptr;
 	struct qdf_mac_addr connected_bssid;
+	bool is_roam = false;
 
 	if (!pRsp) {
 		sme_err("set key response is NULL");
@@ -3627,6 +3648,10 @@ csr_roam_chk_lnk_set_ctx_rsp(struct mac_context *mac_ctx, tSirSmeRsp *msg_ptr)
 		  mac_ctx->obss_scan_offload, chan_freq,
 		  wlan_get_opmode_from_vdev_id(mac_ctx->pdev, sessionId));
 
+	if (MLME_IS_ROAMING_IN_PROG(mac_ctx->psoc, sessionId) ||
+	    MLME_IS_ROAM_SYNCH_IN_PROGRESS(mac_ctx->psoc, sessionId))
+		is_roam = true;
+
 	if (CSR_IS_WAIT_FOR_KEY(mac_ctx, sessionId)) {
 		/* We are done with authentication, whethere succeed or not */
 		csr_roam_substate_change(mac_ctx, eCSR_ROAM_SUBSTATE_NONE,
@@ -3638,6 +3663,14 @@ csr_roam_chk_lnk_set_ctx_rsp(struct mac_context *mac_ctx, tSirSmeRsp *msg_ptr)
 			return;
 		}
 		policy_mgr_trigger_roam_for_sta_sap_mcc_non_dbs(mac_ctx->psoc);
+		/*
+		 * Keys are now installed, safe to trigger SAP restart
+		 * This handles the deferred SAP restart for
+		 * ROAM_AUTH_STATUS_CONNECTED case
+		 */
+		policy_mgr_trigger_deferred_sap_restart(mac_ctx->psoc,
+							sessionId,
+							is_roam);
 	}
 	if (eSIR_SME_SUCCESS == pRsp->status_code) {
 		qdf_copy_macaddr(&roam_info->peerMac, &pRsp->peer_macaddr);
@@ -4982,7 +5015,8 @@ csr_roam_get_phy_mode_band_for_bss(struct mac_context *mac_ctx,
 	    ((eCSR_CFG_DOT11_MODE_11N == cfg_dot11_mode) ||
 	    (eCSR_CFG_DOT11_MODE_11AC == cfg_dot11_mode) ||
 	    (eCSR_CFG_DOT11_MODE_11AX == cfg_dot11_mode) ||
-	    CSR_IS_CFG_DOT11_PHY_MODE_11BE(cfg_dot11_mode))) {
+	    CSR_IS_CFG_DOT11_PHY_MODE_11BE(cfg_dot11_mode) ||
+	    CSR_IS_CFG_DOT11_PHY_MODE_11BN(cfg_dot11_mode))) {
 		/* We cannot do 11n here */
 		if (wlan_reg_is_24ghz_ch_freq(opr_freq))
 			cfg_dot11_mode = eCSR_CFG_DOT11_MODE_11G;
@@ -4996,6 +5030,9 @@ csr_roam_get_phy_mode_band_for_bss(struct mac_context *mac_ctx,
 
 #ifdef WLAN_FEATURE_11BE
 	sme_debug("BE :%d", IS_FEATURE_SUPPORTED_BY_FW(DOT11BE));
+#endif
+#ifdef WLAN_FEATURE_11BN_TEST_SAP
+	sme_debug("BN :%d", IS_FEATURE_11BN_SUPPORTED_BY_FW);
 #endif
 	return cfg_dot11_mode;
 }
@@ -6550,6 +6587,7 @@ QDF_STATUS csr_setup_vdev_session(struct vdev_mlme_obj *vdev_mlme)
 	vdev_mlme->proto.vht_info.caps = vht_config.caps;
 	csr_update_session_he_cap(mac_ctx, session);
 	csr_update_session_eht_cap(mac_ctx, session);
+	csr_update_session_uhr_cap(mac_ctx, session, vdev);
 
 	csr_send_set_ie(vdev_mlme->mgmt.generic.type,
 			vdev_mlme->mgmt.generic.subtype,

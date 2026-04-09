@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2023,2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -1230,3 +1230,60 @@ void target_if_nan_set_vdev_feature_config(struct wlan_objmgr_psoc *psoc,
 		target_if_err("failed to set NAN_CONFIG_FEATURES(status = %d)",
 			      status);
 }
+
+#if defined(FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE) && defined(WLAN_FEATURE_NAN)
+bool target_if_nan_is_fw_support_standard_mode(struct wlan_objmgr_psoc *psoc)
+{
+	wmi_unified_t wmi_handle = lmac_get_wmi_unified_hdl(psoc);
+
+	if (!wmi_handle) {
+		target_if_err("wmi_handle is null");
+		return false;
+	}
+
+	return wmi_service_enabled(wmi_handle,
+				   wmi_service_nan_standard_mode_support);
+}
+
+QDF_STATUS target_if_nan_set_device_caps(struct wlan_objmgr_psoc *psoc,
+					 struct nan_capabilities *caps)
+{
+	struct device_nan_capabilities *device_caps;
+	struct target_psoc_info *tgt_hdl;
+
+	tgt_hdl = wlan_psoc_get_tgt_if_handle(psoc);
+	if (!tgt_hdl) {
+		target_if_err("tgt_hdl is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	device_caps = &tgt_hdl->info.service_ext2_param.nan_caps;
+
+	QDF_SET_BITS(caps->flags, NAN_FLAGS_CONFIGURABLE_SYNC_BIT,
+		     NAN_CONFIGURATION_BIT_NUM, NAN_SET_CONFIGURATION_FLAG);
+	QDF_SET_BITS(caps->flags, NAN_FLAGS_USERSPACE_DE_BIT,
+		     NAN_CONFIGURATION_BIT_NUM, NAN_SET_CONFIGURATION_FLAG);
+
+	QDF_SET_BITS(caps->op_mode, NAN_VHT_OPMODE_BIT,
+		     NAN_CONFIGURATION_BIT_NUM, device_caps->vht_phy_mode);
+	QDF_SET_BITS(caps->op_mode, NAN_HE_OPMODE_BIT,
+		     NAN_CONFIGURATION_BIT_NUM, device_caps->he_phy_mode);
+	QDF_SET_BITS(caps->op_mode, NAN_HE_VHT_80_80_OPMODE_BIT,
+		     NAN_CONFIGURATION_BIT_NUM, device_caps->he_vht_80_80);
+	QDF_SET_BITS(caps->op_mode, NAN_HE_VHT_160_OPMODE_BIT,
+		     NAN_CONFIGURATION_BIT_NUM, device_caps->he_vht_160);
+
+	QDF_SET_BITS(caps->n_antennas, NAN_TX_ANT_BIT,
+		     NAN_CONFIGURATION_BIT_ANTENNA_NUM,
+		     device_caps->num_tx_ant);
+	QDF_SET_BITS(caps->n_antennas, NAN_RX_ANT_BIT,
+		     NAN_CONFIGURATION_BIT_ANTENNA_NUM,
+		     device_caps->num_rx_ant);
+
+	caps->max_channel_switch_time = device_caps->max_chan_switch_time;
+	QDF_SET_BITS(caps->dev_capabilities, NAN_S3_SUPPORT_BIT,
+		     NAN_CONFIGURATION_BIT_NUM, device_caps->s3_support);
+
+	return QDF_STATUS_SUCCESS;
+}
+#endif /* FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE && WLAN_FEATURE_NAN */

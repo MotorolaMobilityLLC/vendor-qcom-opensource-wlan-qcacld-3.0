@@ -3941,6 +3941,13 @@ cm_roam_stop_req(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 		return QDF_STATUS_E_FAILURE;
 	}
 
+	if (mlo_mgr_is_unified_connect_disconnect_supported(psoc)) {
+		mlme_debug("skip RSO cmd vdev %d due to linkswich in progress",
+			   vdev_id);
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
+		return QDF_STATUS_SUCCESS;
+	}
+
 	mlme_clear_rso_pending_disable_req_bitmap(psoc, vdev_id);
 	cm_roam_set_roam_reason_better_ap(psoc, vdev_id, false);
 
@@ -4873,9 +4880,20 @@ cm_roam_switch_to_rso_enable(struct wlan_objmgr_pdev *pdev,
 		else
 			new_roam_state = WLAN_ROAM_RSO_ENABLED;
 
-		mlme_set_roam_state(psoc, vdev_id, new_roam_state);
+		/*
+		 * Check if host 4-way handshake supported.
+		 * If enabled, we need to send RSO config to FW after key
+		 * installation, so break out of switch to continue with
+		 * RSO command sending logic below.
+		 * If disabled (legacy behavior), return early as before.
+		 */
+		if (!wlan_psoc_nif_fw_ext2_cap_get(psoc,
+						   WLAN_ROAM_4WAY_HS_OFFLOAD_DISABLE)) {
+			mlme_set_roam_state(psoc, vdev_id, new_roam_state);
+			return QDF_STATUS_SUCCESS;
+		}
 
-		return QDF_STATUS_SUCCESS;
+		break;
 	case WLAN_ROAM_SYNCH_IN_PROG:
 		if (reason == REASON_ROAM_ABORT) {
 			mlme_debug("Roam synch in progress, drop Roam abort");
@@ -6404,6 +6422,13 @@ void cm_update_session_assoc_ie(struct wlan_objmgr_psoc *psoc,
 {
 	struct rso_config *rso_cfg;
 	struct wlan_objmgr_vdev *vdev;
+	QDF_STATUS status;
+	uint8_t *new_assoc_ie_ptr = NULL;
+
+	if (!assoc_ie || !assoc_ie->ptr || !assoc_ie->len) {
+		mlme_err("vdev:%d Invalid assoc IE (null or len 0)", vdev_id);
+		return;
+	}
 
 	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
 						    WLAN_MLME_CM_ID);
@@ -6411,27 +6436,44 @@ void cm_update_session_assoc_ie(struct wlan_objmgr_psoc *psoc,
 		mlme_err("vdev object is NULL for vdev %d", vdev_id);
 		return;
 	}
+
 	rso_cfg = wlan_cm_get_rso_config(vdev);
 	if (!rso_cfg)
 		goto rel_vdev_ref;
+
+	status = cm_roam_acquire_lock(vdev);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		mlme_err("Fail to acquire cm_rso_lock vdev:%d status:%d",
+			 vdev_id, status);
+		goto rel_vdev_ref;
+	}
+
+	/*
+	 * If the memory allocation fails, the function returns with the
+	 * old association IE freed but no new one allocated, leaving
+	 * rso_cfg->assoc_ie in an inconsistent state (ptr is NULL but the
+	 * structure exists). So do the memory allocation first before
+	 * freeing up the existing old memory.
+	 */
+	new_assoc_ie_ptr = qdf_mem_malloc(assoc_ie->len);
+	if (!new_assoc_ie_ptr) {
+		cm_roam_release_lock(vdev);
+		goto rel_vdev_ref;
+	}
 
 	if (rso_cfg->assoc_ie.ptr) {
 		qdf_mem_free(rso_cfg->assoc_ie.ptr);
 		rso_cfg->assoc_ie.ptr = NULL;
 		rso_cfg->assoc_ie.len = 0;
 	}
-	if (!assoc_ie->len) {
-		sme_debug("Assoc IE len 0");
-		goto rel_vdev_ref;
-	}
-	rso_cfg->assoc_ie.ptr = qdf_mem_malloc(assoc_ie->len);
-	if (!rso_cfg->assoc_ie.ptr)
-		goto rel_vdev_ref;
 
 	cm_update_ext_cap_ie_at_source(psoc, assoc_ie);
 
+	rso_cfg->assoc_ie.ptr = new_assoc_ie_ptr;
 	rso_cfg->assoc_ie.len = assoc_ie->len;
 	qdf_mem_copy(rso_cfg->assoc_ie.ptr, assoc_ie->ptr, assoc_ie->len);
+
+	cm_roam_release_lock(vdev);
 rel_vdev_ref:
 	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
 }

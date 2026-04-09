@@ -130,6 +130,7 @@
 #ifdef WLAN_FEATURE_MLO_SAP_LINK_REMOVAL
 #include "wlan_objmgr_vdev_obj.h"
 #endif
+#include "wlan_hdd_uhr.h"
 
 #define ACS_SCAN_EXPIRY_TIMEOUT_S 4
 
@@ -2103,7 +2104,8 @@ static QDF_STATUS hdd_hostapd_chan_change(struct wlan_hdd_link_info *link_info,
 	sap_ch_param.mhz_freq_seg1 =
 		sap_chan_selected->vht_seg1_center_ch_freq;
 
-	if (sap_phymode_is_eht(sap_config->SapHw_mode))
+	if (sap_phymode_is_eht(sap_config->SapHw_mode) ||
+	    sap_phymode_is_uhr(sap_config->SapHw_mode))
 		wlan_reg_set_create_punc_bitmap(&sap_ch_param, true);
 	wlan_reg_set_channel_params_for_pwrmode(
 		hdd_ctx->pdev,
@@ -2123,6 +2125,8 @@ static QDF_STATUS hdd_hostapd_chan_change(struct wlan_hdd_link_info *link_info,
 	case eCSR_DOT11_MODE_11ax_ONLY:
 	case eCSR_DOT11_MODE_11be:
 	case eCSR_DOT11_MODE_11be_ONLY:
+	case eCSR_DOT11_MODE_11bn:
+	case eCSR_DOT11_MODE_11bn_ONLY:
 		legacy_phymode = false;
 		break;
 	default:
@@ -3653,6 +3657,7 @@ QDF_STATUS hdd_hostapd_sap_event_cb(struct sap_context *sap_ctx,
 		 */
 		qdf_atomic_set(&ap_ctx->ch_switch_in_progress, 0);
 		policy_mgr_set_chan_switch_complete_evt(hdd_ctx->psoc);
+		polic_mgr_send_pcl_to_fw(hdd_ctx->psoc, adapter->device_mode);
 		wlan_hdd_set_roaming_state(link_info, RSO_SAP_CHANNEL_CHANGE,
 					   true);
 
@@ -5072,6 +5077,8 @@ uint32_t hdd_get_ap_6ghz_capable(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id)
 		capable |= CONN_6GHZ_FLAG_SECURITY_ALLOWED;
 
 	if ((keymgmt & (1 << WLAN_CRYPTO_KEY_MGMT_SAE |
+			1 << WLAN_CRYPTO_KEY_MGMT_FILS_SHA256 |
+			1 << WLAN_CRYPTO_KEY_MGMT_FILS_SHA384 |
 			1 << WLAN_CRYPTO_KEY_MGMT_IEEE8021X_SUITE_B |
 			1 << WLAN_CRYPTO_KEY_MGMT_IEEE8021X_SUITE_B_192 |
 			1 << WLAN_CRYPTO_KEY_MGMT_OWE |
@@ -6434,6 +6441,43 @@ static int hdd_update_11be_apies(struct wlan_hdd_link_info *link_info,
 }
 #endif
 
+#ifdef WLAN_FEATURE_11BN_TEST_SAP
+/**
+ * hdd_update_11bn_apies() - update 11bn IEs
+ * @link_info: pointer to link_info
+ * @genie: pointer to ie buffer
+ * @total_ielen: pointer to store total ie length
+ *
+ * This function adds 11bn (UHR) related IEs to the AP beacon/probe response.
+ * It adds both UHR Operation IE and UHR Capability IE.
+ *
+ * Return: 0 on success, -EINVAL on failure
+ */
+static int hdd_update_11bn_apies(struct wlan_hdd_link_info *link_info,
+				 uint8_t *genie, uint16_t *total_ielen)
+{
+	if (wlan_hdd_add_extn_ie(link_info, genie, total_ielen,
+				 UHR_OP_OUI_TYPE, UHR_OP_OUI_SIZE)) {
+		hdd_err("Adding UHR Op IE failed");
+		return -EINVAL;
+	}
+
+	if (wlan_hdd_add_extn_ie(link_info, genie, total_ielen,
+				 UHR_CAP_OUI_TYPE, UHR_CAP_OUI_SIZE)) {
+		hdd_err("Adding UHR Cap IE failed");
+		return -EINVAL;
+	}
+
+	return 0;
+}
+#else
+static int hdd_update_11bn_apies(struct wlan_hdd_link_info *link_info,
+				 uint8_t *genie, uint16_t *total_ielen)
+{
+	return 0;
+}
+#endif
+
 static void wlan_hdd_add_mrsno_ies(struct wlan_hdd_link_info *link_info,
 				   uint8_t *genie, uint16_t *total_ielen)
 {
@@ -6536,6 +6580,10 @@ wlan_hdd_cfg80211_update_apies(struct wlan_hdd_link_info *link_info)
 		goto done;
 
 	ret = hdd_update_11be_apies(link_info, genie, &total_ielen);
+	if (ret)
+		goto done;
+
+	ret = hdd_update_11bn_apies(link_info, genie, &total_ielen);
 	if (ret)
 		goto done;
 
@@ -6718,6 +6766,8 @@ static void wlan_hdd_set_sap_hwmode(struct wlan_hdd_link_info *link_info)
 	wlan_hdd_check_11ax_support(beacon, config);
 
 	wlan_hdd_check_11be_support(beacon, config);
+
+	wlan_hdd_check_11bn_support(beacon, config);
 
 	hdd_debug("SAP hw_mode: %d", config->SapHw_mode);
 }
@@ -7695,13 +7745,16 @@ static QDF_STATUS wlan_hdd_mlo_update(struct wlan_hdd_link_info *link_info)
 	struct hdd_beacon_data *beacon = link_info->session.ap.beacon;
 
 	if (config->SapHw_mode == eCSR_DOT11_MODE_11be ||
-	    config->SapHw_mode == eCSR_DOT11_MODE_11be_ONLY) {
+	    config->SapHw_mode == eCSR_DOT11_MODE_11be_ONLY ||
+	    config->SapHw_mode == eCSR_DOT11_MODE_11bn ||
+	    config->SapHw_mode == eCSR_DOT11_MODE_11bn_ONLY) {
 		wlan_hdd_get_mlo_link_id(beacon, &link_id, &num_link);
 		hdd_debug("MLO SAP vdev id %d, link id %d total link %d",
 			  link_info->vdev_id, link_id, num_link);
 		if (!num_link || !link_info->vdev->mlo_dev_ctx ||
 		    !link_info->vdev->mlo_dev_ctx->ap_ctx) {
-			hdd_debug("start 11be AP without mlo");
+			hdd_debug("start %d AP without mlo",
+				  config->SapHw_mode);
 			return QDF_STATUS_SUCCESS;
 		}
 		if (!mlo_ap_vdev_attach(link_info->vdev, link_id, num_link)) {
@@ -8711,7 +8764,8 @@ int wlan_hdd_cfg80211_start_bss(struct wlan_hdd_link_info *link_info,
 	}
 
 	config->ch_params.ch_width = config->ch_width_orig;
-	if (sap_phymode_is_eht(config->SapHw_mode))
+	if (sap_phymode_is_eht(config->SapHw_mode) ||
+	    sap_phymode_is_uhr(config->SapHw_mode))
 		wlan_reg_set_create_punc_bitmap(&config->ch_params, true);
 	if ((config->ch_params.ch_width == CH_WIDTH_80P80MHZ) &&
 	    ucfg_mlme_get_restricted_80p80_bw_supp(hdd_ctx->psoc)) {

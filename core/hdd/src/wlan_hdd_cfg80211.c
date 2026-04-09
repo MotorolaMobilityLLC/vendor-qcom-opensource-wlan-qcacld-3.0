@@ -236,6 +236,10 @@
 #include <wlan_mlo_mgr_public_api.h>
 #include <wlan_tdls_api.h>
 
+#ifdef WLAN_FEATURE_NAN
+#include "wlan_nan_api.h"
+#endif
+
 /*
  * A value of 100 (milliseconds) can be sent to FW.
  * FW would enable Tx beamforming based on this.
@@ -2297,6 +2301,7 @@ int wlan_hdd_sap_cfg_dfs_override(struct wlan_hdd_link_info *link_info)
 	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(link_info->adapter);
 	uint32_t con_vdev_id, con_ch_freq;
 	struct wlan_hdd_link_info *conc_link_info;
+	bool puncture_enable = false;
 
 	if (!hdd_ctx) {
 		hdd_err("hdd context is NULL");
@@ -2304,13 +2309,14 @@ int wlan_hdd_sap_cfg_dfs_override(struct wlan_hdd_link_info *link_info)
 	}
 
 	sap_config = &link_info->session.ap.sap_config;
+	puncture_enable = sap_phymode_is_eht(sap_config->SapHw_mode) ||
+				sap_phymode_is_uhr(sap_config->SapHw_mode);
 	if (!policy_mgr_is_sap_override_dfs_required(hdd_ctx->pdev,
 						     sap_config->chan_freq,
 						     sap_config->ch_width_orig,
 						     sap_config->acs_cfg.start_ch_freq,
 						     sap_config->acs_cfg.end_ch_freq,
-						     sap_phymode_is_eht(
-						     sap_config->SapHw_mode),
+						     puncture_enable,
 						     &con_vdev_id,
 						     &con_ch_freq))
 		return 0;
@@ -2787,7 +2793,8 @@ hdd_update_reg_chan_info(struct hdd_adapter *adapter,
 			wlan_hdd_find_opclass(mac_handle, chan, bw_offset);
 
 		if (WLAN_REG_IS_5GHZ_CH_FREQ(freq_list[i])) {
-			if (sap_phymode_is_eht(sap_config->SapHw_mode))
+			if (sap_phymode_is_eht(sap_config->SapHw_mode) ||
+			    sap_phymode_is_uhr(sap_config->SapHw_mode))
 				wlan_reg_set_create_punc_bitmap(&ch_params,
 								true);
 			ch_params.ch_width = sap_config->acs_cfg.ch_width;
@@ -9333,7 +9340,7 @@ __wlan_hdd_cfg80211_get_logger_supp_feature(struct wiphy *wiphy,
 	int status;
 	uint32_t features;
 	struct sk_buff *reply_skb = NULL;
-	bool enable_ring_buffer;
+	uint32_t enable_ring_buffer;
 
 	hdd_enter_dev(wdev->netdev);
 
@@ -14180,13 +14187,13 @@ static int hdd_set_dfs_owner_disable(struct wlan_hdd_link_info *link_info,
  * hdd_get_dfs_owner_disable() - Get DFS owner disable
  * @link_info: Link info pointer in HDD adapter
  * @skb: skb buffer
- * @attr: pointer to nla attr
+ * @id: Request attribute ID
  *
  * Return: 0 on success, negative on failure
  */
 static int hdd_get_dfs_owner_disable(struct wlan_hdd_link_info *link_info,
 				     struct sk_buff *skb,
-				     const struct nlattr *attr)
+				     uint32_t id)
 {
 	bool dfs_master_capability = true;
 	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(link_info->adapter);
@@ -15099,13 +15106,13 @@ static const struct independent_setters independent_setters[] = {
  * hdd_get_elna_bypass() - Get eLNA bypass
  * @link_info: Link info pointer in HDD adapter
  * @skb: sk buffer to hold nl80211 attributes
- * @attr: Pointer to struct nlattr
+ * @id: Request attribute ID
  *
  * Return: 0 on success; error number otherwise
  */
 static int hdd_get_elna_bypass(struct wlan_hdd_link_info *link_info,
 			       struct sk_buff *skb,
-			       const struct nlattr *attr)
+			       uint32_t id)
 {
 	int ret;
 	struct wlan_objmgr_vdev *vdev;
@@ -15114,7 +15121,7 @@ static int hdd_get_elna_bypass(struct wlan_hdd_link_info *link_info,
 	if (!vdev)
 		return -EINVAL;
 
-	ret = os_if_fwol_get_elna_bypass(vdev, skb, attr);
+	ret = os_if_fwol_get_elna_bypass(vdev, skb, id);
 
 	hdd_objmgr_put_vdev_by_user(vdev, WLAN_FWOL_NB_ID);
 
@@ -15126,14 +15133,13 @@ static int hdd_get_elna_bypass(struct wlan_hdd_link_info *link_info,
  * hdd_get_roam_reason_vsie_status() - Get roam_reason_vsie
  * @link_info: Link info pointer in HDD adapter
  * @skb: sk buffer to hold nl80211 attributes
- * @attr: Pointer to struct nlattr
+ * @id: Request attribute ID
  *
  * Return: 0 on success; error number otherwise
  */
 #ifdef WLAN_FEATURE_ROAM_OFFLOAD
 static int hdd_get_roam_reason_vsie_status(struct wlan_hdd_link_info *link_info,
-					   struct sk_buff *skb,
-					   const struct nlattr *attr)
+					   struct sk_buff *skb, uint32_t id)
 {
 	uint8_t roam_reason_vsie_enabled;
 	struct hdd_context *hdd_ctx = NULL;
@@ -15160,7 +15166,7 @@ static int hdd_get_roam_reason_vsie_status(struct wlan_hdd_link_info *link_info,
 #else
 static inline int
 hdd_get_roam_reason_vsie_status(struct wlan_hdd_link_info *link_info,
-				struct sk_buff *skb, const struct nlattr *attr)
+				struct sk_buff *skb, uint32_t id)
 {
 	return -EINVAL;
 }
@@ -15168,7 +15174,7 @@ hdd_get_roam_reason_vsie_status(struct wlan_hdd_link_info *link_info,
 
 static int hdd_vendor_attr_ldpc_get(struct wlan_hdd_link_info *link_info,
 				    struct sk_buff *skb,
-				    const struct nlattr *attr)
+				    uint32_t id)
 {
 	int ldpc, ret;
 
@@ -15190,7 +15196,7 @@ static int hdd_vendor_attr_ldpc_get(struct wlan_hdd_link_info *link_info,
 
 static int hdd_vendor_attr_tx_stbc_get(struct wlan_hdd_link_info *link_info,
 				       struct sk_buff *skb,
-				       const struct nlattr *attr)
+				       uint32_t id)
 {
 	int tx_stbc;
 	int ret;
@@ -15213,7 +15219,7 @@ static int hdd_vendor_attr_tx_stbc_get(struct wlan_hdd_link_info *link_info,
 
 static int hdd_vendor_attr_rx_stbc_get(struct wlan_hdd_link_info *link_info,
 				       struct sk_buff *skb,
-				       const struct nlattr *attr)
+				       uint32_t id)
 {
 	int rx_stbc;
 	int ret;
@@ -15238,12 +15244,12 @@ static int hdd_vendor_attr_rx_stbc_get(struct wlan_hdd_link_info *link_info,
  * hdd_get_tx_ampdu() - Get TX AMPDU
  * @link_info: Link info in HDD adapter
  * @skb: sk buffer to hold nl80211 attributes
- * @attr: Pointer to struct nlattr
+ * @id: Request attribute ID
  *
  * Return: 0 on success; error number otherwise
  */
 static int hdd_get_tx_ampdu(struct wlan_hdd_link_info *link_info,
-			    struct sk_buff *skb, const struct nlattr *attr)
+			    struct sk_buff *skb, uint32_t id)
 {
 	int value;
 
@@ -15267,12 +15273,12 @@ static int hdd_get_tx_ampdu(struct wlan_hdd_link_info *link_info,
  * hdd_get_rx_ampdu() - Get RX AMPDU
  * @link_info: Link info in HDD adapter
  * @skb: sk buffer to hold nl80211 attributes
- * @attr: Pointer to struct nlattr
+ * @id: Request attribute ID
  *
  * Return: 0 on success; error number otherwise
  */
 static int hdd_get_rx_ampdu(struct wlan_hdd_link_info *link_info,
-			    struct sk_buff *skb, const struct nlattr *attr)
+			    struct sk_buff *skb, uint32_t id)
 {
 	int value;
 
@@ -15296,12 +15302,12 @@ static int hdd_get_rx_ampdu(struct wlan_hdd_link_info *link_info,
  * hdd_get_tx_amsdu() - Get TX AMSDU
  * @link_info: Link info pointer in HDD adapter
  * @skb: sk buffer to hold nl80211 attributes
- * @attr: Pointer to struct nlattr
+ * @id: Request attribute ID
  *
  * Return: 0 on success; error number otherwise
  */
 static int hdd_get_tx_amsdu(struct wlan_hdd_link_info *link_info,
-			    struct sk_buff *skb, const struct nlattr *attr)
+			    struct sk_buff *skb, uint32_t id)
 {
 	int value;
 
@@ -15325,12 +15331,12 @@ static int hdd_get_tx_amsdu(struct wlan_hdd_link_info *link_info,
  * hdd_get_rx_amsdu() - Get RX AMSDU
  * @link_info: Link info pointer in HDD adapter
  * @skb: sk buffer to hold nl80211 attributes
- * @attr: Pointer to struct nlattr
+ * @id: Request attribute ID
  *
  * Return: 0 on success; error number otherwise
  */
 static int hdd_get_rx_amsdu(struct wlan_hdd_link_info *link_info,
-			    struct sk_buff *skb, const struct nlattr *attr)
+			    struct sk_buff *skb, uint32_t id)
 {
 	int value;
 
@@ -15354,12 +15360,12 @@ static int hdd_get_rx_amsdu(struct wlan_hdd_link_info *link_info,
  * hdd_get_channel_width() - Get channel width
  * @link_info: Link info pointer in HDD adapter
  * @skb: sk buffer to hold nl80211 attributes
- * @attr: Pointer to struct nlattr
+ * @id: Request attribute ID
  *
  * Return: 0 on success; error number otherwise
  */
 static int hdd_get_channel_width(struct wlan_hdd_link_info *link_info,
-				 struct sk_buff *skb, const struct nlattr *attr)
+				 struct sk_buff *skb, uint32_t id)
 {
 	uint8_t chn_width, nl80211_chwidth;
 	struct wlan_channel *bss_chan;
@@ -15450,13 +15456,12 @@ static uint8_t hdd_get_ch_width_for_standby_link(
  * hdd_get_mlo_max_band_info() - Get channel width
  * @link_info: Link info pointer in HDD adapter
  * @skb: sk buffer to hold nl80211 attributes
- * @attr: Pointer to struct nlattr
+ * @id: Request attribute ID
  *
  * Return: 0 on success; error number otherwise
  */
 static int hdd_get_mlo_max_band_info(struct wlan_hdd_link_info *link_info,
-				     struct sk_buff *skb,
-				     const struct nlattr *attr)
+				     struct sk_buff *skb, uint32_t id)
 {
 	enum phy_ch_width chwidth;
 	struct nlattr *mlo_bd = NULL;
@@ -15569,9 +15574,9 @@ end:
 	return ret;
 }
 #else
-static int hdd_get_mlo_max_band_info(struct wlan_hdd_link_info *link_info,
-				     struct sk_buff *skb,
-				     const struct nlattr *attr)
+static inline int
+hdd_get_mlo_max_band_info(struct wlan_hdd_link_info *link_info,
+			  struct sk_buff *skb, uint32_t id)
 {
 	return 0;
 }
@@ -15581,12 +15586,12 @@ static int hdd_get_mlo_max_band_info(struct wlan_hdd_link_info *link_info,
  * hdd_get_dynamic_bw() - Get dynamic bandwidth disabled / enabled
  * @link_info: Link info pointer in HDD adapter
  * @skb: sk buffer to hold nl80211 attributes
- * @attr: Pointer to struct nlattr
+ * @id: Request attribute ID
  *
  * Return: 0 on success; error number otherwise
  */
 static int hdd_get_dynamic_bw(struct wlan_hdd_link_info *link_info,
-			      struct sk_buff *skb, const struct nlattr *attr)
+			      struct sk_buff *skb, uint32_t id)
 {
 	int enable;
 
@@ -15611,12 +15616,12 @@ static int hdd_get_dynamic_bw(struct wlan_hdd_link_info *link_info,
  * the adapter
  * @link_info: Link info pointer in HDD adapter
  * @skb: sk buffer to hold nl80211 attributes
- * @attr: Pointer to struct nlattr
+ * @id: Request attribute ID
  *
  * Return: 0 on success; error number otherwise
  */
 static int hdd_get_nss_config(struct wlan_hdd_link_info *link_info,
-			      struct sk_buff *skb, const struct nlattr *attr)
+			      struct sk_buff *skb, uint32_t id)
 {
 	uint8_t nss;
 	struct hdd_adapter *adapter = link_info->adapter;
@@ -15656,13 +15661,12 @@ static int hdd_get_nss_config(struct wlan_hdd_link_info *link_info,
  * the adapter
  * @link_info: Link info pointer in HDD adapter
  * @skb: sk buffer to hold nl80211 attributes
- * @attr: Pointer to struct nlattr
+ * @id: Request attribute ID
  *
  * Return: 0 on success; error number otherwise
  */
 static int hdd_get_num_tx_chains_config(struct wlan_hdd_link_info *link_info,
-					struct sk_buff *skb,
-					const struct nlattr *attr)
+					struct sk_buff *skb, uint32_t id)
 {
 	uint8_t tx_chains;
 	QDF_STATUS status;
@@ -15693,12 +15697,12 @@ static int hdd_get_num_tx_chains_config(struct wlan_hdd_link_info *link_info,
  * the adapter
  * @link_info: Link info pointer in HDD adapter
  * @skb: sk buffer to hold nl80211 attributes
- * @attr: Pointer to struct nlattr
+ * @id: Request attribute ID
  *
  * Return: 0 on success; error number otherwise
  */
 static int hdd_get_tx_nss_config(struct wlan_hdd_link_info *link_info,
-				 struct sk_buff *skb, const struct nlattr *attr)
+				 struct sk_buff *skb, uint32_t id)
 {
 	uint8_t tx_nss;
 	QDF_STATUS status;
@@ -15728,13 +15732,13 @@ static int hdd_get_tx_nss_config(struct wlan_hdd_link_info *link_info,
  * the adapter
  * @link_info: Link info pointer in HDD adapter
  * @skb: sk buffer to hold nl80211 attributes
- * @attr: Pointer to struct nlattr
+ * @id: Request attribute ID
  *
  * Return: 0 on success; error number otherwise
  */
 static int hdd_get_num_rx_chains_config(struct wlan_hdd_link_info *link_info,
 					struct sk_buff *skb,
-					const struct nlattr *attr)
+					uint32_t id)
 {
 	uint8_t rx_chains;
 	QDF_STATUS status;
@@ -15765,12 +15769,12 @@ static int hdd_get_num_rx_chains_config(struct wlan_hdd_link_info *link_info,
  * the adapter
  * @link_info: Link info pointer in HDD adapter
  * @skb: sk buffer to hold nl80211 attributes
- * @attr: Pointer to struct nlattr
+ * @id: Request attribute ID
  *
  * Return: 0 on success; error number otherwise
  */
 static int hdd_get_rx_nss_config(struct wlan_hdd_link_info *link_info,
-				 struct sk_buff *skb, const struct nlattr *attr)
+				 struct sk_buff *skb, uint32_t id)
 {
 	uint8_t rx_nss;
 	QDF_STATUS status;
@@ -15799,13 +15803,12 @@ static int hdd_get_rx_nss_config(struct wlan_hdd_link_info *link_info,
  * hdd_get_listen_interval_config() - Get listen interval from driver
  * @link_info: Link info pointer in HDD adapter
  * @skb: sk buffer to hold nl80211 attributes
- * @attr: Pointer to struct nlattr
+ * @id: Request attribute ID
  *
  * Return: 0 on success; error number otherwise
  */
 static int hdd_get_listen_interval_config(struct wlan_hdd_link_info *link_info,
-					  struct sk_buff *skb,
-					  const struct nlattr *attr)
+					  struct sk_buff *skb, uint32_t id)
 {
 	uint32_t listen_interval = 0;
 	QDF_STATUS status;
@@ -15845,13 +15848,13 @@ static int hdd_get_listen_interval_config(struct wlan_hdd_link_info *link_info,
  * supported by the adapter
  * @link_info: Link info pointer in HDD adapter
  * @skb: sk buffer to hold nl80211 attributes
- * @attr: Pointer to struct nlattr
+ * @id: Request attribute ID
  *
  * Return: 0 on success; error number otherwise
  */
 static int hdd_get_optimized_power_config(struct wlan_hdd_link_info *link_info,
 					  struct sk_buff *skb,
-					  const struct nlattr *attr)
+					  uint32_t id)
 {
 	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(link_info->adapter);
 	uint8_t optimized_power_cfg;
@@ -15877,13 +15880,13 @@ static int hdd_get_optimized_power_config(struct wlan_hdd_link_info *link_info,
  * hdd_get_sta_keepalive_interval() - Get keep alive interval
  * @link_info: Link info pointer in HDD adapter
  * @skb: sk buffer to hold nl80211 attributes
- * @attr: Pointer to struct nlattr
+ * @id: Request attribute ID
  *
  * Return: 0 on success; error number otherwise
  */
 static int hdd_get_sta_keepalive_interval(struct wlan_hdd_link_info *link_info,
 					  struct sk_buff *skb,
-					  const struct nlattr *attr)
+					  uint32_t id)
 {
 	struct hdd_adapter *adapter = link_info->adapter;
 	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(adapter);
@@ -15924,11 +15927,180 @@ static int hdd_get_sta_keepalive_interval(struct wlan_hdd_link_info *link_info,
 
 	return 0;
 }
+
+/* UP date this to SAP mode as well, to fetch the limits */
+static QDF_STATUS
+hdd_fill_nss_chains_limits(struct wlan_hdd_link_info *link_info,
+			   struct wlan_mlme_nss_chains *nss_chains_limits)
+{
+	QDF_STATUS status;
+	struct hdd_adapter *adapter = link_info->adapter;
+	struct wlan_hdd_link_info *iter_info;
+	uint8_t def_tx_cap_nss, def_rx_cap_nss, def_tx_op_nss, def_rx_op_nss;
+	uint8_t iter_tx_cap_nss, iter_rx_cap_nss;
+	uint8_t iter_tx_op_nss, iter_rx_op_nss;
+	qdf_freq_t def_freq, iter_freq;
+	enum nss_chains_band_info def_band, iter_band;
+	struct wlan_mlme_nss_chains *ini_limits;
+
+	ini_limits = ucfg_mlme_get_ini_vdev_config(link_info->vdev);
+	if (!ini_limits) {
+		hdd_debug("Failed to get INI config for VDEV %d",
+			  link_info->vdev_id);
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	def_freq = wlan_get_operation_chan_freq(link_info->vdev);
+	if (!def_freq) {
+		hdd_debug("Invalid freq for %d", link_info->vdev_id);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	status = wlan_vdev_mlme_get_bss_nss_params(link_info->vdev,
+						   &def_tx_cap_nss,
+						   &def_rx_cap_nss,
+						   &def_tx_op_nss,
+						   &def_rx_op_nss);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_debug("Failed to fetch NSS for %d", link_info->vdev_id);
+		return status;
+	}
+
+	qdf_mem_copy(nss_chains_limits->num_tx_chains,
+		     ini_limits->num_tx_chains,
+		     sizeof(nss_chains_limits->num_tx_chains));
+	qdf_mem_copy(nss_chains_limits->num_rx_chains,
+		     ini_limits->num_rx_chains,
+		     sizeof(nss_chains_limits->num_rx_chains));
+
+	def_band = wlan_reg_is_24ghz_ch_freq(def_freq) ? NSS_CHAINS_BAND_2GHZ :
+		   NSS_CHAINS_BAND_5GHZ;
+	iter_band = (def_band == NSS_CHAINS_BAND_2GHZ) ? NSS_CHAINS_BAND_5GHZ :
+		    NSS_CHAINS_BAND_2GHZ;
+
+	nss_chains_limits->tx_nss[def_band] = def_tx_cap_nss;
+	nss_chains_limits->rx_nss[def_band] = def_rx_cap_nss;
+	nss_chains_limits->tx_nss[iter_band] = def_tx_cap_nss;
+	nss_chains_limits->rx_nss[iter_band] = def_rx_cap_nss;
+
+	hdd_adapter_for_each_active_link_info(adapter, iter_info) {
+		if (WLAN_HDD_IS_DEFLINK(iter_info))
+			continue;
+
+		/* This will be critical section during link switch */
+		iter_freq = wlan_get_operation_chan_freq(iter_info->vdev);
+		if (!iter_freq)
+			continue;
+
+		iter_band = wlan_reg_is_24ghz_ch_freq(iter_freq) ?
+			    NSS_CHAINS_BAND_2GHZ :
+			    NSS_CHAINS_BAND_5GHZ;
+
+		status = wlan_vdev_mlme_get_bss_nss_params(iter_info->vdev,
+							   &iter_tx_cap_nss,
+							   &iter_rx_cap_nss,
+							   &iter_tx_op_nss,
+							   &iter_rx_op_nss);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			hdd_debug("Failed to fetch NSS for %d",
+				  iter_info->vdev_id);
+			return status;
+		}
+
+		nss_chains_limits->tx_nss[iter_band] = iter_tx_cap_nss;
+		nss_chains_limits->rx_nss[iter_band] = iter_rx_cap_nss;
+	}
+
+	return QDF_STATUS_SUCCESS;
+}
+
+static int hdd_get_nss_chains_config(struct wlan_hdd_link_info *link_info,
+				     struct sk_buff *skb,
+				     uint32_t id)
+{
+	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(link_info->adapter);
+	struct wlan_mlme_nss_chains limits = {0};
+	struct wlan_mlme_nss_chains *dyn;
+	QDF_STATUS status;
+	uint8_t value = 0;
+	enum nss_chains_band_info band;
+
+	if (!hdd_cm_is_vdev_connected(link_info)) {
+		hdd_err("Not in connected state");
+		return -EINVAL;
+	}
+
+	if (!hdd_ctx->dynamic_nss_chains_support) {
+		hdd_err("Dynamic nss chain update is not supported");
+		return -EOPNOTSUPP;
+	}
+
+	status = hdd_fill_nss_chains_limits(link_info, &limits);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_err("Failed to fill limits");
+		return -EINVAL;
+	}
+
+	dyn = ucfg_mlme_get_dynamic_vdev_config(link_info->vdev);
+	if (!dyn) {
+		hdd_err("Failed to get dynamic config");
+		return -EINVAL;
+	}
+
+	switch (id) {
+	case QCA_WLAN_VENDOR_ATTR_CONFIG_TX_NSS_2GHZ:
+		band = NSS_CHAINS_BAND_2GHZ;
+		value = QDF_MIN(limits.tx_nss[band], dyn->tx_nss[band]);
+		break;
+	case QCA_WLAN_VENDOR_ATTR_CONFIG_RX_NSS_2GHZ:
+		band = NSS_CHAINS_BAND_2GHZ;
+		value = QDF_MIN(limits.rx_nss[band], dyn->rx_nss[band]);
+		break;
+	case QCA_WLAN_VENDOR_ATTR_CONFIG_TX_NSS_5GHZ:
+		band = NSS_CHAINS_BAND_5GHZ;
+		value = QDF_MIN(limits.tx_nss[band], dyn->tx_nss[band]);
+		break;
+	case QCA_WLAN_VENDOR_ATTR_CONFIG_RX_NSS_5GHZ:
+		band = NSS_CHAINS_BAND_5GHZ;
+		value = QDF_MIN(limits.rx_nss[band], dyn->rx_nss[band]);
+		break;
+	case QCA_WLAN_VENDOR_ATTR_CONFIG_NUM_TX_CHAINS_2GHZ:
+		band = NSS_CHAINS_BAND_2GHZ;
+		value = QDF_MIN(limits.num_tx_chains[band],
+				dyn->num_tx_chains[band]);
+		break;
+	case QCA_WLAN_VENDOR_ATTR_CONFIG_NUM_RX_CHAINS_2GHZ:
+		band = NSS_CHAINS_BAND_2GHZ;
+		value = QDF_MIN(limits.num_rx_chains[band],
+				dyn->num_rx_chains[band]);
+		break;
+	case QCA_WLAN_VENDOR_ATTR_CONFIG_NUM_TX_CHAINS_5GHZ:
+		band = NSS_CHAINS_BAND_5GHZ;
+		value = QDF_MIN(limits.num_tx_chains[band],
+				dyn->num_tx_chains[band]);
+		break;
+	case QCA_WLAN_VENDOR_ATTR_CONFIG_NUM_RX_CHAINS_5GHZ:
+		band = NSS_CHAINS_BAND_5GHZ;
+		value = QDF_MIN(limits.num_rx_chains[band],
+				dyn->num_rx_chains[band]);
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	if (nla_put_u8(skb, id, value)) {
+		hdd_err("nla_put failure");
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
 /**
  * typedef config_getter_fn - get configuration handler
  * @link_info: Link info pointer in HDD adapter
  * @skb: sk buffer to hold nl80211 attributes
- * @attr: The nl80211 attribute being applied
+ * @id: Request attribute ID
  *
  * Defines the signature of functions in the attribute vtable
  *
@@ -15936,7 +16108,7 @@ static int hdd_get_sta_keepalive_interval(struct wlan_hdd_link_info *link_info,
  */
 typedef int (*config_getter_fn)(struct wlan_hdd_link_info *link_info,
 				struct sk_buff *skb,
-				const struct nlattr *attr);
+				uint32_t id);
 
 /**
  * struct config_getters
@@ -16017,6 +16189,30 @@ static const struct config_getters config_getters[] = {
 	{QCA_WLAN_VENDOR_ATTR_CONFIG_DFS_OWNER_DISABLE,
 	 sizeof(uint8_t),
 	 hdd_get_dfs_owner_disable},
+	{QCA_WLAN_VENDOR_ATTR_CONFIG_TX_NSS_2GHZ,
+	 sizeof(uint8_t),
+	 hdd_get_nss_chains_config},
+	{QCA_WLAN_VENDOR_ATTR_CONFIG_TX_NSS_5GHZ,
+	 sizeof(uint8_t),
+	 hdd_get_nss_chains_config},
+	{QCA_WLAN_VENDOR_ATTR_CONFIG_RX_NSS_2GHZ,
+	 sizeof(uint8_t),
+	 hdd_get_nss_chains_config},
+	{QCA_WLAN_VENDOR_ATTR_CONFIG_RX_NSS_5GHZ,
+	 sizeof(uint8_t),
+	 hdd_get_nss_chains_config},
+	{QCA_WLAN_VENDOR_ATTR_CONFIG_NUM_TX_CHAINS_2GHZ,
+	 sizeof(uint8_t),
+	 hdd_get_nss_chains_config},
+	{QCA_WLAN_VENDOR_ATTR_CONFIG_NUM_TX_CHAINS_5GHZ,
+	 sizeof(uint8_t),
+	 hdd_get_nss_chains_config},
+	{QCA_WLAN_VENDOR_ATTR_CONFIG_NUM_RX_CHAINS_2GHZ,
+	 sizeof(uint8_t),
+	 hdd_get_nss_chains_config},
+	{QCA_WLAN_VENDOR_ATTR_CONFIG_NUM_RX_CHAINS_5GHZ,
+	 sizeof(uint8_t),
+	 hdd_get_nss_chains_config},
 };
 
 /**
@@ -16067,7 +16263,7 @@ static int hdd_get_configuration(struct wlan_hdd_link_info *link_info,
 		hdd_debug("Get wifi configuration %d", id);
 
 		cb = config_getters[i].cb;
-		errno = cb(link_info, skb, attr);
+		errno = cb(link_info, skb, id);
 		if (errno)
 			break;
 	}
@@ -16256,92 +16452,6 @@ invalid:
 	}
 
 	return WLAN_VENDOR_NSS_CHAIN_REQ_INVALID;
-}
-
-/* UP date this to SAP mode as well, to fetch the limits */
-static QDF_STATUS
-hdd_fill_nss_chains_limits(struct wlan_hdd_link_info *link_info,
-			   struct wlan_mlme_nss_chains *nss_chains_limits)
-{
-	QDF_STATUS status;
-	struct hdd_adapter *adapter = link_info->adapter;
-	struct wlan_hdd_link_info *iter_info;
-	uint8_t def_tx_cap_nss, def_rx_cap_nss, def_tx_op_nss, def_rx_op_nss;
-	uint8_t iter_tx_cap_nss, iter_rx_cap_nss;
-	uint8_t iter_tx_op_nss, iter_rx_op_nss;
-	qdf_freq_t def_freq, iter_freq;
-	enum nss_chains_band_info def_band, iter_band;
-	struct wlan_mlme_nss_chains *ini_limits;
-
-	ini_limits = ucfg_mlme_get_ini_vdev_config(link_info->vdev);
-	if (!ini_limits) {
-		hdd_debug("Failed to get INI config for VDEV %d",
-			  link_info->vdev_id);
-		return QDF_STATUS_E_NULL_VALUE;
-	}
-
-	def_freq = wlan_get_operation_chan_freq(link_info->vdev);
-	if (!def_freq) {
-		hdd_debug("Invalid freq for %d", link_info->vdev_id);
-		return QDF_STATUS_E_INVAL;
-	}
-
-	status = wlan_vdev_mlme_get_bss_nss_params(link_info->vdev,
-						   &def_tx_cap_nss,
-						   &def_rx_cap_nss,
-						   &def_tx_op_nss,
-						   &def_rx_op_nss);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		hdd_debug("Failed to fetch NSS for %d", link_info->vdev_id);
-		return status;
-	}
-
-	qdf_mem_copy(nss_chains_limits->num_tx_chains,
-		     ini_limits->num_tx_chains,
-		     sizeof(nss_chains_limits->num_tx_chains));
-	qdf_mem_copy(nss_chains_limits->num_rx_chains,
-		     ini_limits->num_rx_chains,
-		     sizeof(nss_chains_limits->num_rx_chains));
-
-	def_band = wlan_reg_is_24ghz_ch_freq(def_freq) ? NSS_CHAINS_BAND_2GHZ :
-		   NSS_CHAINS_BAND_5GHZ;
-	iter_band = (def_band == NSS_CHAINS_BAND_2GHZ) ? NSS_CHAINS_BAND_5GHZ :
-		    NSS_CHAINS_BAND_2GHZ;
-
-	nss_chains_limits->tx_nss[def_band] = def_tx_cap_nss;
-	nss_chains_limits->rx_nss[def_band] = def_rx_cap_nss;
-	nss_chains_limits->tx_nss[iter_band] = def_tx_cap_nss;
-	nss_chains_limits->rx_nss[iter_band] = def_rx_cap_nss;
-
-	hdd_adapter_for_each_active_link_info(adapter, iter_info) {
-		if (WLAN_HDD_IS_DEFLINK(iter_info))
-			continue;
-
-		/* This will be critical section during link switch */
-		iter_freq = wlan_get_operation_chan_freq(iter_info->vdev);
-		if (!iter_freq)
-			continue;
-
-		iter_band = wlan_reg_is_24ghz_ch_freq(iter_freq) ?
-			    NSS_CHAINS_BAND_2GHZ :
-			    NSS_CHAINS_BAND_5GHZ;
-
-		status = wlan_vdev_mlme_get_bss_nss_params(iter_info->vdev,
-							   &iter_tx_cap_nss,
-							   &iter_rx_cap_nss,
-							   &iter_tx_op_nss,
-							   &iter_rx_op_nss);
-		if (QDF_IS_STATUS_ERROR(status)) {
-			hdd_debug("Failed to fetch NSS for %d",
-				  iter_info->vdev_id);
-			return status;
-		}
-
-		nss_chains_limits->tx_nss[iter_band] = iter_tx_cap_nss;
-		nss_chains_limits->rx_nss[iter_band] = iter_rx_cap_nss;
-	}
-
-	return QDF_STATUS_SUCCESS;
 }
 
 static QDF_STATUS
@@ -18784,6 +18894,7 @@ static int __wlan_hdd_cfg80211_wifi_logger_start(struct wiphy *wiphy,
 	struct nlattr *tb[QCA_WLAN_VENDOR_ATTR_WIFI_LOGGER_START_MAX + 1];
 	struct sir_wifi_start_log start_log = { 0 };
 	mac_handle_t mac_handle;
+	uint32_t enable_ring_buffer;
 
 	hdd_enter_dev(wdev->netdev);
 
@@ -18842,6 +18953,18 @@ static int __wlan_hdd_cfg80211_wifi_logger_start(struct wiphy *wiphy,
 	start_log.is_pktlog_buff_clear = false;
 
 	cds_set_ring_log_level(start_log.ring_id, start_log.verbose_level);
+
+	/* Get enable_ring_buffer INI value */
+	wlan_mlme_get_status_ring_buffer(hdd_ctx->psoc, &enable_ring_buffer);
+
+	/* Check if ring buffer is supported based on INI and verbose level */
+	if (enable_ring_buffer == 2) {
+		if (start_log.verbose_level <= LOG_LEVEL_NORMAL_COLLECT) {
+			hdd_debug("Ring buffer not supported for ring_id: %d, verbose_level: %d",
+				  start_log.ring_id, start_log.verbose_level);
+			return -EOPNOTSUPP;
+		}
+	}
 
 	if (start_log.ring_id == RING_ID_WAKELOCK) {
 		/* Start/stop wakelock events */
@@ -18946,6 +19069,8 @@ static int __wlan_hdd_cfg80211_wifi_logger_get_ring_data(struct wiphy *wiphy,
 	struct net_device *dev = wdev->netdev;
 	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(dev);
 	struct wlan_hdd_link_info *link_info = adapter->deflink;
+	uint32_t enable_ring_buffer;
+	uint32_t verbose_level;
 
 	hdd_debug("Bug report triggered by framework");
 
@@ -18979,6 +19104,23 @@ static int __wlan_hdd_cfg80211_wifi_logger_get_ring_data(struct wiphy *wiphy,
 
 	ring_id = nla_get_u32(
 			tb[QCA_WLAN_VENDOR_ATTR_WIFI_LOGGER_GET_RING_DATA_ID]);
+
+	/* Get enable_ring_buffer INI value */
+	wlan_mlme_get_status_ring_buffer(hdd_ctx->psoc, &enable_ring_buffer);
+
+	/* Check if ring buffer logging is enabled based on INI and
+	 * verbose level
+	 */
+	if (enable_ring_buffer == 2) {
+		/* Get the current verbose level for the ring */
+		verbose_level = cds_get_ring_log_level(ring_id);
+
+		if (verbose_level <= LOG_LEVEL_NORMAL_COLLECT) {
+			hdd_debug("Ring buffers are not enabled for ring_id: %d",
+				  ring_id);
+			return -EINVAL;
+		}
+	}
 
 	if (ring_id == RING_ID_PER_PACKET_STATS) {
 		wlan_logging_set_per_pkt_stats();
@@ -21131,7 +21273,8 @@ __wlan_hdd_cfg80211_sap_configuration_set(struct wiphy *wiphy,
 					ap_ctx->sap_config.ch_width_orig;
 		ap_ctx->bss_stop_reason = BSS_STOP_DUE_TO_VENDOR_CONFIG_CHAN;
 
-		if (sap_phymode_is_eht(ap_ctx->sap_config.SapHw_mode))
+		if (sap_phymode_is_eht(ap_ctx->sap_config.SapHw_mode) ||
+		    sap_phymode_is_uhr(ap_ctx->sap_config.SapHw_mode))
 			wlan_reg_set_create_punc_bitmap(
 				&ap_ctx->sap_config.ch_params, true);
 		wlan_reg_set_channel_params_for_pwrmode(
@@ -28033,6 +28176,44 @@ static void wlan_hdd_update_iface_combination(struct hdd_context *hdd_ctx,
 					 wiphy->iface_combinations);
 }
 
+#if defined(WLAN_FEATURE_NAN) && defined(FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE)
+/**
+ * wlan_hdd_set_nan_cap() - set NAN capabilities in wiphy structure
+ * @hdd_ctx: HDD context
+ *
+ * Return: void
+ */
+static void wlan_hdd_set_nan_cap(struct hdd_context *hdd_ctx)
+{
+	struct wiphy_nan_capa *nan_caps;
+	struct nan_capabilities caps = {0};
+	QDF_STATUS status;
+	uint32_t size;
+
+	if (!ucfg_nan_is_fw_support_standard_mode(hdd_ctx->psoc)) {
+		hdd_debug("NAN standard mode not supported");
+		return;
+	}
+
+	nan_caps = &hdd_ctx->wiphy->nan_capa;
+	status = nan_get_device_caps(hdd_ctx->psoc, &caps);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_err("Failed to get NAN device capabilities");
+		return;
+	}
+
+	nan_caps->flags = caps.flags;
+	nan_caps->op_mode = caps.op_mode;
+	nan_caps->n_antennas = caps.n_antennas;
+	nan_caps->max_channel_switch_time = caps.max_channel_switch_time;
+	nan_caps->dev_capabilities = caps.dev_capabilities;
+}
+#else
+static inline void wlan_hdd_set_nan_cap(struct hdd_context *hdd_ctx)
+{
+}
+#endif
+
 /*
  * In this function, wiphy structure is updated after QDF
  * initialization. In wlan_hdd_cfg80211_init, only the
@@ -28118,6 +28299,7 @@ void wlan_hdd_update_wiphy(struct hdd_context *hdd_ctx)
 	if (wlan_hdd_check_probe_peer_feature(hdd_ctx->psoc))
 		wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_PROBE_AP);
 #endif
+	wlan_hdd_set_nan_cap(hdd_ctx);
 }
 
 /**
@@ -34661,12 +34843,33 @@ static void wlan_hdd_fill_subband_scan_info(struct hdd_context *hdd_ctx,
 		hdd_debug("vdev %d :assoc freq %d sec_2g_freq:%d, bw %d",
 			  info->subband_info.vdev_id, info->freq,
 			  sec_2g_freq, scanned_ch_width);
+		/*
+		 * sec_2g_freq is the center freq of the 40 MHz channel
+		 * (cfreq0), not the secondary 20 MHz sub-channel center.
+		 * The two 20 MHz sub-channels are BW_20_MHZ apart from
+		 * each other, centered around sec_2g_freq. Compute the
+		 * actual secondary sub-channel as primary +/- BW_20_MHZ.
+		 */
 		if (info->freq > sec_2g_freq) {
-			start_freq = sec_2g_freq;
+			/* HT40-: secondary sub-channel is below primary */
+			start_freq = info->freq - BW_20_MHZ;
+			if (start_freq < WLAN_REG_MIN_24GHZ_CHAN_FREQ) {
+				mlme_debug("vdev %d: Invalid start_freq %d for freq %d",
+					   info->subband_info.vdev_id,
+					   start_freq, info->freq);
+				return;
+			}
 			end_freq = info->freq;
 		} else {
 			start_freq = info->freq;
-			end_freq = sec_2g_freq;
+			/* HT40+: secondary sub-channel is above primary */
+			end_freq = info->freq + BW_20_MHZ;
+			if (end_freq > WLAN_REG_MAX_24GHZ_CHAN_FREQ) {
+				mlme_debug("vdev %d: Invalid end_freq %d for freq %d",
+					   info->subband_info.vdev_id,
+					   end_freq, info->freq);
+				return;
+			}
 		}
 	} else {
 		range = wlan_reg_get_bonded_chan_entry(info->freq,

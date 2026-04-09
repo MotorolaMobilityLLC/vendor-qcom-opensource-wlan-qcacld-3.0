@@ -571,6 +571,10 @@ config FEATURE_TSO
 	bool "Enable TCP Segmentation Offload"
 	default n
 
+config DP_FEATURE_USO
+	bool "Enable UDP Segmentation Offload"
+	default n
+
 config FEATURE_DAL_DP_SUPPORT
 	bool "enable FEATURE_DAL_DP_SUPPORT"
 	default n
@@ -1566,6 +1570,10 @@ config WLAN_FEATURE_DISA
 
 config WLAN_FEATURE_DP_BUS_BANDWIDTH
 	bool "Enable WLAN_FEATURE_DP_BUS_BANDWIDTH"
+	default n
+
+config WLAN_DP_BUS_BW_FAST_TPUT_LEVEL
+	bool "Enable WLAN_DP_BUS_BW_FAST_TPUT_LEVEL"
 	default n
 
 config WLAN_FEATURE_DP_CFG_EVENT_HISTORY
@@ -3223,4 +3231,8 @@ config HIF_LARGE_CE_RING_HISTORY
 	int "Enable HIF_LARGE_CE_RING_HISTORY"
 	default 8192
 endif
+config WLAN_TAS_SYSFS
+	bool "Enable TAS sysfs"
+	default n
+
 endif # QCA_CLD_WLAN

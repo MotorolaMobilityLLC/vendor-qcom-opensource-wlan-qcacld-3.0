@@ -1494,12 +1494,6 @@ QDF_STATUS ucfg_disable_nan_discovery(struct wlan_objmgr_psoc *psoc,
 
 	ucfg_nan_cleanup_all_ndps(psoc);
 
-	status = nan_wait_for_peer_migration_complete(psoc, vdev_id);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		nan_err("Failed waiting for peer migration : %u", status);
-		return status;
-	}
-
 	nan_req = qdf_mem_malloc(sizeof(*nan_req) + data_len);
 	if (!nan_req)
 		return -ENOMEM;
@@ -1511,6 +1505,15 @@ QDF_STATUS ucfg_disable_nan_discovery(struct wlan_objmgr_psoc *psoc,
 	if (data_len && data) {
 		nan_req->params.request_data_len = data_len;
 		qdf_mem_copy(nan_req->params.request_data, data, data_len);
+	}
+
+	if (!ucfg_nan_is_vdev_creation_allowed(psoc))
+		goto nan_disable;
+
+	status = nan_wait_for_peer_migration_complete(psoc, vdev_id);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		nan_err("Failed waiting for peer migration : %u", status);
+		goto end;
 	}
 
 	if (cds_is_driver_recovering()) {
@@ -1525,6 +1528,7 @@ QDF_STATUS ucfg_disable_nan_discovery(struct wlan_objmgr_psoc *psoc,
 		}
 	}
 
+nan_disable:
 	status = ucfg_nan_discovery_req(nan_req, NAN_DISABLE_REQ);
 
 	if (QDF_IS_STATUS_SUCCESS(status))
@@ -1880,3 +1884,10 @@ ucfg_nan_cache_disable_req_info(struct wlan_objmgr_psoc *psoc, uint8_t value)
 {
 	return nan_cache_disable_req_info(psoc, value);
 }
+
+#if defined(FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE) && defined(WLAN_FEATURE_NAN)
+bool ucfg_nan_is_fw_support_standard_mode(struct wlan_objmgr_psoc *psoc)
+{
+	return nan_is_fw_support_standard_mode(psoc);
+}
+#endif /* FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE && WLAN_FEATURE_NAN */

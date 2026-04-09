@@ -147,6 +147,7 @@
 #include "enet.h"
 #include <cdp_txrx_cmn_struct.h>
 #include "wlan_hdd_sysfs.h"
+#include "wlan_hdd_sysfs_tas.h"
 #include "wlan_disa_ucfg_api.h"
 #include "wlan_disa_obj_mgmt_api.h"
 #include "wlan_action_oui_ucfg_api.h"
@@ -364,6 +365,7 @@ static qdf_wake_lock_t wlan_wake_lock;
 
 #define MAX_PDEV_PRE_ENABLE_PARAMS 8
 #define FTM_MAX_PDEV_PARAMS 1
+#define MAX_PDEV_TAS_FW_PARAMS 1
 
 #define WOW_MAX_FILTER_LISTS 1
 #define WOW_MAX_FILTERS_PER_LIST 4
@@ -1420,11 +1422,6 @@ static void wlan_hdd_set_nan_if_type(struct hdd_adapter *adapter)
 {
 	adapter->wdev.iftype = NL80211_IFTYPE_NAN;
 }
-
-static bool wlan_hdd_is_vdev_creation_allowed(struct wlan_objmgr_psoc *psoc)
-{
-	return ucfg_nan_is_vdev_creation_allowed(psoc);
-}
 #else
 static QDF_STATUS wlan_hdd_convert_nan_type(enum nl80211_iftype nl_type,
 					    enum QDF_OPMODE *out_qdf_type)
@@ -1442,17 +1439,18 @@ static QDF_STATUS wlan_hdd_convert_nan_qdf_mode_to_nl_type(
 static void wlan_hdd_set_nan_if_type(struct hdd_adapter *adapter)
 {
 }
-
-static bool wlan_hdd_is_vdev_creation_allowed(struct wlan_objmgr_psoc *psoc)
-{
-	return false;
-}
 #endif
 
 QDF_STATUS hdd_nl_to_qdf_iface_type(enum nl80211_iftype nl_type,
 				    enum QDF_OPMODE *out_qdf_type)
 {
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
+	struct hdd_context *hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
+
+	if (!hdd_ctx) {
+		hdd_err("hdd ctx is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
 
 	switch (nl_type) {
 	case NL80211_IFTYPE_AP:
@@ -1479,6 +1477,12 @@ QDF_STATUS hdd_nl_to_qdf_iface_type(enum nl80211_iftype nl_type,
 	case NL80211_IFTYPE_WDS:
 		*out_qdf_type = QDF_WDS_MODE;
 		break;
+	case NL80211_IFTYPE_NAN:
+		if (ucfg_nan_is_fw_support_standard_mode(hdd_ctx->psoc)) {
+			*out_qdf_type = QDF_NAN_DISC_MODE;
+			break;
+		}
+		fallthrough;
 	default:
 		status = wlan_hdd_convert_nan_type(nl_type, out_qdf_type);
 		if (QDF_IS_STATUS_SUCCESS(status))
@@ -6665,8 +6669,11 @@ hdd_link_switch_vdev_mac_addr_update(int32_t ieee_old_link_id,
 
 	hdd_adapter_update_mlo_mgr_mac_addr(adapter);
 	sme_vdev_set_data_tx_callback(vdev);
-	ucfg_pmo_del_wow_pattern(vdev);
-	ucfg_pmo_register_wow_default_patterns(vdev);
+
+	if (!mlo_mgr_optimized_link_switch_in_progress(hdd_ctx->psoc, vdev)) {
+		ucfg_pmo_del_wow_pattern(vdev);
+		ucfg_pmo_register_wow_default_patterns(vdev);
+	}
 
 release_ref:
 	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_ID);
@@ -7795,7 +7802,16 @@ hdd_alloc_station_adapter(struct hdd_context *hdd_ctx, tSirMacAddr mac_addr,
 	dev->ieee80211_ptr = &adapter->wdev;
 	dev->tx_queue_len = HDD_NETDEV_TX_QUEUE_LEN;
 	adapter->wdev.wiphy = hdd_ctx->wiphy;
-	adapter->wdev.netdev = dev;
+
+	if (ucfg_nan_is_fw_support_standard_mode(hdd_ctx->psoc) &&
+	    session_type == QDF_NAN_DISC_MODE) {
+		adapter->wdev.netdev = NULL;
+		qdf_mem_copy(adapter->wdev.address, mac_addr,
+			     sizeof(tSirMacAddr));
+	} else {
+		adapter->wdev.netdev = dev;
+	}
+
 	qdf_status = ucfg_mlme_cfg_get_wlm_level(hdd_ctx->psoc, &latency_level);
 	if (QDF_IS_STATUS_ERROR(qdf_status)) {
 		hdd_debug("Can't get latency level");
@@ -10099,10 +10115,15 @@ struct hdd_adapter *hdd_open_adapter(struct hdd_context *hdd_ctx,
 
 		ndev = adapter->dev;
 
-		status = ucfg_dp_create_intf(hdd_ctx->psoc, &adapter->mac_addr,
-					     (qdf_netdev_t)adapter->dev);
-		if (QDF_IS_STATUS_ERROR(status))
-			goto err_free_netdev;
+		if (session_type != QDF_NAN_DISC_MODE ||
+		    !ucfg_nan_is_fw_support_standard_mode(hdd_ctx->psoc)) {
+			status = ucfg_dp_create_intf(
+						hdd_ctx->psoc,
+						&adapter->mac_addr,
+						(qdf_netdev_t)adapter->dev);
+			if (QDF_IS_STATUS_ERROR(status))
+				goto err_free_netdev;
+		}
 
 		if (QDF_P2P_CLIENT_MODE == session_type)
 			adapter->wdev.iftype = NL80211_IFTYPE_P2P_CLIENT;
@@ -10118,6 +10139,9 @@ struct hdd_adapter *hdd_open_adapter(struct hdd_context *hdd_ctx,
 
 		adapter->device_mode = session_type;
 
+		if (session_type == QDF_NAN_DISC_MODE &&
+		    ucfg_nan_is_fw_support_standard_mode(hdd_ctx->psoc))
+			goto update_adapter;
 
 		/*
 		 * Workqueue which gets scheduled in IPv4 notification
@@ -10240,6 +10264,7 @@ struct hdd_adapter *hdd_open_adapter(struct hdd_context *hdd_ctx,
 		return NULL;
 	}
 
+update_adapter:
 	hdd_adapter_init_link_info(adapter);
 	hdd_adapter_enable_links(adapter, params);
 
@@ -10766,6 +10791,38 @@ static void hdd_reset_ies_on_sap_stop(struct wlan_hdd_link_info *link_info)
 	wlan_hdd_reset_prob_rspies(link_info);
 }
 
+#if defined(WLAN_FEATURE_NAN) && defined(FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE)
+/**
+ * wlan_hdd_nan_is_standard_mode() - check whether NAN standard mode is
+ * supported by FW or not.
+ * @adapter: pointer to adapter object
+ *
+ * Return: true if NAN standard mode supported by FW otherwise false
+ */
+static bool wlan_hdd_nan_is_standard_mode(struct hdd_adapter *adapter)
+{
+	struct hdd_context *hdd_ctx = adapter->hdd_ctx;
+
+	if (!hdd_ctx) {
+		hdd_err("HDD ctx is null");
+		return false;
+	}
+
+	if (adapter->device_mode != QDF_NAN_DISC_MODE)
+		return false;
+
+	if (!ucfg_nan_is_fw_support_standard_mode(hdd_ctx->psoc))
+		return false;
+
+	return true;
+}
+#else
+static inline bool wlan_hdd_nan_is_standard_mode(struct hdd_adapter *adapter)
+{
+	return false;
+}
+#endif
+
 static void hdd_stop_station_adapter(struct hdd_adapter *adapter)
 {
 	struct wlan_objmgr_vdev *vdev;
@@ -10807,7 +10864,9 @@ static void hdd_stop_station_adapter(struct hdd_adapter *adapter)
 	}
 
 	hdd_adapter_deregister_fc(adapter);
-	hdd_cancel_ip_notifier_work(adapter);
+
+	if (!wlan_hdd_nan_is_standard_mode(adapter))
+		hdd_cancel_ip_notifier_work(adapter);
 }
 
 static int
@@ -11093,9 +11152,12 @@ QDF_STATUS hdd_stop_adapter_ext(struct hdd_context *hdd_ctx,
 	hdd_flush_scan_block_work(adapter);
 	wlan_hdd_cfg80211_scan_block(adapter);
 	hdd_debug("vdev %d Disabling queues", adapter->deflink->vdev_id);
-	wlan_hdd_netif_queue_control(adapter,
-				     WLAN_STOP_ALL_NETIF_QUEUE_N_CARRIER,
-				     WLAN_CONTROL_PATH);
+
+	if (!wlan_hdd_nan_is_standard_mode(adapter))
+		wlan_hdd_netif_queue_control(
+					adapter,
+					WLAN_STOP_ALL_NETIF_QUEUE_N_CARRIER,
+					WLAN_CONTROL_PATH);
 
 	switch (adapter->device_mode) {
 	case QDF_STA_MODE:
@@ -11288,6 +11350,8 @@ void hdd_set_netdev_flags(struct hdd_adapter *adapter)
 
 	if (cdp_cfg_get(soc, cfg_dp_tso_enable) && enable_csum) {
 		adapter->dev->features |= TSO_FEATURE_FLAGS;
+		if (cdp_cfg_get(soc, cfg_dp_uso_enable))
+			adapter->dev->features |= USO_FEATURE_FLAGS;
 		adapter->tso_csum_feature_enabled = 1;
 	}
 
@@ -17194,6 +17258,27 @@ static inline void hdd_txrx_populate_cds_config(struct cds_config_info
 }
 #endif
 
+#ifdef FEATURE_SNR_STATS
+/**
+ * hdd_update_cds_config_snr_stats() - Update CDS config with SNR stats setting
+ * @hdd_ctx: HDD Context
+ * @cds_cfg: pointer to CDS config info
+ *
+ * Return: None
+ */
+static void hdd_update_cds_config_snr_stats(struct hdd_context *hdd_ctx,
+					    struct cds_config_info *cds_cfg)
+{
+	cds_cfg->enable_snr_stats_report =
+		ucfg_cp_stats_is_snr_stats_report_cfg_enable(hdd_ctx->psoc);
+}
+#else
+static void hdd_update_cds_config_snr_stats(struct hdd_context *hdd_ctx,
+					    struct cds_config_info *cds_cfg)
+{
+}
+#endif /* FEATURE_SNR_STATS */
+
 /**
  * hdd_update_cds_config() - API to update cds configuration parameters
  * @hdd_ctx: HDD Context
@@ -17287,6 +17372,7 @@ static int hdd_update_cds_config(struct hdd_context *hdd_ctx)
 	cds_cfg->enable_bcn_rssi_history_report =
 		ucfg_cp_stats_is_bcn_rssi_history_report_cfg_enable(
 								hdd_ctx->psoc);
+	hdd_update_cds_config_snr_stats(hdd_ctx, cds_cfg);
 	cds_init_ini_config(cds_cfg);
 	return 0;
 
@@ -18442,6 +18528,8 @@ static int hdd_features_init(struct hdd_context *hdd_ctx)
 					       DEFAULT_KEYMGMT_6G_MASK);
 	}
 
+	hdd_send_tas_mode(hdd_ctx);
+
 	status = ucfg_mlme_is_standard_6ghz_conn_policy_enabled(hdd_ctx->psoc,
 							&std_6ghz_conn_policy);
 
@@ -18572,8 +18660,8 @@ static void hdd_v2_flow_pool_unmap(int vdev_id)
 	}
 
 	if (wlan_vdev_mlme_is_mlo_link_switch_in_progress(vdev)) {
-		hdd_info("vdev:%d Link switch is ongoing do not invoke flow pool unmap",
-			 vdev_id);
+		hdd_debug("vdev:%d Link switch is ongoing do not invoke flow pool unmap",
+			  vdev_id);
 		goto release_ref;
 	}
 
@@ -19269,7 +19357,7 @@ QDF_STATUS hdd_open_adapter_no_trans(struct hdd_context *hdd_ctx,
 		goto destroy_sync;
 	}
 
-	osif_vdev_sync_register(adapter->dev, vdev_sync);
+	osif_vdev_sync_register(adapter->dev, &adapter->wdev, vdev_sync);
 
 	return QDF_STATUS_SUCCESS;
 
@@ -19420,6 +19508,67 @@ hdd_adapter_open_set_max_active_links(struct hdd_adapter_create_param *params)
 }
 #endif
 
+#ifndef FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE
+#if defined(WLAN_FEATURE_NAN) && \
+	   (KERNEL_VERSION(4, 9, 0) <= LINUX_VERSION_CODE)
+/**
+ * wlan_hdd_is_vdev_creation_allowed() - wrapper API for function
+ * "ucfg_nan_is_vdev_creation_allowed"
+ *
+ * @psoc: PSOC object
+ *
+ * Return: true if NAN VDEV creation is allowed otherwise false.
+ */
+static bool wlan_hdd_is_vdev_creation_allowed(struct wlan_objmgr_psoc *psoc)
+{
+	return ucfg_nan_is_vdev_creation_allowed(psoc);
+}
+#else
+static bool wlan_hdd_is_vdev_creation_allowed(struct wlan_objmgr_psoc *psoc)
+{
+	return false;
+}
+#endif
+
+/**
+ * hdd_open_nan_interface - Open NAN interface
+ * @hdd_ctx: HDD context
+ *
+ * This function open NAN interface when NAN standard mode is not supported.
+ * When NAN standard mode is supported, kernel will add NAN interface with help
+ * of add virtual interface operation.
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+hdd_open_nan_interface(struct hdd_context *hdd_ctx)
+{
+	uint8_t *mac_addr;
+	struct hdd_adapter_create_param params = {0};
+	QDF_STATUS status;
+
+	if (!wlan_hdd_is_vdev_creation_allowed(hdd_ctx->psoc))
+		return QDF_STATUS_SUCCESS;
+
+	mac_addr = wlan_hdd_get_intf_addr(hdd_ctx, QDF_NAN_DISC_MODE);
+	if (!mac_addr)
+		return QDF_STATUS_E_NULL_VALUE;
+
+	status = hdd_open_adapter_no_trans(hdd_ctx, QDF_NAN_DISC_MODE,
+					   "wifi-aware%d", mac_addr, &params);
+	if (QDF_IS_STATUS_ERROR(status))
+		wlan_hdd_release_intf_addr(hdd_ctx, mac_addr);
+
+	return status;
+}
+#else
+static inline QDF_STATUS
+hdd_open_nan_interface(struct hdd_context *hdd_ctx)
+{
+	return QDF_STATUS_SUCCESS;
+}
+#endif
+
 static QDF_STATUS
 hdd_open_adapters_for_mission_mode(struct hdd_context *hdd_ctx)
 {
@@ -19464,20 +19613,13 @@ hdd_open_adapters_for_mission_mode(struct hdd_context *hdd_ctx)
 	 * Create separate interface (wifi-aware0) for NAN. All NAN commands
 	 * should go on this new interface.
 	 */
-	if (wlan_hdd_is_vdev_creation_allowed(hdd_ctx->psoc)) {
-		qdf_mem_zero(&params, sizeof(params));
-		mac_addr = wlan_hdd_get_intf_addr(hdd_ctx, QDF_NAN_DISC_MODE);
-		if (!mac_addr)
+	if (!ucfg_nan_is_fw_support_standard_mode(hdd_ctx->psoc)) {
+		hdd_debug("NAN standard mode not supported");
+		status = hdd_open_nan_interface(hdd_ctx);
+		if (QDF_IS_STATUS_ERROR(status))
 			goto err_close_adapters;
-
-		status = hdd_open_adapter_no_trans(hdd_ctx, QDF_NAN_DISC_MODE,
-						   "wifi-aware%d", mac_addr,
-						   &params);
-		if (status) {
-			wlan_hdd_release_intf_addr(hdd_ctx, mac_addr);
-			goto err_close_adapters;
-		}
 	}
+
 	/* Open 802.11p Interface */
 	if (dot11p_mode == CFG_11P_CONCURRENT) {
 		status = hdd_open_ocb_interface(hdd_ctx);
@@ -20023,6 +20165,9 @@ int hdd_register_cb(struct hdd_context *hdd_ctx)
 	sme_register_set_disconnect_cb(mac_handle,
 				       hdd_set_disconnect_link_info_cb);
 
+	sme_register_sap_channel_bw_update_cb(mac_handle,
+					      hdd_sap_channel_bw_update_cb);
+
 	status = wma_register_qos_null_hdd_cb(wlan_hdd_qos_null_tx_compl_cb,
 					      hdd_ctx);
 	if (QDF_IS_STATUS_ERROR(status))
@@ -20056,6 +20201,8 @@ void hdd_deregister_cb(struct hdd_context *hdd_ctx)
 	mac_handle = hdd_ctx->mac_handle;
 
 	sme_deregister_disconnect_cb(mac_handle);
+
+	sme_deregister_sap_channel_bw_update_cb(mac_handle);
 
 	sme_deregister_ssr_on_pagefault_cb(mac_handle);
 
@@ -24275,6 +24422,35 @@ void hdd_set_disconnect_link_info_cb(uint8_t vdev_id, bool is_disconnect_sent)
 		  is_disconnect_sent);
 }
 
+void hdd_sap_channel_bw_update_cb(uint8_t vdev_id)
+{
+	struct hdd_adapter *adapter;
+	struct wlan_hdd_link_info *link_info;
+	struct hdd_context *hdd_ctx;
+
+	hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
+	if (!hdd_ctx) {
+		hdd_err("HDD CTX is NULL");
+		return;
+	}
+
+	link_info = hdd_get_link_info_by_vdev(hdd_ctx, vdev_id);
+	if (!link_info) {
+		hdd_err("Link info is NULL for vdev_id %d", vdev_id);
+		return;
+	}
+
+	adapter = link_info->adapter;
+	if (!adapter || adapter->device_mode != QDF_SAP_MODE) {
+		hdd_err("adapter is NULL or not sap mode");
+		return;
+	}
+
+	hdd_debug("Notify hostapd vdev_id %d channel bw change", vdev_id);
+	link_info->ch_chng_info.ch_chng_type = CHAN_SWITCH_COMPLETE_NOTIFY;
+	qdf_sched_work(0, &link_info->ch_chng_info.chan_change_notify_work);
+}
+
 #ifdef WLAN_FEATURE_11BE_MLO_ADV_FEATURE
 bool
 wlan_hdd_is_link_switch_in_progress(struct wlan_hdd_link_info *link_info)
@@ -24460,6 +24636,48 @@ static int timer_multiplier_set_handler(const char *kmessage,
 
 	return 0;
 }
+
+#if defined(WLAN_SYSFS) && defined(WLAN_TAS_SYSFS)
+int hdd_send_tas_mode(struct hdd_context *hdd_ctx)
+{
+	QDF_STATUS ret;
+	struct dev_set_param setparam[MAX_PDEV_TAS_FW_PARAMS] = { };
+	uint8_t index = 0;
+
+	if (!hdd_ctx) {
+		hdd_err("Invalid HDD context");
+		return -EINVAL;
+	}
+
+	if (!hdd_ctx->tas_send_to_fw)
+		return 0;
+
+	/* Send TAS mode configuration to firmware */
+	ret = mlme_check_index_setparam(setparam,
+					wmi_pdev_param_set_tas_mode,
+					hdd_ctx->tas_enabled, index++,
+					MAX_PDEV_TAS_FW_PARAMS);
+	if (QDF_IS_STATUS_ERROR(ret)) {
+		hdd_err("Failed to set TAS mode param, tas_enabled: %d",
+			hdd_ctx->tas_enabled);
+		return -EINVAL;
+	}
+
+	/* Send the parameter to firmware */
+	ret = sme_send_multi_pdev_vdev_set_params(MLME_PDEV_SETPARAM,
+						  WMI_PDEV_ID_SOC, setparam,
+						  index);
+	if (QDF_IS_STATUS_ERROR(ret)) {
+		hdd_err("Failed to send TAS mode param to FW, ret: %d", ret);
+		return -EINVAL;
+	}
+
+	hdd_info("TAS mode configuration successfully sent to FW: %s",
+		 hdd_ctx->tas_enabled ? "ENABLED" : "DISABLED");
+
+	return 0;
+}
+#endif
 
 static const struct kernel_param_ops timer_multiplier_ops = {
 	.get = timer_multiplier_get_handler,

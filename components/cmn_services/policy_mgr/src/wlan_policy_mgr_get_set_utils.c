@@ -53,6 +53,7 @@
 #include "wlan_crypto_global_api.h"
 #include "wlan_mlo_mgr_roam.h"
 #include "wlan_cm_api.h"
+#include <wlan_vdev_mgr_utils_api.h>
 
 /* invalid channel id. */
 #define INVALID_CHANNEL_ID 0
@@ -310,6 +311,72 @@ policy_mgr_get_dfs_sta_sap_go_scc_movement(struct wlan_objmgr_psoc *psoc,
 	*move_sap_go_first = pm_ctx->cfg.move_sap_go_1st_on_dfs_sta_csa;
 
 	return QDF_STATUS_SUCCESS;
+}
+
+void policy_mgr_trigger_deferred_sap_restart(struct wlan_objmgr_psoc *psoc,
+					     uint32_t vdev_id,
+					     bool is_roam)
+{
+	struct wlan_objmgr_vdev *vdev;
+	bool is_acs_mode = false;
+	bool is_host_4way_hs_supported = false;
+
+	is_host_4way_hs_supported =
+		wlan_psoc_nif_fw_ext2_cap_get(psoc,
+					      WLAN_ROAM_4WAY_HS_OFFLOAD_DISABLE);
+	if (!is_host_4way_hs_supported)
+		return;
+
+	if (!is_roam)
+		return;
+
+	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
+						    WLAN_POLICY_MGR_ID);
+	if (vdev) {
+		is_acs_mode = wlan_util_vdev_mgr_get_acs_mode_for_vdev(vdev);
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_POLICY_MGR_ID);
+	}
+
+	policy_mgr_debug("vdev %d, deferred SAP restart after key install",
+			 vdev_id);
+
+	policy_mgr_check_concurrent_intf_and_restart_sap(psoc,
+							 is_acs_mode);
+}
+
+bool policy_mgr_is_roamed_eapol_in_progress(struct wlan_objmgr_psoc *psoc)
+{
+	struct policy_mgr_psoc_priv_obj *pm_ctx;
+	uint32_t i;
+	enum policy_mgr_con_mode mode;
+	uint8_t vdev_id;
+	bool roam_in_progress = false;
+
+	pm_ctx = policy_mgr_get_context(psoc);
+	if (!pm_ctx) {
+		policy_mgr_err("Invalid context");
+		return false;
+	}
+
+	qdf_mutex_acquire(&pm_ctx->qdf_conc_list_lock);
+	for (i = 0; i < MAX_NUMBER_OF_CONC_CONNECTIONS; i++) {
+		mode = pm_conc_connection_list[i].mode;
+		if (mode != PM_STA_MODE)
+			continue;
+
+		vdev_id = pm_conc_connection_list[i].vdev_id;
+		if (MLME_IS_ROAMING_IN_PROG(psoc, vdev_id) ||
+		    MLME_IS_ROAM_SYNCH_IN_PROGRESS(psoc, vdev_id)) {
+			policy_mgr_debug("vdev %d roaming in progress",
+					 vdev_id);
+			roam_in_progress = true;
+			break;
+		}
+	}
+
+	qdf_mutex_release(&pm_ctx->qdf_conc_list_lock);
+
+	return roam_in_progress;
 }
 
 bool
@@ -12964,6 +13031,86 @@ bool policy_mgr_is_force_scc(struct wlan_objmgr_psoc *psoc)
 		QDF_MCC_TO_SCC_SWITCH_FORCE_PREFERRED_WITHOUT_DISCONNECTION) ||
 		(pm_ctx->cfg.mcc_to_scc_switch ==
 		QDF_MCC_TO_SCC_WITH_SAME_LOWER_BAND_MCC_WITH_HIGHER_BAND));
+}
+
+bool policy_mgr_is_sap_target_freq_mcc_with_sta(struct wlan_objmgr_psoc *psoc,
+						uint8_t vdev_id,
+						qdf_freq_t ch_freq)
+{
+	enum policy_mgr_con_mode vdev_mode;
+	uint8_t sta_id_list[MAX_NUMBER_OF_CONC_CONNECTIONS] = {0};
+	uint32_t sta_freq_list[MAX_NUMBER_OF_CONC_CONNECTIONS] = {0};
+	uint32_t sta_cnt, idx;
+
+	if (!policy_mgr_is_hw_dbs_capable(psoc))
+		return false;
+
+	if (wlan_nan_is_disc_active(psoc))
+		return false;
+
+	if (!policy_mgr_is_force_scc(psoc))
+		return false;
+
+	vdev_mode = policy_mgr_get_mode_by_vdev_id(psoc, vdev_id);
+	if (vdev_mode != PM_SAP_MODE && vdev_mode != PM_P2P_GO_MODE)
+		return false;
+
+	sta_cnt = policy_mgr_get_mode_specific_conn_info(psoc, sta_freq_list,
+							 sta_id_list,
+							 PM_STA_MODE);
+	if (sta_cnt >= MAX_NUMBER_OF_CONC_CONNECTIONS) {
+		policy_mgr_debug("sta count %d", sta_cnt);
+		return false;
+	}
+
+	if (!sta_cnt)
+		return false;
+
+	if (policy_mgr_is_current_hwmode_dbs(psoc)) {
+		for (idx = 0; idx < sta_cnt; idx++) {
+			if (sta_freq_list[idx] == ch_freq)
+				return false;
+
+			if (policy_mgr_2_freq_same_mac_in_dbs(
+						psoc,
+						sta_freq_list[idx],
+						ch_freq)) {
+				policy_mgr_debug("%d(sta) and %d is MCC in dbs",
+						 sta_freq_list[idx], ch_freq);
+				return true;
+			}
+		}
+	} else if (policy_mgr_is_current_hwmode_sbs(psoc)) {
+		for (idx = 0; idx < sta_cnt; idx++) {
+			if (sta_freq_list[idx] == ch_freq)
+				return false;
+
+			if (policy_mgr_2_freq_same_mac_in_sbs(
+						psoc,
+						sta_freq_list[idx],
+						ch_freq)) {
+				policy_mgr_debug("%d(sta) and %d is MCC in sbs",
+						 sta_freq_list[idx], ch_freq);
+				return true;
+			}
+		}
+	} else {
+		for (idx = 0; idx < sta_cnt; idx++) {
+			if (sta_freq_list[idx] == ch_freq)
+				return false;
+
+			if (policy_mgr_2_freq_always_on_same_mac(
+						psoc,
+						sta_freq_list[idx],
+						ch_freq)) {
+				policy_mgr_debug("%d(sta) and %d is MCC in smm",
+						 sta_freq_list[idx], ch_freq);
+				return true;
+			}
+		}
+	}
+
+	return false;
 }
 
 bool policy_mgr_is_sap_allowed_on_dfs_freq(struct wlan_objmgr_pdev *pdev,
