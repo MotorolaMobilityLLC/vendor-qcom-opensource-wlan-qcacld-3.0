@@ -85,4 +85,8 @@ QDF_STATUS wlan_dbam_psoc_enable(struct wlan_objmgr_psoc *psoc);
  */
 QDF_STATUS wlan_dbam_psoc_disable(struct wlan_objmgr_psoc *psoc);
 #endif /* WLAN_FEATURE_DBAM_CONFIG */
+
+QDF_STATUS
+wlan_coex_psoc_get_btc_chain_mode(struct wlan_objmgr_psoc *psoc,
+				  enum coex_btc_chain_mode *val);
 #endif

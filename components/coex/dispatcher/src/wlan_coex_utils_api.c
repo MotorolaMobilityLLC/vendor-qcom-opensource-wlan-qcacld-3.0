@@ -145,3 +145,10 @@ QDF_STATUS wlan_dbam_psoc_disable(struct wlan_objmgr_psoc *psoc)
 	return wlan_dbam_detach(psoc);
 }
 #endif
+
+QDF_STATUS
+wlan_coex_psoc_get_btc_chain_mode(struct wlan_objmgr_psoc *psoc,
+				  enum coex_btc_chain_mode *val)
+{
+	return coex_psoc_get_btc_chain_mode(psoc, val);
+}

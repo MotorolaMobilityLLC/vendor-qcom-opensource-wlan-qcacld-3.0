@@ -185,8 +185,8 @@ wlan_coex_psoc_set_btc_chain_mode(struct wlan_objmgr_psoc *psoc,
 }
 
 QDF_STATUS
-wlan_coex_psoc_get_btc_chain_mode(struct wlan_objmgr_psoc *psoc,
-				  enum coex_btc_chain_mode *val)
+coex_psoc_get_btc_chain_mode(struct wlan_objmgr_psoc *psoc,
+			     enum coex_btc_chain_mode *val)
 {
 	struct coex_psoc_obj *coex_obj;
 
