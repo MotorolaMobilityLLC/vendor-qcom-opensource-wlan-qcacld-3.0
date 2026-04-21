@@ -557,6 +557,36 @@ void nan_regiser_ndp_update_peer_bw_cb(struct nan_psoc_priv_obj *psoc_obj,
 }
 #endif
 
+#if defined(WLAN_FEATURE_NAN) && defined(FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE)
+static
+void nan_regiser_dw_notif_cb(struct nan_psoc_priv_obj *psoc_obj,
+			     struct nan_callbacks *cb_obj)
+{
+
+	psoc_obj->cb_obj.os_if_nan_next_dw_notif_handler =
+				cb_obj->os_if_nan_next_dw_notif_handler;
+}
+
+void nan_regiser_cluster_event_cb(struct nan_psoc_priv_obj *psoc_obj,
+				  struct nan_callbacks *cb_obj)
+{
+	psoc_obj->cb_obj.os_if_nan_process_cluster_event =
+				cb_obj->os_if_nan_process_cluster_event;
+}
+#else
+static inline
+void nan_regiser_dw_notif_cb(struct nan_psoc_priv_obj *psoc_obj,
+			     struct nan_callbacks *cb_obj)
+{
+}
+
+static inline
+void nan_regiser_cluster_event_cb(struct nan_psoc_priv_obj *psoc_obj,
+				  struct nan_callbacks *cb_obj)
+{
+}
+#endif
+
 int ucfg_nan_register_hdd_callbacks(struct wlan_objmgr_psoc *psoc,
 				    struct nan_callbacks *cb_obj)
 {
@@ -588,7 +618,8 @@ int ucfg_nan_register_hdd_callbacks(struct wlan_objmgr_psoc *psoc,
 	psoc_obj->cb_obj.nan_concurrency_update =
 				cb_obj->nan_concurrency_update;
 	psoc_obj->cb_obj.set_mc_list = cb_obj->set_mc_list;
-
+	nan_regiser_dw_notif_cb(psoc_obj, cb_obj);
+	nan_regiser_cluster_event_cb(psoc_obj, cb_obj);
 	nan_register_sr_concurrency_callback(psoc_obj, cb_obj);
 	nan_regiser_ndp_update_peer_bw_cb(psoc_obj, cb_obj);
 
@@ -696,6 +727,12 @@ bool ucfg_is_nan_enable_allowed(struct wlan_objmgr_psoc *psoc,
 bool ucfg_is_nan_disc_active(struct wlan_objmgr_psoc *psoc)
 {
 	return nan_is_disc_active(psoc);
+}
+
+QDF_STATUS ucfg_nan_ser_enable_req(uint8_t vdev_id,
+				   struct nan_enable_req *nan_req)
+{
+	return nan_ser_enable_req(vdev_id, nan_req);
 }
 
 QDF_STATUS ucfg_nan_discovery_req(void *in_req, uint32_t req_type)

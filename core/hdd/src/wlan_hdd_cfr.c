@@ -746,7 +746,7 @@ wlan_hdd_transport_mode_cfg(struct wlan_objmgr_pdev *pdev,
 }
 
 #define DEFAULT_CFR_NSS 0xff
-#define DEFAULT_CFR_BW  0xf
+#define DEFAULT_CFR_BW  0x1f
 static QDF_STATUS
 wlan_cfg80211_cfr_set_group_config(struct wlan_objmgr_vdev *vdev,
 				   struct nlattr *tb[])
@@ -1053,6 +1053,9 @@ static void wlan_cfg80211_reset_cfr(struct pdev_cfr *pcfr, uint8_t value)
 	pcfr->unassoc_phy_mode = value;
 	pcfr->bandwidth = value;
 	pcfr->is_cfr_data_present = value;
+	pcfr->is_cfr_rx = value;
+	pcfr->is_cfr_tx = value;
+	memset(pcfr->peer_addr, value, QDF_MAC_ADDR_SIZE);
 }
 
 static QDF_STATUS wlan_cfg80211_stop_enh_cfr_v3(

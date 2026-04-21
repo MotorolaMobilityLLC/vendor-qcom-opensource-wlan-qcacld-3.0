@@ -926,6 +926,32 @@ static const struct ieee80211_iface_limit
 	},
 };
 
+/* STA + NAN + P2P + MON. NAN represents NAN disc+NDI support */
+static const struct ieee80211_iface_limit
+	wlan_hdd_sta_nan_p2p_mon_iface_limit[] = {
+	{
+		/* STA */
+		.max = 1,
+		.types = BIT(NL80211_IFTYPE_STATION)
+	},
+	{
+		/* NAN */
+		.max = 1,
+		.types = BIT(NL80211_IFTYPE_NAN),
+	},
+	{
+		/* P2P */
+		.max = 1,
+		.types = BIT(NL80211_IFTYPE_P2P_GO) |
+			 BIT(NL80211_IFTYPE_P2P_CLIENT),
+	},
+	{
+		/* MONITOR/PASSTHRU */
+		.max = 1,
+		.types = BIT(NL80211_IFTYPE_MONITOR),
+	},
+};
+
 /* SAP + NAN disc combination */
 static const struct ieee80211_iface_limit
 	wlan_hdd_sap_nan_iface_limit[] = {
@@ -1091,6 +1117,13 @@ static struct ieee80211_iface_combination
 		.max_interfaces = 3,
 		.num_different_channels = 3,
 		.n_limits = ARRAY_SIZE(wlan_hdd_sta_nan_p2p_iface_limit),
+	},
+	/* NAN + STA + P2P + MON. NAN represents NAN disc+NDI support */
+	{
+		.limits = wlan_hdd_sta_nan_p2p_mon_iface_limit,
+		.max_interfaces = 4,
+		.num_different_channels = 3,
+		.n_limits = ARRAY_SIZE(wlan_hdd_sta_nan_p2p_mon_iface_limit),
 	},
 	/* NAN + SAP */
 	{
@@ -21436,6 +21469,248 @@ static int wlan_hdd_cfg80211_get_wakelock_stats(struct wiphy *wiphy,
 	return errno;
 }
 
+/* Timeout in milliseconds to wait for coex stats response from firmware */
+#define COEX_STATS_WAIT_TIMEOUT_MS 5000
+
+/**
+ * hdd_coex_stats_cb() - Coex stats callback
+ * @stats: pointer to coex policy stats from firmware
+ * @cookie: osif_request cookie
+ *
+ * This callback is invoked by cp_stats layer when coex stats event is
+ * received from firmware. It retrieves the osif_request, copies stats
+ * data to the private buffer, and signals the waiting thread.
+ *
+ * Return: None
+ */
+static void hdd_coex_stats_cb(struct wlan_coex_policy_stats *stats,
+			      void *cookie)
+{
+	struct osif_request *request;
+	struct wlan_coex_policy_stats *priv;
+
+	/* Get request from cookie */
+	request = osif_request_get(cookie);
+	if (!request) {
+		hdd_err("Obsolete coex stats request");
+		return;
+	}
+
+	priv = osif_request_priv(request);
+
+	/* Validate incoming data */
+	if (!stats) {
+		hdd_err("Invalid coex stats");
+		goto coex_stats_cb_fail;
+	}
+
+	/* Check for double-callback (shouldn't happen but be defensive) */
+	if (priv->btc_policy != 0 || priv->mws_policy != 0) {
+		hdd_warn("Coex stats already populated, cookie %pK request %pK",
+			 cookie, request);
+		goto coex_stats_cb_fail;
+	}
+
+	/* Copy stats data */
+	priv->btc_policy = stats->btc_policy;
+	priv->mws_policy = stats->mws_policy;
+	priv->uwb_policy = stats->uwb_policy;
+	priv->ocs_active_percent = stats->ocs_active_percent;
+	priv->ocs_non_wlan_percent = stats->ocs_non_wlan_percent;
+	priv->monitoring_period = stats->monitoring_period;
+
+	hdd_debug("Coex stats: btc=%u mws=%u uwb=%u period=%u ocs_active=%u ocs_non_wlan=%u",
+		  priv->btc_policy, priv->mws_policy, priv->uwb_policy,
+		  priv->monitoring_period, priv->ocs_active_percent,
+		  priv->ocs_non_wlan_percent);
+
+coex_stats_cb_fail:
+	/* Always complete and release */
+	osif_request_complete(request);
+	osif_request_put(request);
+}
+
+/**
+ * __wlan_hdd_cfg80211_get_coex_stats() - Get coexistence statistics
+ * @wiphy: wiphy pointer
+ * @wdev: pointer to struct wireless_dev
+ * @data: pointer to incoming NL vendor data
+ * @data_len: length of @data
+ *
+ * This function retrieves coexistence policy statistics from firmware
+ * using the standard cp_stats request/callback pattern. It registers
+ * a callback, sends the request, waits for the response, and returns
+ * the statistics to userspace via NL80211 vendor attributes.
+ *
+ * Return: 0 on success; error number otherwise.
+ */
+static int __wlan_hdd_cfg80211_get_coex_stats(struct wiphy *wiphy,
+					      struct wireless_dev *wdev,
+					      const void *data,
+					      int data_len)
+{
+	QDF_STATUS status;
+	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
+	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(wdev->netdev);
+	struct wlan_objmgr_vdev *vdev;
+	struct wlan_coex_policy_stats *priv;
+	struct osif_request *request;
+	struct request_info info = {0};
+	void *cookie;
+	struct sk_buff *reply_skb;
+	struct nlattr *nested_attr;
+	bool pending = false;
+	int ret;
+	static const struct osif_request_params params = {
+		.priv_size  = sizeof(struct wlan_coex_policy_stats),
+		.timeout_ms = COEX_STATS_WAIT_TIMEOUT_MS,
+		.dealloc = NULL,  /* No dynamic allocations to free */
+	};
+
+	hdd_enter();
+
+	if (QDF_GLOBAL_FTM_MODE == hdd_get_conparam()) {
+		hdd_err("Command not allowed in FTM mode");
+		return -EINVAL;
+	}
+
+	ret = wlan_hdd_validate_context(hdd_ctx);
+	if (ret != 0)
+		return ret;
+
+	if (!adapter) {
+		hdd_err("Invalid adapter");
+		return -EINVAL;
+	}
+
+	vdev = hdd_objmgr_get_vdev_by_user(adapter->deflink,
+					   WLAN_OSIF_STATS_ID);
+	if (!vdev) {
+		hdd_err("vdev is NULL");
+		return -EINVAL;
+	}
+
+	/* Allocate per-request object with private data for coex stats */
+	request = osif_request_alloc(&params);
+	if (!request) {
+		hdd_err("Failed to allocate osif_request for coex stats");
+		hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_STATS_ID);
+		return -ENOMEM;
+	}
+
+	cookie = osif_request_cookie(request);
+	priv = osif_request_priv(request);
+
+	/* Setup request_info with callback */
+	info.cookie = cookie;
+	info.u.get_coex_stats_cb = hdd_coex_stats_cb;
+	info.vdev_id = wlan_vdev_get_id(vdev);
+	info.pdev_id = wlan_objmgr_pdev_get_pdev_id(wlan_vdev_get_pdev(vdev));
+
+	/* Send stats request with TYPE */
+	status = ucfg_mc_cp_stats_send_stats_request(vdev, TYPE_COEX_STATS,
+						     &info);
+	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_STATS_ID);
+
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_err("Failed to send coex stats req, status: %d", status);
+		osif_request_put(request);
+		return qdf_status_to_os_return(status);
+	}
+
+	/* Wait for response */
+	ret = osif_request_wait_for_response(request);
+	if (ret) {
+		hdd_err("Timeout waiting for coex stats response");
+		/* Reset pending request on timeout */
+		ucfg_mc_cp_stats_reset_pending_req(wlan_vdev_get_psoc(vdev),
+						   TYPE_COEX_STATS,
+						   &info, &pending);
+		osif_request_put(request);
+		return -ETIMEDOUT;
+	}
+
+	/* Get pointer to private data filled by the callback */
+	priv = osif_request_priv(request);
+
+	/* Allocate reply skb */
+	reply_skb = cfg80211_vendor_cmd_alloc_reply_skb(
+			wiphy,
+			NLA_HDRLEN + sizeof(*priv) + NLMSG_HDRLEN);
+	if (!reply_skb) {
+		hdd_err("Failed to allocate reply skb");
+		osif_request_put(request);
+		return -ENOMEM;
+	}
+
+	/* Build nested attribute with coex stats */
+	nested_attr = nla_nest_start(
+				reply_skb,
+				QCA_WLAN_VENDOR_ATTR_COEX_STATS_ARRAY_INDEX);
+	if (!nested_attr) {
+		hdd_err("Failed to start nested attribute");
+		kfree_skb(reply_skb);
+		osif_request_put(request);
+		return -ENOMEM;
+	}
+
+	if (nla_put_u8(reply_skb, QCA_WLAN_VENDOR_ATTR_COEX_BTC_POLICY,
+		       priv->btc_policy) ||
+	    nla_put_u8(reply_skb, QCA_WLAN_VENDOR_ATTR_COEX_MWS_POLICY,
+		       priv->mws_policy) ||
+	    nla_put_u8(reply_skb, QCA_WLAN_VENDOR_ATTR_COEX_UWB_POLICY,
+		       priv->uwb_policy) ||
+	    nla_put_u32(reply_skb, QCA_WLAN_VENDOR_ATTR_COEX_MONITORING_PERIOD,
+			priv->monitoring_period) ||
+	    nla_put_u8(reply_skb, QCA_WLAN_VENDOR_ATTR_COEX_OCS_ACTIVE_PERCENT,
+		       priv->ocs_active_percent) ||
+	    nla_put_u8(reply_skb,
+		       QCA_WLAN_VENDOR_ATTR_COEX_OCS_NON_WLAN_PERCENT,
+		       priv->ocs_non_wlan_percent)) {
+		hdd_err("Failed to put coex stats attributes");
+		kfree_skb(reply_skb);
+		osif_request_put(request);
+		return -EINVAL;
+	}
+
+	nla_nest_end(reply_skb, nested_attr);
+
+	osif_request_put(request);
+	hdd_exit();
+	return cfg80211_vendor_cmd_reply(reply_skb);
+}
+
+/**
+ * wlan_hdd_cfg80211_get_coex_stats() - Get coexistence statistics
+ * @wiphy: wiphy pointer
+ * @wdev: pointer to struct wireless_dev
+ * @data: pointer to incoming NL vendor data
+ * @data_len: length of @data
+ *
+ * This function is the wrapper for __wlan_hdd_cfg80211_get_coex_stats()
+ * with OSIF sync operations.
+ *
+ * Return: 0 on success; error number otherwise.
+ */
+static int wlan_hdd_cfg80211_get_coex_stats(struct wiphy *wiphy,
+					    struct wireless_dev *wdev,
+					    const void *data,
+					    int data_len)
+{
+	struct osif_psoc_sync *psoc_sync;
+	int errno;
+
+	errno = osif_psoc_sync_op_start(wiphy_dev(wiphy), &psoc_sync);
+	if (errno)
+		return errno;
+
+	errno = __wlan_hdd_cfg80211_get_coex_stats(wiphy, wdev,
+						   data, data_len);
+
+	osif_psoc_sync_op_stop(psoc_sync);
+
+	return errno;
+}
 /**
  * __wlan_hdd_cfg80211_get_bus_size() - Get WMI Bus size
  * @wiphy:    wiphy structure pointer
@@ -26117,6 +26392,15 @@ const struct wiphy_vendor_command hdd_wiphy_vendor_commands[] = {
 	},
 	{
 		.info.vendor_id = QCA_NL80211_VENDOR_ID,
+		.info.subcmd = QCA_NL80211_VENDOR_SUBCMD_GET_COEX_STATS,
+		.flags = WIPHY_VENDOR_CMD_NEED_WDEV |
+			 WIPHY_VENDOR_CMD_NEED_NETDEV |
+			 WIPHY_VENDOR_CMD_NEED_RUNNING,
+		.doit = wlan_hdd_cfg80211_get_coex_stats,
+		vendor_command_policy(VENDOR_CMD_RAW_DATA, 0)
+	},
+	{
+		.info.vendor_id = QCA_NL80211_VENDOR_ID,
 		.info.subcmd = QCA_NL80211_VENDOR_SUBCMD_EXTERNAL_ACS,
 		.flags = WIPHY_VENDOR_CMD_NEED_WDEV |
 			 WIPHY_VENDOR_CMD_NEED_NETDEV |
@@ -27874,29 +28158,59 @@ static bool wlan_hdd_is_sta_p2p_concurrency_present(
 /**
  * wlan_hdd_is_p2p_nan_sta_conc_present() - This API checks whether P2P
  * NAN and STA present in the interface combination
+ * @combination: interface combination array to refer
  * @idx: index for interface combination array
  *
  * Return: true if P2P + NAN + STA interface is present otherwise false
  */
-static bool wlan_hdd_is_p2p_nan_sta_conc_present(uint8_t idx)
+static bool wlan_hdd_is_p2p_nan_sta_conc_present(
+			struct ieee80211_iface_combination *combination,
+			uint8_t idx)
 {
 	int j = 0;
 	bool p2p_present = false, nan_present = false, sta_present = false;
 
-	for (j = 0; j < wlan_hdd_iface_combination[idx].n_limits; j++) {
-		if (wlan_hdd_iface_combination[idx].limits[j].types ==
+	for (j = 0; j < combination[idx].n_limits; j++) {
+		if (combination[idx].limits[j].types ==
 		    BIT(NL80211_IFTYPE_NAN))
 			nan_present = true;
-		else if (wlan_hdd_iface_combination[idx].limits[j].types ==
+		else if (combination[idx].limits[j].types ==
 				(BIT(NL80211_IFTYPE_P2P_CLIENT) |
 				 BIT(NL80211_IFTYPE_P2P_GO)))
 			p2p_present = true;
-		else if (wlan_hdd_iface_combination[idx].limits[j].types ==
+		else if (combination[idx].limits[j].types ==
 				 BIT(NL80211_IFTYPE_STATION))
 			sta_present = true;
 	}
 
 	return (nan_present && p2p_present && sta_present);
+}
+
+/**
+ * wlan_hdd_is_p2p_nan_sta_mon_conc_present() - This API checks whether P2P
+ * NAN, STA and MONITOR present in the interface combination
+ * @combination: interface combination array to refer
+ * @idx: index for interface combination array
+ *
+ * Return: true if P2P + NAN + STA + MON interface is present otherwise false
+ */
+static bool wlan_hdd_is_p2p_nan_sta_mon_conc_present(
+			struct ieee80211_iface_combination *combination,
+			uint8_t idx)
+{
+	int j = 0;
+	bool mon_present = false;
+
+	for (j = 0; j < combination[idx].n_limits; j++) {
+		if (combination[idx].limits[j].types ==
+		    BIT(NL80211_IFTYPE_MONITOR)) {
+			mon_present = true;
+			break;
+		}
+	}
+
+	return (mon_present &&
+		wlan_hdd_is_p2p_nan_sta_conc_present(combination, idx));
 }
 
 /**
@@ -27929,7 +28243,8 @@ static bool wlan_hdd_is_p2p_concurrency_present(bool sta_sap_p2p_concurrency,
 		return false;
 
 	if (sta_p2p_ndp_concurrency &&
-	    wlan_hdd_is_p2p_nan_sta_conc_present(idx))
+	    wlan_hdd_is_p2p_nan_sta_conc_present(wlan_hdd_iface_combination,
+						 idx))
 		return false;
 
 	return true;
@@ -28000,6 +28315,29 @@ wlan_hdd_remove_sta_p2p_conc(struct ieee80211_iface_combination *combination,
 	return 0;
 }
 
+static uint8_t
+wlan_hdd_remove_sta_p2p_nan_conc(
+			struct ieee80211_iface_combination *combination,
+			uint8_t filled)
+{
+	uint8_t i = 0;
+	bool found = false;
+
+	for (i = 0; i < filled; i++)
+		if (wlan_hdd_is_p2p_nan_sta_conc_present(combination, i)) {
+			found = true;
+			break;
+		}
+
+	if (found) {
+		for (; i < filled - 1; i++)
+			combination[i] = combination[i + 1];
+		return 1;
+	}
+
+	return 0;
+}
+
 /**
  * wlan_hdd_is_iface_nan() - This API checks whether NAN interface is present
  * in the interface combination
@@ -28044,6 +28382,9 @@ static void wlan_hdd_update_iface_combination(struct hdd_context *hdd_ctx,
 	uint8_t num;
 	QDF_STATUS status;
 	bool is_nan_allowed;
+	struct wmi_unified *wmi_handle;
+
+	wmi_handle = get_wmi_unified_hdl_from_psoc(psoc);
 
 	if (!hdd_ctx->config->advertise_concurrent_operation)
 		return;
@@ -28147,17 +28488,32 @@ static void wlan_hdd_update_iface_combination(struct hdd_context *hdd_ctx,
 		 * STA + P2P + NDP concurrency is not supported
 		 */
 		if (!ucfg_nan_is_sta_p2p_ndp_supported(hdd_ctx->psoc) &&
-		    wlan_hdd_is_p2p_nan_sta_conc_present(i))
+		    (wlan_hdd_is_p2p_nan_sta_conc_present(
+					wlan_hdd_iface_combination, i) ||
+		    wlan_hdd_is_p2p_nan_sta_mon_conc_present(
+					wlan_hdd_iface_combination, i)))
 			continue;
 
 		/* STA + P2P + NAN concurrency is present */
-		if (wlan_hdd_is_p2p_nan_sta_conc_present(i)) {
+		if (wlan_hdd_is_p2p_nan_sta_conc_present(wlan_hdd_iface_combination,
+							 i)) {
 			/* Remove STA NAN 2-iface sub concurrency */
 			j -= wlan_hdd_remove_sta_nan_conc(hdd_ctx->combination,
 							  j);
 			/* Remove STA P2P 2-iface sub concurrency */
 			j -= wlan_hdd_remove_sta_p2p_conc(hdd_ctx->combination,
 							  j);
+		}
+
+		if (wlan_hdd_is_p2p_nan_sta_mon_conc_present(wlan_hdd_iface_combination,
+							     i)) {
+			if (wmi_handle &&
+			    wmi_service_enabled(wmi_handle,
+						wmi_service_passthru_vdev_chan_hop_schedule_support))
+				j -= wlan_hdd_remove_sta_p2p_nan_conc(hdd_ctx->combination,
+								      j);
+			else
+				continue;
 		}
 
 		hdd_ctx->combination[j] = wlan_hdd_iface_combination[i];

@@ -932,6 +932,8 @@ bool pld_is_direct_refill_supported(struct device *dev)
 		ret = pld_ipci_is_direct_refill_supported(dev);
 		break;
 	case PLD_BUS_TYPE_PCIE_FW_SIM:
+		ret = pld_pcie_fw_sim_is_direct_refill_supported(dev);
+		break;
 	case PLD_BUS_TYPE_IPCI_FW_SIM:
 	case PLD_BUS_TYPE_SNOC_FW_SIM:
 	case PLD_BUS_TYPE_SNOC:
@@ -1253,6 +1255,8 @@ int pld_is_device_awake(struct device *dev)
 		break;
 	case PLD_BUS_TYPE_PCIE_FW_SIM:
 	case PLD_BUS_TYPE_IPCI_FW_SIM:
+		ret = pld_pcie_fw_sim_is_device_awake(dev);
+		break;
 	case PLD_BUS_TYPE_SNOC_FW_SIM:
 	case PLD_BUS_TYPE_SNOC:
 	case PLD_BUS_TYPE_SDIO:
@@ -3123,7 +3127,7 @@ int pld_oem_event_smem_write(struct device *dev, int flags, const __u8 *data,
 }
 #endif
 
-#ifdef CONFIG_DT_CPU_MASK_DP_INTR
+#ifdef FEATURE_DT_CPU_MASK_DP_INTR
 void pld_get_cpumask_for_wlan_rx_interrupts(struct device *dev,
 					    unsigned int *cpumask)
 {

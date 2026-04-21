@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2023-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -785,6 +785,11 @@ int pld_pcie_fw_sim_get_platform_cap(struct device *dev,
 	return 0;
 }
 
+bool pld_pcie_fw_sim_is_direct_refill_supported(struct device *dev)
+{
+	return cnss_get_fw_sim_cap(dev, CNSS_FW_CAP_DIRECT_REFILL_SUPPORT);
+}
+
 /*
  * pld_pcie_get_irq() - Get irq by ce_id
  * @dev: device
@@ -814,5 +819,10 @@ int pld_pcie_fw_sim_get_irq(struct device *dev, int ce_id)
 	ret = cnss_fw_sim_get_msi_irq(dev, msi_data);
 
 	return ret;
+}
+
+int pld_pcie_fw_sim_is_device_awake(struct device *dev)
+{
+	return cnss_fw_sim_is_device_awake(dev);
 }
 #endif

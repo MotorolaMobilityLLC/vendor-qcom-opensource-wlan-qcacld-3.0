@@ -2635,6 +2635,139 @@ static void os_if_nan_datapath_event_handler(struct wlan_objmgr_psoc *psoc,
 	}
 }
 
+#if defined(WLAN_FEATURE_NAN) && defined(FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE)
+/**
+ * os_if_nan_process_cluster_event() - Process NAN cluster event
+ * @vdev: vdev object
+ * @cluster_event: cluster event information
+ *
+ * This function processes the cluster event and calls
+ * cfg80211_nan_cluster_joined to notify the kernel/userspace.
+ *
+ * Return: None
+ */
+static void
+os_if_nan_process_cluster_event(struct wlan_objmgr_vdev *vdev,
+				struct nan_cluster_event *cluster_event)
+{
+	struct wireless_dev *wdev;
+	struct vdev_osif_priv *osif_priv;
+	bool new_cluster;
+
+	if (!vdev || !cluster_event) {
+		nan_err("Invalid parameters");
+		return;
+	}
+
+	/* Get wireless_dev from vdev */
+	osif_priv = wlan_vdev_get_ospriv(vdev);
+	if (!osif_priv || !osif_priv->wdev) {
+		nan_err("Failed to get wdev from vdev");
+		return;
+	}
+	wdev = osif_priv->wdev;
+
+	/* Determine new_cluster flag based on event type */
+	if (cluster_event->event_type == NAN_CLUSTER_EVENT_STARTED) {
+		new_cluster = true;
+		nan_debug("NAN started new cluster");
+	} else if (cluster_event->event_type == NAN_CLUSTER_EVENT_JOINED) {
+		new_cluster = false;
+		nan_debug("NAN joined existing cluster");
+	} else {
+		nan_err("Invalid cluster event type: %d",
+			cluster_event->event_type);
+		return;
+	}
+
+	nan_debug("Cluster event: vdev_id=%d, cluster_id=%02x:%02x:%02x:%02x:%02x:%02x, new_cluster=%d",
+		  cluster_event->vdev_id,
+		  cluster_event->cluster_id[0], cluster_event->cluster_id[1],
+		  cluster_event->cluster_id[2], cluster_event->cluster_id[3],
+		  cluster_event->cluster_id[4], cluster_event->cluster_id[5],
+		  new_cluster);
+
+	/*
+	 * Call cfg80211_nan_cluster_joined to notify kernel/userspace
+	 *
+	 * Parameters:
+	 * - wdev: wireless device
+	 * - cluster_id: 6-byte cluster identifier
+	 * - new_cluster: true if started new cluster, false if joined existing
+	 * - gfp: GFP_KERNEL for process context (we're in work queue context)
+	 */
+	cfg80211_nan_cluster_joined(wdev, cluster_event->cluster_id,
+				    new_cluster, GFP_KERNEL);
+
+	return;
+}
+
+/**
+ * os_if_nan_next_dw_notif_handler() - Handler for NAN next DW notification
+ * @vdev: VDEV object
+ * @event: NAN next DW info event
+ *
+ * This function notifies the kernel about the next NAN discovery window
+ * using cfg80211_next_nan_dw_notif().
+ *
+ * Return: None
+ */
+static void os_if_nan_next_dw_notif_handler(
+	struct wlan_objmgr_vdev *vdev,
+	struct nan_next_dw_info_event *event)
+{
+	struct vdev_osif_priv *osif_priv;
+	struct wireless_dev *wdev;
+	struct ieee80211_channel *chan;
+	struct wlan_objmgr_pdev *pdev;
+	struct pdev_osif_priv *pdev_osif_priv;
+	struct wiphy *wiphy;
+
+	if (!vdev || !event) {
+		osif_err("Invalid parameters");
+		return;
+	}
+
+	/* Get OSIF private structure */
+	osif_priv = wlan_vdev_get_ospriv(vdev);
+	if (!osif_priv || !osif_priv->wdev) {
+		osif_err("OSIF priv or wdev is NULL");
+		return;
+	}
+
+	wdev = osif_priv->wdev;
+
+	/* Get wiphy from pdev */
+	pdev = wlan_vdev_get_pdev(vdev);
+	if (!pdev) {
+		osif_err("PDEV is NULL");
+		return;
+	}
+
+	pdev_osif_priv = wlan_pdev_get_ospriv(pdev);
+	if (!pdev_osif_priv || !pdev_osif_priv->wiphy) {
+		osif_err("PDEV OSIF priv or wiphy is NULL");
+		return;
+	}
+
+	wiphy = pdev_osif_priv->wiphy;
+
+	/* Convert frequency to ieee80211_channel */
+	chan = ieee80211_get_channel(wiphy, event->channel_freq);
+	if (!chan) {
+		osif_err("Failed to convert frequency to channel");
+		return;
+	}
+
+	osif_debug("Notifying kernel: vdev_id=%u, freq=%u",
+		   event->vdev_id, event->channel_freq);
+
+	/* Notify kernel about next NAN discovery window */
+	cfg80211_next_nan_dw_notif(wdev, chan, GFP_ATOMIC);
+
+}
+#endif
+
 int os_if_nan_register_lim_callbacks(struct wlan_objmgr_psoc *psoc,
 				     struct nan_callbacks *cb_obj)
 {
@@ -2909,11 +3042,41 @@ fail:
 	wlan_objmgr_pdev_release_ref(pdev, WLAN_NAN_ID);
 }
 
+#if defined(WLAN_FEATURE_NAN) && defined(FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE)
+static
+void osif_nan_register_dw_notif_cb(struct wlan_objmgr_psoc *psoc,
+				   struct nan_callbacks *cb_obj)
+{
+	cb_obj->os_if_nan_next_dw_notif_handler =
+					os_if_nan_next_dw_notif_handler;
+}
+
+static
+void osif_nan_register_cluster_event_cb(struct wlan_objmgr_psoc *psoc,
+					struct nan_callbacks *cb_obj)
+{
+	cb_obj->os_if_nan_process_cluster_event =
+					os_if_nan_process_cluster_event;
+}
+#else
+static inline
+void osif_nan_register_dw_notif_cb(struct wlan_objmgr_psoc *psoc,
+				   struct nan_callbacks *cb_obj)
+{}
+
+static
+void osif_nan_register_cluster_event_cb(struct wlan_objmgr_psoc *psoc,
+					struct nan_callbacks *cb_obj)
+{}
+#endif
+
 int os_if_nan_register_hdd_callbacks(struct wlan_objmgr_psoc *psoc,
 				     struct nan_callbacks *cb_obj)
 {
 	cb_obj->os_if_ndp_event_handler = os_if_nan_datapath_event_handler;
 	cb_obj->os_if_nan_event_handler = os_if_nan_discovery_event_handler;
+	osif_nan_register_dw_notif_cb(psoc, cb_obj);
+	osif_nan_register_cluster_event_cb(psoc, cb_obj);
 	return ucfg_nan_register_hdd_callbacks(psoc, cb_obj);
 }
 
@@ -3029,13 +3192,16 @@ static int os_if_process_nan_enable_req(struct wlan_objmgr_pdev *pdev,
 
 	osif_debug("Sending NAN Enable Req. NAN Ch Freq: %d %d",
 		   nan_req->social_chan_2g_freq, nan_req->social_chan_5g_freq);
-	status = ucfg_nan_discovery_req(nan_req, NAN_ENABLE_REQ);
+
+	/* Use serialization instead of direct call */
+	status = ucfg_nan_ser_enable_req(vdev_id, nan_req);
+
 
 	if (QDF_IS_STATUS_SUCCESS(status)) {
-		osif_debug("Successfully sent NAN Enable request");
+		osif_debug("Successfully sent NAN Enable request via serialization");
 		os_if_cstats_log_nan_disc_enable_req_evt(vdev_id, nan_req);
 	} else {
-		osif_err("Unable to send NAN Enable request");
+		osif_err("Unable to send NAN Enable request via serialization");
 	}
 
 	qdf_mem_free(nan_req);
