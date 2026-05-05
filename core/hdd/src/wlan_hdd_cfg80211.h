@@ -455,6 +455,10 @@ extern const struct nla_policy
 #define CHAN_USAGE_REQ_MAX       QCA_WLAN_VENDOR_ATTR_CHAN_USAGE_REQ_MAX
 #define CHAN_USAGE_REQ_MODE      QCA_WLAN_VENDOR_ATTR_CHAN_USAGE_REQ_MODE
 #define CHAN_USAGE_REQ_CHAN_LIST QCA_WLAN_VENDOR_ATTR_CHAN_USAGE_REQ_CHAN_LIST
+#define CHAN_USAGE_REQ_UNAVAIL_CONFIG \
+	QCA_WLAN_VENDOR_ATTR_CHAN_USAGE_REQ_UNAVAILABILITY_CONFIG_PARAMS
+
+#define TWT_SETUP_ATTR_MAX       QCA_WLAN_VENDOR_ATTR_TWT_SETUP_MAX
 
 extern const struct nla_policy
 qca_wlan_vendor_p2p_chan_switch_params[CHAN_USAGE_REQ_CHAN_LIST_MAX + 1];
@@ -755,10 +759,14 @@ enum wlan_vendor_nss_chains_req_type {
  * enum wlan_vendor_nss_chains_parse_type - Type of vendor params to parse
  * @WLAN_VENDOR_PARSE_TYPE_NSS: Parse NSS attributes
  * @WLAN_VENDOR_PARSE_TYPE_CHAINS: Parse Chains attributes
+ * @WLAN_VENDOR_PARSE_TYPE_PER_BAND_NSS: Parse Per-Band NSS attributes
+ * @WLAN_VENDOR_PARSE_TYPE_PER_BAND_CHAINS: Parse Per-Band Chains attributes
  */
 enum wlan_vendor_nss_chains_parse_type {
 	WLAN_VENDOR_PARSE_TYPE_NSS,
 	WLAN_VENDOR_PARSE_TYPE_CHAINS,
+	WLAN_VENDOR_PARSE_TYPE_PER_BAND_NSS,
+	WLAN_VENDOR_PARSE_TYPE_PER_BAND_CHAINS,
 };
 
 /**

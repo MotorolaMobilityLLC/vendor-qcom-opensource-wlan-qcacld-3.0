@@ -274,24 +274,6 @@ QDF_STATUS sme_start(mac_handle_t mac_handle);
 QDF_STATUS sme_stop(mac_handle_t mac_handle);
 
 /**
- * sme_populate_nss_chain_params() - fill vdev nss chain params from ini
- * @mac_handle: The handle returned by mac_open.
- * @vdev_ini_cfg: pointer to the structure to be filled
- * @device_mode: device mode (eg STA, SAP etc.)
- * @rf_chains_supported: number of chains supported by fw(updated during
- *                       service ready event)
- *
- * This API will fill the nss chain params for the particular vdev from ini
- * configuration for the respective vdev.
- *
- * Return: none
- */
-void sme_populate_nss_chain_params(mac_handle_t mac_handle,
-			     struct wlan_mlme_nss_chains *vdev_ini_cfg,
-			     enum QDF_OPMODE device_mode,
-			     uint8_t rf_chains_supported);
-
-/**
  * sme_store_nss_chains_cfg_in_vdev() - fill vdev nss chain params from ini
  * @vdev: Pointer to vdev obj
  * @vdev_ini_cfg: pointer to the structure the values are to be filled from
@@ -359,6 +341,24 @@ QDF_STATUS
 sme_nss_chains_update(mac_handle_t mac_handle,
 		      struct wlan_mlme_nss_chains *user_cfg,
 		      uint8_t vdev_id);
+
+/**
+ * sme_nss_chains_update_no_session() - validate against PSOC INI and
+ * update VDEV INI
+ * @mac_handle: The handle returned by mac_open.
+ * @user_cfg: pointer to the structure to be validated and updated
+ * @vdev_id: vdev id
+ *
+ * This API validates the config against PSOC INI limits, and if correct
+ * updates the VDEV INI config and dynamic config (without sending to FW).
+ * Intended for use when the VDEV is not in a connected state.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+sme_nss_chains_update_no_session(mac_handle_t mac_handle,
+				 struct wlan_mlme_nss_chains *user_cfg,
+				 uint8_t vdev_id);
 
 /**
  * sme_update_bfer_caps_as_per_nss_chains() - Update beamformer caps as per nss

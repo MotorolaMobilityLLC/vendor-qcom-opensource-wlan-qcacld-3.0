@@ -164,6 +164,7 @@
 #include "wlan_reg_ucfg_api.h"
 #include "wlan_hdd_afc.h"
 #include "wlan_hdd_twt.h"
+#include "osif_twt_ext_req.h"
 #include "wlan_hdd_gpio.h"
 #include "wlan_hdd_medium_assess.h"
 #include "wlan_if_mgr_ucfg_api.h"
@@ -235,10 +236,16 @@
 #include "wlan_hdd_dcs.h"
 #include <wlan_mlo_mgr_public_api.h>
 #include <wlan_tdls_api.h>
+#ifdef WLAN_FEATURE_POWER_STATISTICS
+#include "android_vendor.h"
+#include <wlan_cp_stats_mc_ucfg_api.h>
+#endif
 
 #ifdef WLAN_FEATURE_NAN
 #include "wlan_nan_api.h"
 #endif
+#include "osif_twt_ext_req.h"
+#include "osif_twt_internal.h"
 
 /*
  * A value of 100 (milliseconds) can be sent to FW.
@@ -275,6 +282,35 @@
  * Android CTS verifier needs atleast this much wait time (in msec)
  */
 #define MAX_REMAIN_ON_CHANNEL_DURATION (2000)
+
+#ifdef WLAN_FEATURE_POWER_STATISTICS
+/**
+ * POWER_STATS_MAX_SKB_SIZE - Maximum SKB size for power stats response
+ */
+#define POWER_STATS_MAX_SKB_SIZE 8192
+
+/**
+ * POWER_STATS_TIMEOUT - Timeout for firmware response (milliseconds)
+ */
+#define POWER_STATS_TIMEOUT 300
+
+/* Power datapath operation type */
+#define POWER_DP_OPERATION_RETRIEVE  2
+
+/* Power datapath stats type bitmask
+ * Below types of power datapath stats can be queried from FW
+ * 0: Power stats
+ * 1: Datapath stats
+ * 2: Power and Datapath
+ * 4: SOC stats
+ * 5: All
+ */
+#define POWER_DP_STATS_TYPE_ALL 0x05
+
+/* Power datapath core index */
+#define POWER_DP_CORE_INDEX_ALL 0xFF
+
+#endif /* WLAN_FEATURE_POWER_STATISTICS */
 
 #define HDD2GHZCHAN(freq, chan, flag)   {     \
 		.band = HDD_NL80211_BAND_2GHZ, \
@@ -5558,6 +5594,31 @@ static inline void wlan_hdd_set_pcc_feature(struct wlan_objmgr_psoc *psoc,
 }
 #endif /* FEATURE_WLAN_SUPPORT_PCC */
 
+#if defined(FEATURE_WLAN_SUPPORT_P2P_R2) || defined(FEATURE_WLAN_SUPPORT_PCC)
+/**
+ * wlan_hdd_reset_wfd_mode() - reset wfd_mode when switching to P2P
+ * Device mode
+ * @adapter: pointer to the adapter
+ * @new_mode: the new operating mode being set
+ *
+ * When transitioning back to QDF_P2P_DEVICE_MODE, clear wfd_mode so that
+ * the next vdev creation starts with a clean state.
+ *
+ * Return: void
+ **/
+static void wlan_hdd_reset_wfd_mode(struct hdd_adapter *adapter,
+				    enum QDF_OPMODE new_mode)
+{
+	if (new_mode == QDF_P2P_DEVICE_MODE)
+		adapter->wfd_mode = P2P_MODE_WFD_INVALID;
+}
+#else
+static inline void wlan_hdd_reset_wfd_mode(struct hdd_adapter *adapter,
+					   enum QDF_OPMODE new_mode)
+{
+}
+#endif /* FEATURE_WLAN_SUPPORT_P2P_R2 || FEATURE_WLAN_SUPPORT_PCC */
+
 static inline void wlan_hdd_set_mrsno_feature(struct wlan_objmgr_psoc *psoc,
 					      uint8_t *feature_flags)
 {
@@ -6395,6 +6456,9 @@ roam_control_policy[QCA_ATTR_ROAM_CONTROL_MAX + 1] = {
 			.type = NLA_U8},
 	[QCA_ATTR_ROAM_CONTROL_FULL_SCAN_6GHZ_ONLY_ON_PRIOR_DISCOVERY] = {
 			.type = NLA_U8},
+	[QCA_ATTR_ROAM_CONTROL_CONNECTED_LOW_RSSI_THRESHOLD] = {
+			.type = NLA_S8},
+	[QCA_ATTR_ROAM_CONTROL_CANDIDATE_ROAM_RSSI_DIFF] = {.type = NLA_U8},
 	[QCA_ATTR_ROAM_CONTROL_CONNECTED_HIGH_RSSI_OFFSET] = {.type = NLA_U8},
 	[QCA_ATTR_ROAM_CONTROL_CANDIDATE_SCORE_WEIGHTAGE_2P4GHZ] = {
 			.type = NLA_U8},
@@ -7134,6 +7198,8 @@ hdd_set_roam_with_control_config(struct hdd_context *hdd_ctx,
 	struct wlan_hdd_link_info *link_info;
 	uint8_t roam_control_enable = false;
 	bool is_rso_update_required = false;
+	int8_t rssi;
+	uint8_t lookup_threshold, roam_rssi_diff;
 
 	hdd_enter();
 
@@ -7437,6 +7503,54 @@ hdd_set_roam_with_control_config(struct hdd_context *hdd_ctx,
 			hdd_err("Fail to decide inclusion of 6 GHz channels");
 	}
 
+	attr = tb2[QCA_ATTR_ROAM_CONTROL_CONNECTED_LOW_RSSI_THRESHOLD];
+	if (attr) {
+		rssi = nla_get_s8(attr);
+
+		if (!cfg_in_range(CFG_LFR_NEIGHBOR_LOOKUP_RSSI_THRESHOLD,
+				  rssi)) {
+			hdd_err("RSSI Threshold value %d is out of range (Min: %d Max: %d)",
+				rssi,
+				cfg_min(CFG_LFR_NEIGHBOR_LOOKUP_RSSI_THRESHOLD),
+				cfg_max(CFG_LFR_NEIGHBOR_LOOKUP_RSSI_THRESHOLD));
+			return -EINVAL;
+		}
+
+		lookup_threshold = abs(rssi);
+
+		hdd_debug("Set Roam trigger: Neighbor lookup threshold = %d",
+			  lookup_threshold);
+
+		status = sme_set_neighbor_lookup_rssi_threshold(hdd_ctx->mac_handle,
+								vdev_id,
+								lookup_threshold);
+		if (QDF_IS_STATUS_ERROR(status))
+			hdd_err("Failed to set neighbor lookup threshold, try again");
+	}
+
+	attr = tb2[QCA_ATTR_ROAM_CONTROL_CANDIDATE_ROAM_RSSI_DIFF];
+	if (attr) {
+		roam_rssi_diff = nla_get_u8(attr);
+
+		if (!cfg_in_range(CFG_LFR_ROAM_RSSI_DIFF, roam_rssi_diff)) {
+			hdd_err("Roam rssi diff value %d is out of range (Min: %d Max: %d)",
+				roam_rssi_diff,
+				cfg_min(CFG_LFR_ROAM_RSSI_DIFF),
+				cfg_max(CFG_LFR_ROAM_RSSI_DIFF));
+			return -EINVAL;
+		}
+
+		hdd_debug("Received Command to Set roam rssi diff = %d",
+			  roam_rssi_diff);
+
+		status = sme_update_roam_rssi_diff(hdd_ctx->mac_handle,
+					  vdev_id,
+					  roam_rssi_diff);
+
+		if (QDF_IS_STATUS_ERROR(status))
+			hdd_err("Failed to set roam rssi diff, try again");
+	}
+
 	attr = tb2[QCA_ATTR_ROAM_CONTROL_CONNECTED_HIGH_RSSI_OFFSET];
 	if (attr) {
 		value = nla_get_u8(attr);
@@ -7726,6 +7840,12 @@ hdd_roam_control_config_buf_size(struct hdd_context *hdd_ctx,
 	if (tb[QCA_ATTR_ROAM_CONTROL_CANDIDATE_SCORE_THRESHOLD_PERCENTAGE])
 		skb_len += NLA_HDRLEN + sizeof(uint32_t);
 
+	if (tb[QCA_ATTR_ROAM_CONTROL_CONNECTED_LOW_RSSI_THRESHOLD])
+		skb_len += NLA_HDRLEN + sizeof(int8_t);
+
+	if (tb[QCA_ATTR_ROAM_CONTROL_CANDIDATE_ROAM_RSSI_DIFF])
+		skb_len += NLA_HDRLEN + sizeof(uint8_t);
+
 	return skb_len;
 }
 
@@ -7775,6 +7895,8 @@ hdd_roam_control_config_fill_data(struct hdd_context *hdd_ctx, uint8_t vdev_id,
 	uint32_t i = 0, freq_list[NUM_CHANNELS] = { 0 };
 	struct wlan_hdd_link_info *link_info;
 	uint32_t roam_periodic_scan_interval, roam_score_delta;
+	int8_t rssi;
+	uint8_t lookup_threshold, rssi_diff;
 
 	config = nla_nest_start(skb, PARAM_ROAM_CONTROL_CONFIG);
 	if (!config) {
@@ -7903,6 +8025,39 @@ hdd_roam_control_config_fill_data(struct hdd_context *hdd_ctx, uint8_t vdev_id,
 				roam_score_delta)) {
 			hdd_info("failed to put roam_score_delta value");
 			return -EINVAL;
+		}
+	}
+
+	if (tb[QCA_ATTR_ROAM_CONTROL_CONNECTED_LOW_RSSI_THRESHOLD]) {
+		status = ucfg_cm_get_neighbor_lookup_rssi_threshold(hdd_ctx->psoc,
+								    vdev_id,
+								    &lookup_threshold);
+		if (QDF_IS_STATUS_ERROR(status))
+			goto out;
+
+		hdd_debug("vdev_id: %u, lookup_threshold: %u",
+			  vdev_id, lookup_threshold);
+
+		rssi = (-1) * lookup_threshold;
+		if (nla_put_s8(skb,
+			       QCA_ATTR_ROAM_CONTROL_CONNECTED_LOW_RSSI_THRESHOLD,
+			       rssi)) {
+			hdd_info("failed to put lookup threshold");
+			return -ENOMEM;
+		}
+	}
+
+	if (tb[QCA_ATTR_ROAM_CONTROL_CANDIDATE_ROAM_RSSI_DIFF]) {
+		status = ucfg_cm_get_roam_rssi_diff(hdd_ctx->psoc, vdev_id,
+						    &rssi_diff);
+		if (QDF_IS_STATUS_ERROR(status))
+			goto out;
+
+		hdd_debug("vdev_id: %u, rssi_diff: %u", vdev_id, rssi_diff);
+		if (nla_put_u8(skb, QCA_ATTR_ROAM_CONTROL_CANDIDATE_ROAM_RSSI_DIFF,
+			       rssi_diff)) {
+			hdd_info("failed to put roam rssi diff");
+			return -ENOMEM;
 		}
 	}
 
@@ -10828,76 +10983,6 @@ hdd_set_dynamic_antenna_mode(struct wlan_hdd_link_info *link_info,
 				       link_info->vdev_id);
 	if (QDF_IS_STATUS_ERROR(status))
 		return -EINVAL;
-
-	return 0;
-}
-
-static int hdd_config_vdev_chains(struct wlan_hdd_link_info *link_info,
-				  struct nlattr *tb[])
-{
-	struct hdd_adapter *adapter = link_info->adapter;
-	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(adapter);
-	uint8_t tx_chains, rx_chains;
-	struct nlattr *tx_attr =
-		tb[QCA_WLAN_VENDOR_ATTR_CONFIG_NUM_TX_CHAINS];
-	struct nlattr *rx_attr =
-		tb[QCA_WLAN_VENDOR_ATTR_CONFIG_NUM_RX_CHAINS];
-
-	if (!tx_attr && !rx_attr)
-		return 0;
-
-	/* if one is present, both must be present */
-	if (!tx_attr || !rx_attr) {
-		hdd_err("Missing attribute for %s",
-			tx_attr ? "RX" : "TX");
-		return -EINVAL;
-	}
-
-	tx_chains = nla_get_u8(tx_attr);
-	rx_chains = nla_get_u8(rx_attr);
-
-	hdd_debug("tx_chains %d rx_chains %d", tx_chains, rx_chains);
-	if (hdd_ctx->dynamic_nss_chains_support)
-		return hdd_set_dynamic_antenna_mode(link_info,
-						    rx_chains, tx_chains);
-	return 0;
-}
-
-static int hdd_config_tx_rx_nss(struct wlan_hdd_link_info *link_info,
-				struct nlattr *tb[])
-{
-	uint8_t tx_nss, rx_nss;
-	QDF_STATUS status;
-
-	struct nlattr *tx_attr =
-		tb[QCA_WLAN_VENDOR_ATTR_CONFIG_TX_NSS];
-	struct nlattr *rx_attr =
-		tb[QCA_WLAN_VENDOR_ATTR_CONFIG_RX_NSS];
-
-	if (!tx_attr && !rx_attr)
-		return 0;
-
-	/* if one is present, both must be present */
-	if (!tx_attr || !rx_attr) {
-		hdd_err("Missing attribute for %s",
-			tx_attr ? "RX" : "TX");
-		return -EINVAL;
-	}
-
-	tx_nss = nla_get_u8(tx_attr);
-	rx_nss = nla_get_u8(rx_attr);
-	hdd_debug("tx_nss %d rx_nss %d", tx_nss, rx_nss);
-	/* Only allow NSS tx nss is lesser or equal to rx nss*/
-	if (tx_nss > rx_nss) {
-		hdd_err("Setting tx_nss %d rx_nss %d not allowed", tx_nss,
-			rx_nss);
-		return -EINVAL;
-	}
-	status = hdd_update_nss(link_info, tx_nss, rx_nss);
-	if (status != QDF_STATUS_SUCCESS) {
-		hdd_debug("Can't set tx_nss %d rx_nss %d", tx_nss, rx_nss);
-		return -EINVAL;
-	}
 
 	return 0;
 }
@@ -15690,149 +15775,6 @@ static int hdd_get_nss_config(struct wlan_hdd_link_info *link_info,
 }
 
 /**
- * hdd_get_num_tx_chains_config() - Get the number of tx chains supported by
- * the adapter
- * @link_info: Link info pointer in HDD adapter
- * @skb: sk buffer to hold nl80211 attributes
- * @id: Request attribute ID
- *
- * Return: 0 on success; error number otherwise
- */
-static int hdd_get_num_tx_chains_config(struct wlan_hdd_link_info *link_info,
-					struct sk_buff *skb, uint32_t id)
-{
-	uint8_t tx_chains;
-	QDF_STATUS status;
-
-	if (!hdd_is_vdev_in_conn_state(link_info)) {
-		hdd_err("Not in connected state");
-		return -EINVAL;
-	}
-
-	status = hdd_get_num_tx_chains(link_info, &tx_chains);
-	if (!QDF_IS_STATUS_SUCCESS(status)) {
-		hdd_err("Failed to get num tx chains");
-		return -EINVAL;
-	}
-
-	hdd_debug("num_tx_chains %d", tx_chains);
-	if (nla_put_u8(skb,
-		       QCA_WLAN_VENDOR_ATTR_CONFIG_NUM_TX_CHAINS, tx_chains)) {
-		hdd_err("nla_put failure");
-		return -EINVAL;
-	}
-
-	return 0;
-}
-
-/**
- * hdd_get_tx_nss_config() - Get the number of tx spatial streams supported by
- * the adapter
- * @link_info: Link info pointer in HDD adapter
- * @skb: sk buffer to hold nl80211 attributes
- * @id: Request attribute ID
- *
- * Return: 0 on success; error number otherwise
- */
-static int hdd_get_tx_nss_config(struct wlan_hdd_link_info *link_info,
-				 struct sk_buff *skb, uint32_t id)
-{
-	uint8_t tx_nss;
-	QDF_STATUS status;
-
-	if (!hdd_is_vdev_in_conn_state(link_info)) {
-		hdd_err("Not in connected state");
-		return -EINVAL;
-	}
-
-	status = hdd_get_tx_nss(link_info, &tx_nss);
-	if (!QDF_IS_STATUS_SUCCESS(status)) {
-		hdd_err("Failed to get nss");
-		return -EINVAL;
-	}
-
-	hdd_debug("tx_nss %d", tx_nss);
-	if (nla_put_u8(skb, QCA_WLAN_VENDOR_ATTR_CONFIG_TX_NSS, tx_nss)) {
-		hdd_err("nla_put failure");
-		return -EINVAL;
-	}
-
-	return 0;
-}
-
-/**
- * hdd_get_num_rx_chains_config() - Get the number of rx chains supported by
- * the adapter
- * @link_info: Link info pointer in HDD adapter
- * @skb: sk buffer to hold nl80211 attributes
- * @id: Request attribute ID
- *
- * Return: 0 on success; error number otherwise
- */
-static int hdd_get_num_rx_chains_config(struct wlan_hdd_link_info *link_info,
-					struct sk_buff *skb,
-					uint32_t id)
-{
-	uint8_t rx_chains;
-	QDF_STATUS status;
-
-	if (!hdd_is_vdev_in_conn_state(link_info)) {
-		hdd_err("Not in connected state");
-		return -EINVAL;
-	}
-
-	status = hdd_get_num_rx_chains(link_info, &rx_chains);
-	if (!QDF_IS_STATUS_SUCCESS(status)) {
-		hdd_err("Failed to get num rx chains");
-		return -EINVAL;
-	}
-
-	hdd_debug("num_rx_chains %d", rx_chains);
-	if (nla_put_u8(skb,
-		       QCA_WLAN_VENDOR_ATTR_CONFIG_NUM_RX_CHAINS, rx_chains)) {
-		hdd_err("nla_put failure");
-		return -EINVAL;
-	}
-
-	return 0;
-}
-
-/**
- * hdd_get_rx_nss_config() - Get the number of rx spatial streams supported by
- * the adapter
- * @link_info: Link info pointer in HDD adapter
- * @skb: sk buffer to hold nl80211 attributes
- * @id: Request attribute ID
- *
- * Return: 0 on success; error number otherwise
- */
-static int hdd_get_rx_nss_config(struct wlan_hdd_link_info *link_info,
-				 struct sk_buff *skb, uint32_t id)
-{
-	uint8_t rx_nss;
-	QDF_STATUS status;
-
-	if (!hdd_is_vdev_in_conn_state(link_info)) {
-		hdd_err("Not in connected state");
-		return -EINVAL;
-	}
-
-	status = hdd_get_rx_nss(link_info, &rx_nss);
-	if (!QDF_IS_STATUS_SUCCESS(status)) {
-		hdd_err("Failed to get nss");
-		return -EINVAL;
-	}
-
-	hdd_debug("rx_nss %d", rx_nss);
-	if (nla_put_u8(skb, QCA_WLAN_VENDOR_ATTR_CONFIG_RX_NSS, rx_nss)) {
-		hdd_err("nla_put failure");
-		return -EINVAL;
-	}
-
-	return 0;
-}
-
-/**
  * hdd_get_listen_interval_config() - Get listen interval from driver
  * @link_info: Link info pointer in HDD adapter
  * @skb: sk buffer to hold nl80211 attributes
@@ -15963,8 +15905,8 @@ static int hdd_get_sta_keepalive_interval(struct wlan_hdd_link_info *link_info,
 
 /* UP date this to SAP mode as well, to fetch the limits */
 static QDF_STATUS
-hdd_fill_nss_chains_limits(struct wlan_hdd_link_info *link_info,
-			   struct wlan_mlme_nss_chains *nss_chains_limits)
+hdd_fill_vdev_up_nss_chains_limits(struct wlan_hdd_link_info *link_info,
+				   struct wlan_mlme_nss_chains *nss_chains_limits)
 {
 	QDF_STATUS status;
 	struct hdd_adapter *adapter = link_info->adapter;
@@ -15981,6 +15923,13 @@ hdd_fill_nss_chains_limits(struct wlan_hdd_link_info *link_info,
 		hdd_debug("Failed to get INI config for VDEV %d",
 			  link_info->vdev_id);
 		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	if (adapter->device_mode == QDF_SAP_MODE ||
+	    adapter->device_mode == QDF_P2P_GO_MODE) {
+		qdf_mem_copy(nss_chains_limits, ini_limits,
+			     sizeof(*nss_chains_limits));
+		return QDF_STATUS_SUCCESS;
 	}
 
 	def_freq = wlan_get_operation_chan_freq(link_info->vdev);
@@ -16052,13 +16001,79 @@ static int hdd_get_nss_chains_config(struct wlan_hdd_link_info *link_info,
 				     uint32_t id)
 {
 	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(link_info->adapter);
+	struct wlan_mlme_nss_chains *dyn;
+	struct wlan_objmgr_vdev *vdev;
+	uint8_t value = 0;
+	int ret = 0;
+
+	if (hdd_is_vdev_in_conn_state(link_info)) {
+		hdd_err("Rejecting as interface is in connected state");
+		return -EINVAL;
+	}
+
+	if (!hdd_ctx->dynamic_nss_chains_support) {
+		hdd_err("Dynamic nss chain update is not supported");
+		return -EOPNOTSUPP;
+	}
+
+	vdev = hdd_objmgr_get_vdev_by_user(link_info, WLAN_OSIF_ID);
+	if (!vdev) {
+		hdd_err("Failed to get vdev reference");
+		return -EINVAL;
+	}
+
+	dyn = ucfg_mlme_get_dynamic_vdev_config(vdev);
+	if (!dyn) {
+		hdd_err("Failed to get dynamic config");
+		ret = -EINVAL;
+		goto put_vdev;
+	}
+
+	switch (id) {
+	case QCA_WLAN_VENDOR_ATTR_CONFIG_TX_NSS:
+		value = QDF_MAX(dyn->tx_nss[NSS_CHAINS_BAND_2GHZ],
+				dyn->tx_nss[NSS_CHAINS_BAND_5GHZ]);
+		break;
+	case QCA_WLAN_VENDOR_ATTR_CONFIG_RX_NSS:
+		value = QDF_MAX(dyn->rx_nss[NSS_CHAINS_BAND_2GHZ],
+				dyn->rx_nss[NSS_CHAINS_BAND_5GHZ]);
+		break;
+	case QCA_WLAN_VENDOR_ATTR_CONFIG_NUM_TX_CHAINS:
+		value = QDF_MAX(dyn->num_tx_chains[NSS_CHAINS_BAND_2GHZ],
+				dyn->num_tx_chains[NSS_CHAINS_BAND_5GHZ]);
+		break;
+	case QCA_WLAN_VENDOR_ATTR_CONFIG_NUM_RX_CHAINS:
+		value = QDF_MAX(dyn->num_rx_chains[NSS_CHAINS_BAND_2GHZ],
+				dyn->num_rx_chains[NSS_CHAINS_BAND_5GHZ]);
+		break;
+	default:
+		ret = -EINVAL;
+		goto put_vdev;
+	}
+
+	if (nla_put_u8(skb, id, value)) {
+		hdd_err("nla_put failure");
+		ret = -EINVAL;
+	}
+
+put_vdev:
+	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_ID);
+
+	return ret;
+}
+
+static int hdd_get_per_band_nss_chains_config(struct wlan_hdd_link_info *link_info,
+					      struct sk_buff *skb,
+					      uint32_t id)
+{
+	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(link_info->adapter);
 	struct wlan_mlme_nss_chains limits = {0};
 	struct wlan_mlme_nss_chains *dyn;
 	QDF_STATUS status;
 	uint8_t value = 0;
 	enum nss_chains_band_info band;
 
-	if (!hdd_cm_is_vdev_connected(link_info)) {
+	if (!hdd_is_vdev_in_conn_state(link_info)) {
 		hdd_err("Not in connected state");
 		return -EINVAL;
 	}
@@ -16068,7 +16083,7 @@ static int hdd_get_nss_chains_config(struct wlan_hdd_link_info *link_info,
 		return -EOPNOTSUPP;
 	}
 
-	status = hdd_fill_nss_chains_limits(link_info, &limits);
+	status = hdd_fill_vdev_up_nss_chains_limits(link_info, &limits);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		hdd_err("Failed to fill limits");
 		return -EINVAL;
@@ -16200,19 +16215,19 @@ static const struct config_getters config_getters[] = {
 	 hdd_get_optimized_power_config},
 	 {QCA_WLAN_VENDOR_ATTR_CONFIG_TX_NSS,
 	 sizeof(uint8_t),
-	 hdd_get_tx_nss_config},
+	 hdd_get_nss_chains_config},
 	 {QCA_WLAN_VENDOR_ATTR_CONFIG_RX_NSS,
 	 sizeof(uint8_t),
-	 hdd_get_rx_nss_config},
+	 hdd_get_nss_chains_config},
 	 {QCA_WLAN_VENDOR_ATTR_CONFIG_LISTEN_INTERVAL,
 	 sizeof(uint32_t),
 	 hdd_get_listen_interval_config},
 	 {QCA_WLAN_VENDOR_ATTR_CONFIG_NUM_TX_CHAINS,
 	 sizeof(uint8_t),
-	 hdd_get_num_tx_chains_config},
+	 hdd_get_nss_chains_config},
 	 {QCA_WLAN_VENDOR_ATTR_CONFIG_NUM_RX_CHAINS,
 	 sizeof(uint8_t),
-	 hdd_get_num_rx_chains_config},
+	 hdd_get_nss_chains_config},
 	 {QCA_WLAN_VENDOR_ATTR_CONFIG_MLO_LINKS,
 	 WLAN_MAX_ML_BSS_LINKS * sizeof(uint8_t) * 2,
 	 hdd_get_mlo_max_band_info},
@@ -16224,28 +16239,28 @@ static const struct config_getters config_getters[] = {
 	 hdd_get_dfs_owner_disable},
 	{QCA_WLAN_VENDOR_ATTR_CONFIG_TX_NSS_2GHZ,
 	 sizeof(uint8_t),
-	 hdd_get_nss_chains_config},
+	 hdd_get_per_band_nss_chains_config},
 	{QCA_WLAN_VENDOR_ATTR_CONFIG_TX_NSS_5GHZ,
 	 sizeof(uint8_t),
-	 hdd_get_nss_chains_config},
+	 hdd_get_per_band_nss_chains_config},
 	{QCA_WLAN_VENDOR_ATTR_CONFIG_RX_NSS_2GHZ,
 	 sizeof(uint8_t),
-	 hdd_get_nss_chains_config},
+	 hdd_get_per_band_nss_chains_config},
 	{QCA_WLAN_VENDOR_ATTR_CONFIG_RX_NSS_5GHZ,
 	 sizeof(uint8_t),
-	 hdd_get_nss_chains_config},
+	 hdd_get_per_band_nss_chains_config},
 	{QCA_WLAN_VENDOR_ATTR_CONFIG_NUM_TX_CHAINS_2GHZ,
 	 sizeof(uint8_t),
-	 hdd_get_nss_chains_config},
+	 hdd_get_per_band_nss_chains_config},
 	{QCA_WLAN_VENDOR_ATTR_CONFIG_NUM_TX_CHAINS_5GHZ,
 	 sizeof(uint8_t),
-	 hdd_get_nss_chains_config},
+	 hdd_get_per_band_nss_chains_config},
 	{QCA_WLAN_VENDOR_ATTR_CONFIG_NUM_RX_CHAINS_2GHZ,
 	 sizeof(uint8_t),
-	 hdd_get_nss_chains_config},
+	 hdd_get_per_band_nss_chains_config},
 	{QCA_WLAN_VENDOR_ATTR_CONFIG_NUM_RX_CHAINS_5GHZ,
 	 sizeof(uint8_t),
-	 hdd_get_nss_chains_config},
+	 hdd_get_per_band_nss_chains_config},
 };
 
 /**
@@ -16369,10 +16384,65 @@ hdd_parse_vendor_nss_chains_req(struct wlan_mlme_nss_chains *req,
 				struct nlattr *tb[],
 				enum wlan_vendor_nss_chains_parse_type type)
 {
+	bool is_nss_type = (type == WLAN_VENDOR_PARSE_TYPE_NSS);
+	uint8_t tx = 0, rx = 0;
+	uint32_t tx_attr, rx_attr;
+	uint8_t i;
+
+	if (is_nss_type) {
+		tx_attr = QCA_WLAN_VENDOR_ATTR_CONFIG_TX_NSS;
+		rx_attr = QCA_WLAN_VENDOR_ATTR_CONFIG_RX_NSS;
+	} else {
+		tx_attr = QCA_WLAN_VENDOR_ATTR_CONFIG_NUM_TX_CHAINS;
+		rx_attr = QCA_WLAN_VENDOR_ATTR_CONFIG_NUM_RX_CHAINS;
+	}
+
+	if (!tb[tx_attr] && !tb[rx_attr])
+		return WLAN_VENDOR_NSS_CHAIN_REQ_NONE;
+
+	if (!tb[tx_attr] || !tb[rx_attr])
+		return WLAN_VENDOR_NSS_CHAIN_REQ_INVALID;
+
+	tx = nla_get_u8(tb[tx_attr]);
+	rx = nla_get_u8(tb[rx_attr]);
+
+	hdd_debug("User %s Req: Tx/Rx: %dx%d",
+		  is_nss_type ? "NSS" : "Chains", tx, rx);
+
+	if (!tx && !rx)
+		return WLAN_VENDOR_NSS_CHAIN_REQ_NO_FORCE;
+
+	if (!tx || !rx)
+		return WLAN_VENDOR_NSS_CHAIN_REQ_INVALID;
+
+	if ((tx == 255 && rx != 255) || (tx != 255 && rx == 255))
+		return WLAN_VENDOR_NSS_CHAIN_REQ_INVALID;
+
+	for (i = 0; i < NSS_CHAINS_BAND_MAX; i++) {
+
+		if (is_nss_type) {
+			req->tx_nss[i] = tx;
+			req->rx_nss[i] = rx;
+			req->nss_band_state[i] = BAND_REQ_NO_FORCE;
+		} else {
+			req->num_tx_chains[i] = tx;
+			req->num_rx_chains[i] = rx;
+			req->chains_band_state[i] = BAND_REQ_NO_FORCE;
+		}
+	}
+
+	return WLAN_VENDOR_NSS_CHAIN_REQ_NO_FORCE;
+}
+
+static enum wlan_vendor_nss_chains_req_type
+hdd_parse_vendor_nss_chains_per_band_req(struct wlan_mlme_nss_chains *req,
+					 struct nlattr *tb[],
+					 enum wlan_vendor_nss_chains_parse_type type)
+{
 	uint8_t i;
 	bool all_unspecified = true;
 	bool all_no_force = true;
-	bool is_nss_type = (type == WLAN_VENDOR_PARSE_TYPE_NSS);
+	bool is_nss_type = (type == WLAN_VENDOR_PARSE_TYPE_PER_BAND_NSS);
 	uint32_t tx, rx;
 	enum wlan_vendor_nss_chains_req_type ven_req_type;
 	enum wlan_mlme_nss_chains_state *req_state;
@@ -16488,12 +16558,21 @@ invalid:
 }
 
 static QDF_STATUS
-hdd_resolve_non_force_nss_chains_fields(struct wlan_hdd_link_info *link_info,
-					struct wlan_mlme_nss_chains *req,
-					struct wlan_mlme_nss_chains *limits)
+hdd_resolve_vdev_up_non_force_nss_chains_fields(struct wlan_hdd_link_info *link_info,
+						struct wlan_mlme_nss_chains *req,
+						struct wlan_mlme_nss_chains *limits)
 {
+	bool use_ini_limits = false;
 	uint8_t i;
-	struct wlan_mlme_nss_chains *dyn;
+	struct wlan_mlme_nss_chains *dyn, *ini;
+	enum QDF_OPMODE opmode = link_info->adapter->device_mode;
+
+	ini = ucfg_mlme_get_ini_vdev_config(link_info->vdev);
+	if (!ini) {
+		hdd_debug("Failed to fetch VDEV INI NSS config for %d",
+			  link_info->vdev_id);
+		return QDF_STATUS_E_NULL_VALUE;
+	}
 
 	dyn = ucfg_mlme_get_dynamic_vdev_config(link_info->vdev);
 	if (!dyn) {
@@ -16501,6 +16580,9 @@ hdd_resolve_non_force_nss_chains_fields(struct wlan_hdd_link_info *link_info,
 			  link_info->vdev_id);
 		return QDF_STATUS_E_NULL_VALUE;
 	}
+
+	if (opmode == QDF_SAP_MODE || opmode == QDF_P2P_GO_MODE)
+		use_ini_limits = true;
 
 	for (i = 0; i < NSS_CHAINS_BAND_MAX; i++) {
 		uint32_t *tx_nss = &req->tx_nss[i];
@@ -16519,9 +16601,13 @@ hdd_resolve_non_force_nss_chains_fields(struct wlan_hdd_link_info *link_info,
 			/* Use MIN logic */
 			uint32_t tx_chain_constraint = req_chains_force ?
 						       req->num_tx_chains[i] :
+						       use_ini_limits ?
+						       ini->num_tx_chains[i] :
 						       dyn->num_tx_chains[i];
 			uint32_t rx_chain_constraint = req_chains_force ?
 						       req->num_rx_chains[i] :
+						       use_ini_limits ?
+						       ini->num_rx_chains[i] :
 						       dyn->num_rx_chains[i];
 
 			*tx_nss = QDF_MIN(tx_chain_constraint,
@@ -16561,13 +16647,17 @@ hdd_resolve_non_force_nss_chains_fields(struct wlan_hdd_link_info *link_info,
 }
 
 static QDF_STATUS
-hdd_update_vdev_nss_chains_config(struct wlan_hdd_link_info *link_info)
+hdd_update_vdev_nss_chains_config(struct wlan_hdd_link_info *link_info,
+				  bool set_ies)
 {
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
 	struct wlan_mlme_nss_chains *new_user_cfg, *iter_dyn_cfg;
+	struct wlan_mlme_nss_chains *new_ini_cfg, *iter_ini_cfg;
+	struct wlan_mlme_nss_chains *adapter_nss_ctx;
 	struct wlan_objmgr_vdev *vdev, *iter_vdev;
 	struct hdd_adapter *adapter = link_info->adapter;
 	struct wlan_hdd_link_info *iter_info;
+	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(adapter);
 
 	vdev = hdd_objmgr_get_vdev_by_user(link_info, WLAN_OSIF_ID);
 	if (!vdev) {
@@ -16582,6 +16672,17 @@ hdd_update_vdev_nss_chains_config(struct wlan_hdd_link_info *link_info)
 		status = QDF_STATUS_E_INVAL;
 		goto exit;
 	}
+
+	if (set_ies) {
+		new_ini_cfg = ucfg_mlme_get_ini_vdev_config(vdev);
+		if (!new_ini_cfg) {
+			hdd_debug("Failed to fetch vdev %d ini config",
+				  link_info->vdev_id);
+			status = QDF_STATUS_E_INVAL;
+			goto exit;
+		}
+	}
+
 	hdd_adapter_for_each_active_link_info(adapter, iter_info) {
 		if (iter_info->vdev_id == wlan_vdev_get_id(vdev))
 			continue;
@@ -16604,7 +16705,42 @@ hdd_update_vdev_nss_chains_config(struct wlan_hdd_link_info *link_info)
 		}
 
 		*iter_dyn_cfg = *new_user_cfg;
+
+		if (set_ies) {
+			iter_ini_cfg = ucfg_mlme_get_ini_vdev_config(iter_vdev);
+			if (!iter_ini_cfg) {
+				hdd_objmgr_put_vdev_by_user(iter_vdev,
+							    WLAN_OSIF_ID);
+				hdd_debug("Failed to fetch vdev %d ini config",
+					  iter_info->vdev_id);
+				status = QDF_STATUS_E_INVAL;
+				goto exit;
+			}
+			*iter_ini_cfg = *new_ini_cfg;
+			sme_set_vdev_ies_per_band(hdd_ctx->mac_handle,
+						  iter_info->vdev_id,
+						  adapter->device_mode);
+		}
 		hdd_objmgr_put_vdev_by_user(iter_vdev, WLAN_OSIF_ID);
+	}
+
+	if (set_ies) {
+		/* Store the applied config in adapter context */
+		if (!adapter->user_nss_ctx) {
+			adapter->user_nss_ctx =
+				qdf_mem_malloc(sizeof(*iter_dyn_cfg));
+			if (!adapter->user_nss_ctx) {
+				status = QDF_STATUS_E_NOMEM;
+				goto exit;
+			}
+		}
+		adapter_nss_ctx =
+			(struct wlan_mlme_nss_chains *)adapter->user_nss_ctx;
+		*adapter_nss_ctx = *new_ini_cfg;
+
+		sme_set_vdev_ies_per_band(hdd_ctx->mac_handle,
+					  link_info->vdev_id,
+					  adapter->device_mode);
 	}
 
 exit:
@@ -16650,13 +16786,13 @@ hdd_validate_and_apply_nss_chains_req(struct wlan_hdd_link_info *link_info,
 	status = sme_nss_chains_update(hdd_ctx->mac_handle, req,
 				       link_info->vdev_id);
 	if (QDF_IS_STATUS_SUCCESS(status))
-		status = hdd_update_vdev_nss_chains_config(link_info);
+		status = hdd_update_vdev_nss_chains_config(link_info, false);
 
 	return status;
 }
 
-static int hdd_config_vendor_nss_chains(struct wlan_hdd_link_info *link_info,
-					struct nlattr *tb[])
+static int hdd_config_vendor_nss_chains_per_band(struct wlan_hdd_link_info *link_info,
+						 struct nlattr *tb[])
 {
 	uint8_t ll_lt_sap_vdev_id;
 	struct wlan_mlme_nss_chains req = {0};
@@ -16667,11 +16803,11 @@ static int hdd_config_vendor_nss_chains(struct wlan_hdd_link_info *link_info,
 	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(link_info->adapter);
 
 	nss_req_type =
-		hdd_parse_vendor_nss_chains_req(&req, tb,
-						WLAN_VENDOR_PARSE_TYPE_NSS);
+		hdd_parse_vendor_nss_chains_per_band_req(&req, tb,
+						WLAN_VENDOR_PARSE_TYPE_PER_BAND_NSS);
 	chains_req_type =
-		hdd_parse_vendor_nss_chains_req(&req, tb,
-						WLAN_VENDOR_PARSE_TYPE_CHAINS);
+		hdd_parse_vendor_nss_chains_per_band_req(&req, tb,
+						WLAN_VENDOR_PARSE_TYPE_PER_BAND_CHAINS);
 
 	if (nss_req_type == WLAN_VENDOR_NSS_CHAIN_REQ_NONE &&
 	    chains_req_type == WLAN_VENDOR_NSS_CHAIN_REQ_NONE)
@@ -16721,12 +16857,12 @@ static int hdd_config_vendor_nss_chains(struct wlan_hdd_link_info *link_info,
 		goto vdev_ref;
 	}
 
-	status = hdd_fill_nss_chains_limits(link_info, &limits);
+	status = hdd_fill_vdev_up_nss_chains_limits(link_info, &limits);
 	if (QDF_IS_STATUS_ERROR(status))
 		goto vdev_ref;
 
-	status = hdd_resolve_non_force_nss_chains_fields(link_info, &req,
-							 &limits);
+	status = hdd_resolve_vdev_up_non_force_nss_chains_fields(link_info,
+								 &req, &limits);
 	if (QDF_IS_STATUS_ERROR(status))
 		goto vdev_ref;
 
@@ -16737,6 +16873,171 @@ static int hdd_config_vendor_nss_chains(struct wlan_hdd_link_info *link_info,
 
 	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_ID);
 
+	return 0;
+
+vdev_ref:
+	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_ID);
+	return -EINVAL;
+}
+
+static QDF_STATUS
+hdd_fill_vdev_init_nss_chains_limits(struct wlan_hdd_link_info *link_info,
+				     struct wlan_mlme_nss_chains *nss_chains_limits,
+				     enum wlan_mlme_cfg_nss_src src)
+{
+	struct hdd_adapter *adapter = link_info->adapter;
+	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(adapter);
+
+	ucfg_mlme_fetch_psoc_nss_chain_params_for_mode(hdd_ctx->psoc,
+						       nss_chains_limits,
+						       adapter->device_mode,
+						       hdd_ctx->num_rf_chains,
+						       src);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+static QDF_STATUS
+hdd_resolve_non_force_nss_chains_fields(struct wlan_hdd_link_info *link_info,
+					struct wlan_mlme_nss_chains *req,
+					struct wlan_mlme_nss_chains *limits)
+{
+	bool reset_to_def = true;;
+	uint8_t i, max_tx_nss = 0, max_rx_nss = 0;
+	uint8_t max_tx_chains = 0, max_rx_chains = 0;
+
+	for (i = 0; i < NSS_CHAINS_BAND_MAX; i++) {
+		if (req->num_tx_chains[i] != 0xFF || req->tx_nss[i] != 0xFF) {
+			reset_to_def = false;
+			break;
+		}
+	}
+
+	if (reset_to_def) {
+		hdd_fill_vdev_init_nss_chains_limits(link_info, req,
+						     WLAN_MLME_CFG_SRC_STARTUP);
+		return QDF_STATUS_SUCCESS;
+	}
+
+
+	for (i = 0; i < NSS_CHAINS_BAND_MAX; i++) {
+		max_tx_nss = QDF_MAX(max_tx_nss, limits->tx_nss[i]);
+		max_rx_nss = QDF_MAX(max_rx_nss, limits->rx_nss[i]);
+
+		max_tx_chains = QDF_MAX(max_tx_chains,
+					limits->num_tx_chains[i]);
+		max_rx_chains = QDF_MAX(max_rx_chains,
+					limits->num_rx_chains[i]);
+
+		if (req->tx_nss[i] == 0xFF) {
+			req->tx_nss[i] = 0;
+			req->rx_nss[i] = 0;
+		}
+
+		if (req->num_tx_chains[i] == 0xFF) {
+			req->num_tx_chains[i] = 0;
+			req->num_rx_chains[i] = 0;
+		}
+	}
+
+	for (i = 0; i < NSS_CHAINS_BAND_MAX; i++) {
+		if (!req->tx_nss[i])
+			req->tx_nss[i] = limits->tx_nss[i];
+		else if ((req->tx_nss[i] <= max_tx_nss) &&
+			 (req->tx_nss[i] > limits->tx_nss[i]))
+			req->tx_nss[i] = limits->tx_nss[i];
+
+		if (!req->rx_nss[i])
+			req->rx_nss[i] = limits->rx_nss[i];
+		else if ((req->rx_nss[i] <= max_rx_nss) &&
+			 (req->rx_nss[i] > limits->rx_nss[i]))
+			req->rx_nss[i] = limits->rx_nss[i];
+
+		if (!req->num_tx_chains[i])
+			req->num_tx_chains[i] = limits->num_tx_chains[i];
+		else if ((req->num_tx_chains[i] <= max_tx_chains) &&
+			 (req->num_tx_chains[i] > limits->num_tx_chains[i]))
+			req->num_tx_chains[i] = limits->num_tx_chains[i];
+
+		if (!req->num_rx_chains[i])
+			req->num_rx_chains[i] = limits->num_rx_chains[i];
+		else if ((req->num_rx_chains[i] <= max_rx_chains) &&
+			 (req->num_rx_chains[i] > limits->num_rx_chains[i]))
+			req->num_rx_chains[i] = limits->num_rx_chains[i];
+	}
+
+	return QDF_STATUS_SUCCESS;
+}
+
+static int hdd_config_vendor_nss_chains(struct wlan_hdd_link_info *link_info,
+					struct nlattr *tb[])
+{
+	struct wlan_mlme_nss_chains req = {0};
+	struct wlan_mlme_nss_chains limits = {0};
+	struct wlan_objmgr_vdev *vdev;
+	enum wlan_vendor_nss_chains_req_type nss_req_type, chains_req_type;
+	QDF_STATUS status;
+	struct hdd_adapter *adapter = link_info->adapter;
+	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(adapter);
+
+	nss_req_type = hdd_parse_vendor_nss_chains_req(&req, tb,
+						       WLAN_VENDOR_PARSE_TYPE_NSS);
+	chains_req_type = hdd_parse_vendor_nss_chains_req(&req, tb,
+						       WLAN_VENDOR_PARSE_TYPE_CHAINS);
+
+	if (nss_req_type == WLAN_VENDOR_NSS_CHAIN_REQ_NONE &&
+	    chains_req_type == WLAN_VENDOR_NSS_CHAIN_REQ_NONE)
+		return 0;
+
+	if (nss_req_type == WLAN_VENDOR_NSS_CHAIN_REQ_INVALID &&
+	    chains_req_type == WLAN_VENDOR_NSS_CHAIN_REQ_INVALID) {
+		hdd_err("Invalid NSS/Chain configuration");
+		return -EINVAL;
+	}
+
+	if (wlan_hdd_validate_context(hdd_ctx)) {
+		hdd_err("Invalid hdd_ctx");
+		return -EINVAL;
+	}
+
+	if (!hdd_ctx->dynamic_nss_chains_support) {
+		hdd_err("Dynamic nss chain update is not supported");
+		return -EINVAL;
+	}
+
+	vdev = hdd_objmgr_get_vdev_by_user(link_info, WLAN_OSIF_ID);
+	if (!vdev) {
+		hdd_err("SME session not opened, vdev is NULL");
+		return -EINVAL;
+	}
+
+	if (hdd_is_vdev_in_conn_state(link_info)) {
+		hdd_err("Can't update nss values in connected state");
+		goto vdev_ref;
+	}
+
+	status = hdd_fill_vdev_init_nss_chains_limits(link_info, &limits,
+						       WLAN_MLME_CFG_SRC_GLOBAL);
+	if (QDF_IS_STATUS_ERROR(status))
+		goto vdev_ref;
+
+	status = hdd_resolve_non_force_nss_chains_fields(link_info, &req,
+							 &limits);
+	if (QDF_IS_STATUS_ERROR(status))
+		goto vdev_ref;
+
+	status = sme_nss_chains_update_no_session(hdd_ctx->mac_handle, &req,
+						  link_info->vdev_id);
+	if (QDF_IS_STATUS_ERROR(status) && status != QDF_STATUS_E_ALREADY)
+		goto vdev_ref;
+
+	if (status != QDF_STATUS_E_ALREADY) {
+		status = hdd_update_vdev_nss_chains_config(link_info, true);
+		if (QDF_IS_STATUS_ERROR(status))
+			goto vdev_ref;
+	}
+
+	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_ID);
 	return 0;
 
 vdev_ref:
@@ -16756,16 +17057,15 @@ static const interdependent_setter_fn interdependent_setters[] = {
 	wlan_hdd_cfg80211_wifi_set_reorder_timeout,
 	wlan_hdd_cfg80211_wifi_set_rx_blocksize,
 	hdd_config_msdu_aggregation,
-	hdd_config_vdev_chains,
 	hdd_config_ani,
-	hdd_config_tx_rx_nss,
+	hdd_config_vendor_nss_chains,
 	hdd_process_generic_set_cmd,
 	hdd_config_phy_mode,
 	hdd_config_power,
 	hdd_set_channel_width,
 	hdd_config_peer_ampdu,
 	hdd_set_ul_mu_config,
-	hdd_config_vendor_nss_chains,
+	hdd_config_vendor_nss_chains_per_band,
 	hdd_config_data_stall_param,
 	hdd_config_set_tx_chain_mask_per_band,
 };
@@ -23169,12 +23469,198 @@ qca_wlan_vendor_p2p_chan_switch_params[CHAN_USAGE_REQ_CHAN_LIST_MAX + 1] = {
 	[CHAN_USAGE_REQ_CHAN_LIST_OP_CLASS] = {.type = NLA_U8},
 };
 
+static const struct nla_policy
+qca_wlan_vendor_chan_usage_unavail_policy[TWT_SETUP_ATTR_MAX + 1] = {
+	[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_RESPONDER_PM_MODE] = {.type = NLA_U8},
+	[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_REQ_TYPE] = {.type = NLA_U8},
+	[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_TRIGGER] = {.type = NLA_FLAG},
+	[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_FLOW_TYPE] = {.type = NLA_U8},
+	[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_WAKE_INTVL_EXP] = {.type = NLA_U8},
+	[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_PROTECTION] = {.type = NLA_FLAG},
+	[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_WAKE_DURATION] = {.type = NLA_U32},
+	[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_WAKE_INTVL_MANTISSA] =
+							{.type = NLA_U32},
+	[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_MAC_ADDR] = VENDOR_NLA_POLICY_MAC_ADDR,
+};
+
 const struct nla_policy
 qca_wlan_vendor_p2p_chan_req_mode[CHAN_USAGE_REQ_MAX + 1] = {
 	[CHAN_USAGE_REQ_MODE] = {.type = NLA_U8},
 	[CHAN_USAGE_REQ_CHAN_LIST] = {.type = NLA_NESTED},
+	[CHAN_USAGE_REQ_UNAVAIL_CONFIG] = {.type = NLA_NESTED},
 };
 
+static int
+wlan_hdd_cfg80211_p2p_chan_usage_unavail_req(struct hdd_adapter *adapter,
+			struct p2p_chan_usage_unavail_params params)
+{
+	struct wlan_objmgr_vdev *vdev;
+	struct wlan_objmgr_psoc *psoc;
+	int ret;
+
+	vdev = hdd_objmgr_get_vdev_by_user(adapter->deflink, WLAN_TWT_ID);
+	if (!vdev) {
+		hdd_err("vdev is NULL");
+		return -EINVAL;
+	}
+
+	psoc = wlan_vdev_get_psoc(vdev);
+	if (!psoc) {
+		hdd_err("psoc is NULL");
+		hdd_objmgr_put_vdev_by_user(vdev, WLAN_TWT_ID);
+		return -EINVAL;
+	}
+
+	ret = osif_twt_handle_p2p_chan_usage_unavail_req(psoc, vdev, &params);
+	hdd_objmgr_put_vdev_by_user(vdev, WLAN_TWT_ID);
+	return ret;
+}
+
+/**
+ * wlan_hdd_cfg80211_parse_p2p_chan_usage_unavail_req() - Process P2P channel
+ * usage unavailability request
+ * @unavail_attr: Nested attribute containing TWT setup parameters
+ * @adapter: HDD adapter pointer
+ *
+ * This function parses the TWT setup parameters from the nested attribute
+ * and populates the p2p_chan_usage_unavail_params structure.
+ *
+ * Return: 0 on success, -EINVAL on failure
+ */
+static int
+wlan_hdd_cfg80211_parse_p2p_chan_usage_unavail_req(struct nlattr *unavail_attr,
+						   struct hdd_adapter *adapter)
+{
+	struct nlattr *tb3[TWT_SETUP_ATTR_MAX + 1];
+	struct p2p_chan_usage_unavail_params params = {0};
+	uint32_t wake_intvl_exp;
+	int ret;
+
+	ret = wlan_cfg80211_nla_parse_nested(tb3, TWT_SETUP_ATTR_MAX,
+				unavail_attr,
+				qca_wlan_vendor_chan_usage_unavail_policy);
+	if (ret) {
+		hdd_err_rl("Failed to parse unavailability params: %d", ret);
+		return ret;
+	}
+
+	if (tb3[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_RESPONDER_PM_MODE]) {
+		params.responder_pm_mode = nla_get_u8(
+			tb3[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_RESPONDER_PM_MODE]);
+	}
+
+	if (!tb3[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_REQ_TYPE]) {
+		hdd_err_rl("TWT_SETUP_REQ_TYPE is must");
+		return -EINVAL;
+	}
+	params.req_type = nla_get_u8(
+			tb3[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_REQ_TYPE]);
+
+	if (tb3[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_TRIGGER])
+		params.is_trigger_enabled = true;
+
+	if (!tb3[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_FLOW_TYPE]) {
+		hdd_err_rl("TWT_SETUP_FLOW_TYPE is must");
+		return -EINVAL;
+	}
+	params.flow_type = nla_get_u8(
+			tb3[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_FLOW_TYPE]);
+	if (params.flow_type != TWT_FLOW_TYPE_ANNOUNCED &&
+	    params.flow_type != TWT_FLOW_TYPE_UNANNOUNCED)
+		return -EINVAL;
+
+	if (!tb3[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_WAKE_INTVL_EXP]) {
+		osif_err_rl("TWT_SETUP_WAKE_INTVL_EXP is must");
+		return -EINVAL;
+	}
+	wake_intvl_exp = nla_get_u8(
+			tb3[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_WAKE_INTVL_EXP]);
+	if (wake_intvl_exp > TWT_SETUP_WAKE_INTVL_EXP_MAX) {
+		hdd_err_rl("Invalid wake_intvl_exp %u > %u", wake_intvl_exp,
+			   TWT_SETUP_WAKE_INTVL_EXP_MAX);
+		return -EINVAL;
+	}
+	params.wake_intvl_exp = wake_intvl_exp;
+
+	if (tb3[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_PROTECTION])
+		params.is_protection_enabled = true;
+
+	if (!tb3[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_WAKE_DURATION]) {
+		osif_err_rl("TWT_SETUP_WAKE_DURATION is must");
+		return -EINVAL;
+	}
+	params.wake_duration = nla_get_u32(
+			tb3[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_WAKE_DURATION]);
+
+	if (params.wake_duration > TWT_SETUP_WAKE_DURATION_MAX) {
+		osif_err_rl("Invalid wake_duration: %u", params.wake_duration);
+		return -EINVAL;
+	}
+
+	if (!tb3[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_WAKE_INTVL_MANTISSA]) {
+		hdd_err_rl("SETUP_WAKE_INTVL_MANTISSA is must");
+		return -EINVAL;
+	}
+	params.wake_intvl_mantissa = nla_get_u32(
+		      tb3[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_WAKE_INTVL_MANTISSA]);
+	if (params.wake_intvl_mantissa > TWT_SETUP_WAKE_INTVL_MANTISSA_MAX) {
+		hdd_err_rl("Invalid wake_intvl_mantis: %u",
+			   params.wake_intvl_mantissa);
+		return -EINVAL;
+	}
+
+	/* Validate combined wake interval to prevent integer overflow */
+	if (wake_intvl_exp > 0) {
+		uint32_t result = 2 << (wake_intvl_exp - 1);
+
+		if (params.wake_intvl_mantissa > 0 &&
+		    result > (UINT_MAX / params.wake_intvl_mantissa)) {
+			hdd_err_rl("Invalid wake interval: exp=%u mantissa=%u would overflow",
+				   wake_intvl_exp, params.wake_intvl_mantissa);
+			return -EINVAL;
+		}
+	}
+
+	/* Parse optional MAC address attribute */
+	if (tb3[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_MAC_ADDR]) {
+		qdf_mem_copy(params.mac_addr.bytes,
+				nla_data(tb3[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_MAC_ADDR]),
+				QDF_MAC_ADDR_SIZE);
+		params.mac_addr_valid = true;
+		hdd_debug_rl("MAC address provided: " QDF_MAC_ADDR_FMT,
+				QDF_MAC_ADDR_REF(params.mac_addr.bytes));
+	} else {
+		params.mac_addr_valid = false;
+		hdd_debug_rl("No MAC address provided");
+	}
+
+	hdd_debug_rl("P2P chan usage unavail params: pm_mode=%u req_type=%u trigger=%u flow_type=%u wake_intvl_exp=%u protection=%u wake_duration=%u wake_intvl_mantissa=%u mac_addr_valid=%u",
+		     params.responder_pm_mode, params.req_type,
+		     params.is_trigger_enabled, params.flow_type,
+		     params.wake_intvl_exp, params.is_protection_enabled,
+		     params.wake_duration, params.wake_intvl_mantissa,
+		     params.mac_addr_valid);
+
+	ret = wlan_hdd_cfg80211_p2p_chan_usage_unavail_req(adapter, params);
+
+	return ret;
+}
+
+/**
+ * __wlan_hdd_cfg80211_p2p_chan_usage_req() - Process P2P channel usage request
+ * @wiphy: Pointer to wireless phy
+ * @wdev: Pointer to wireless device
+ * @data: Pointer to data
+ * @data_len: Length of @data
+ *
+ * This function handles P2P channel usage requests from userspace.
+ * It supports two modes:
+ * 1. QCA_CHAN_USAGE_MODE_CHANNEL_SWITCH_REQ: Process channel switch request
+ * 2. QCA_CHAN_USAGE_MODE_UNAVAILABILITY_INDICATION: Process unavailability
+ *    indication with TWT parameters
+ *
+ * Return: 0 on success, negative errno on failure
+ */
 static int __wlan_hdd_cfg80211_p2p_chan_usage_req(struct wiphy *wiphy,
 						  struct wireless_dev *wdev,
 						  const void *data,
@@ -23188,8 +23674,11 @@ static int __wlan_hdd_cfg80211_p2p_chan_usage_req(struct wiphy *wiphy,
 	struct nlattr *tb1[CHAN_USAGE_REQ_MAX + 1];
 	struct nlattr *tb2[CHAN_USAGE_REQ_CHAN_LIST_MAX + 1];
 	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(wdev->netdev);
+	uint8_t mode;
+	int ret;
 
-	hdd_enter();
+	hdd_debug("CHAN_USAGE_REQ for mode: %d vdev_id: %d",
+		  adapter->device_mode, adapter->deflink->vdev_id);
 
 	if (hdd_get_conparam() == QDF_GLOBAL_FTM_MODE) {
 		hdd_err_rl("Command not allowed in FTM mode");
@@ -23209,18 +23698,35 @@ static int __wlan_hdd_cfg80211_p2p_chan_usage_req(struct wiphy *wiphy,
 		return -EINVAL;
 	}
 
-	if (!tb1[CHAN_USAGE_REQ_MODE] ||
-	    (nla_get_u8(tb1[CHAN_USAGE_REQ_MODE]) !=
-	     QCA_CHAN_USAGE_MODE_CHANNEL_SWITCH_REQ)) {
-		hdd_debug("Required attribute not set or invalid usage mode");
+	if (!tb1[CHAN_USAGE_REQ_MODE]) {
+		hdd_debug("Required attribute not set");
+		return -EINVAL;
+	}
+
+	mode = nla_get_u8(tb1[CHAN_USAGE_REQ_MODE]);
+	switch (mode) {
+	case QCA_CHAN_USAGE_MODE_UNAVAILABILITY_INDICATION:
+		if (!tb1[CHAN_USAGE_REQ_UNAVAIL_CONFIG]) {
+			hdd_debug("Required attribute unavailable config not set");
+			return -EINVAL;
+		}
+
+		ret = wlan_hdd_cfg80211_parse_p2p_chan_usage_unavail_req(
+			tb1[CHAN_USAGE_REQ_UNAVAIL_CONFIG], adapter);
+
+		return ret;
+	case QCA_CHAN_USAGE_MODE_CHANNEL_SWITCH_REQ:
+		break;
+	default:
+		hdd_debug("Invalid usage mode %d", mode);
 		return -EINVAL;
 	}
 
 	if (tb1[CHAN_USAGE_REQ_CHAN_LIST]) {
 		if (wlan_cfg80211_nla_parse_nested(tb2,
-						   CHAN_USAGE_REQ_CHAN_LIST,
-						   tb1[CHAN_USAGE_REQ_CHAN_LIST],
-						   qca_wlan_vendor_p2p_chan_switch_params)) {
+				CHAN_USAGE_REQ_CHAN_LIST,
+				tb1[CHAN_USAGE_REQ_CHAN_LIST],
+				qca_wlan_vendor_p2p_chan_switch_params)) {
 			hdd_debug("Failed to parse channel switch params");
 			return -EINVAL;
 		}
@@ -23235,20 +23741,19 @@ static int __wlan_hdd_cfg80211_p2p_chan_usage_req(struct wiphy *wiphy,
 	}
 
 	if (adapter->device_mode == QDF_P2P_GO_MODE) {
-		if (wlan_reg_is_6ghz_op_class(hdd_ctx->pdev, opclass)) {
+		if (wlan_reg_is_6ghz_op_class(hdd_ctx->pdev, opclass))
 			freq = wlan_reg_chan_opclass_to_freq(chan, opclass,
 							     false);
-		} else {
+		else
 			freq = wlan_reg_legacy_chan_to_freq(hdd_ctx->pdev,
 							    chan);
-		}
 
 		wlan_reg_read_current_country(hdd_ctx->psoc, reg_cc);
 		ch_width = wlan_reg_dmn_get_chanwidth_from_opclass(reg_cc, chan,
 								   opclass);
 		policy_mgr_change_sap_channel_with_csa(hdd_ctx->psoc,
-						       adapter->deflink->vdev_id,
-						       freq, ch_width, true);
+						adapter->deflink->vdev_id,
+						freq, ch_width, true);
 	} else {
 		ucfg_p2p_send_chan_switch_req(hdd_ctx->psoc,
 					      adapter->deflink->vdev_id,
@@ -25995,6 +26500,628 @@ static int wlan_hdd_cfg80211_qsh_get_stats(struct wiphy *wiphy,
 }
 #endif
 
+#ifdef WLAN_FEATURE_POWER_STATISTICS
+/**
+ * pack_rx_rate_stats_struct() - Pack RX rate stats with Flexible Array Member
+ * @skb: sk_buff to pack data into
+ * @cp_stats: CP stats data from firmware
+ *
+ * Handles wifi_rx_rate_stats which has FAM (rates[]).
+ * RX rate stats from firmware are a flat array with core_index field.
+ * This function groups them by core and sends one wifi_rx_rate_stats struct
+ * per core.
+ *
+ * Return: 0 on success, negative error code on failure
+ */
+static int pack_rx_rate_stats_struct(
+	struct sk_buff *skb,
+	struct cp_stats_power_datapath_info *cp_stats)
+{
+	uint8_t *buf, *ptr;
+	wifi_rx_rate_stats *rx_stats;
+	size_t total_size, core_size;
+	uint8_t current_core;
+	int i, rate_idx, total_rates;
+	int ret;
+
+	/* Validate RX rate stats are present */
+	if (!cp_stats->rx_rate_stats_valid || !cp_stats->rx_rate_stats) {
+		hdd_debug("RX rate stats not valid");
+		return 0;  /* Not an error, just no data */
+	}
+
+	/* Calculate total buffer size across all cores */
+	total_size = 0;
+	for (current_core = 0; current_core < POWER_STATS_MAX_NUM_CORES;
+	     current_core++) {
+		total_rates = 0;
+		for (i = 0; i < cp_stats->num_rx_rate_stats; i++) {
+			if (cp_stats->rx_rate_stats[i].core_index ==
+			    current_core)
+				total_rates++;
+		}
+		if (total_rates > 0)
+			total_size += sizeof(wifi_rx_rate_stats) +
+				      (sizeof(wifi_rate_info) * total_rates);
+	}
+
+	if (total_size == 0)
+		return 0;
+
+	/* Allocate single buffer for all cores */
+	buf = qdf_mem_malloc(total_size);
+	if (!buf) {
+		hdd_err("Failed to allocate RX rate stats buffer");
+		return -ENOMEM;
+	}
+
+	/* Fill each core's data sequentially */
+	ptr = buf;
+	for (current_core = 0; current_core < POWER_STATS_MAX_NUM_CORES;
+	     current_core++) {
+		total_rates = 0;
+		for (i = 0; i < cp_stats->num_rx_rate_stats; i++) {
+			if (cp_stats->rx_rate_stats[i].core_index ==
+			    current_core)
+				total_rates++;
+		}
+
+		if (total_rates == 0)
+			continue;
+
+		rx_stats = (wifi_rx_rate_stats *)ptr;
+		rx_stats->core_index = current_core;
+		rx_stats->num_rates = total_rates;
+
+		rate_idx = 0;
+		for (i = 0; i < cp_stats->num_rx_rate_stats; i++) {
+			if (cp_stats->rx_rate_stats[i].core_index !=
+			    current_core)
+				continue;
+
+			rx_stats->rates[rate_idx].rate_index =
+				cp_stats->rx_rate_stats[i].rate_index;
+			rx_stats->rates[rate_idx].band =
+				cp_stats->rx_rate_stats[i].band;
+			rx_stats->rates[rate_idx].bw =
+				cp_stats->rx_rate_stats[i].bw;
+			rx_stats->rates[rate_idx].nss =
+				cp_stats->rx_rate_stats[i].nss;
+			rx_stats->rates[rate_idx].count =
+				cp_stats->rx_rate_stats[i].count;
+			rate_idx++;
+		}
+
+		core_size = sizeof(wifi_rx_rate_stats) +
+			    (sizeof(wifi_rate_info) * total_rates);
+		ptr += core_size;
+
+		hdd_debug("Packed RX rate stats for core %d: %d rates",
+			  current_core, total_rates);
+	}
+
+	/* Put all cores' RX rate stats as a single binary blob */
+	ret = nla_put(skb, POWER_STATS_ATTRIBUTE_RX_RATE_INFO,
+		      total_size, buf);
+	qdf_mem_free(buf);
+
+	if (ret)
+		hdd_err("Failed to put RX rate stats: %d", ret);
+
+	return ret;
+}
+
+/**
+ * pack_tx_rate_stats_struct() - Pack TX rate stats with Flexible Array Member
+ * @skb: sk_buff to pack data into
+ * @cp_stats: CP stats data from firmware
+ *
+ * Handles wifi_tx_rate_stats which has FAM (rates[]).
+ * TX rate stats from firmware are a flat array with core_index field.
+ * This function groups them by core and sends one wifi_tx_rate_stats struct
+ * per core.
+ *
+ * Return: 0 on success, negative error code on failure
+ */
+static int pack_tx_rate_stats_struct(
+	struct sk_buff *skb,
+	struct cp_stats_power_datapath_info *cp_stats)
+{
+	uint8_t *buf, *ptr;
+	wifi_tx_rate_stats *tx_stats;
+	size_t total_size, core_size;
+	uint8_t current_core;
+	int i, rate_idx, total_rates;
+	int ret;
+
+	/* Validate TX rate stats are present */
+	if (!cp_stats->tx_rate_stats_valid || !cp_stats->tx_rate_stats) {
+		hdd_debug("TX rate stats not valid");
+		return 0;  /* Not an error, just no data */
+	}
+
+	/* Calculate total buffer size across all cores */
+	total_size = 0;
+	for (current_core = 0; current_core < POWER_STATS_MAX_NUM_CORES;
+	     current_core++) {
+		total_rates = 0;
+		for (i = 0; i < cp_stats->num_tx_rate_stats; i++) {
+			if (cp_stats->tx_rate_stats[i].core_index ==
+			    current_core)
+				total_rates++;
+		}
+		if (total_rates > 0)
+			total_size += sizeof(wifi_tx_rate_stats) +
+				      (sizeof(wifi_rate_info) * total_rates);
+	}
+
+	if (total_size == 0)
+		return 0;
+
+	/* Allocate single buffer for all cores */
+	buf = qdf_mem_malloc(total_size);
+	if (!buf) {
+		hdd_err("Failed to allocate TX rate stats buffer");
+		return -ENOMEM;
+	}
+
+	/* Fill each core's data sequentially */
+	ptr = buf;
+	for (current_core = 0; current_core < POWER_STATS_MAX_NUM_CORES;
+	     current_core++) {
+		total_rates = 0;
+		for (i = 0; i < cp_stats->num_tx_rate_stats; i++) {
+			if (cp_stats->tx_rate_stats[i].core_index ==
+			    current_core)
+				total_rates++;
+		}
+
+		if (total_rates == 0)
+			continue;
+
+		tx_stats = (wifi_tx_rate_stats *)ptr;
+		tx_stats->core_index = current_core;
+		tx_stats->num_rates = total_rates;
+
+		rate_idx = 0;
+		for (i = 0; i < cp_stats->num_tx_rate_stats; i++) {
+			if (cp_stats->tx_rate_stats[i].core_index !=
+			    current_core)
+				continue;
+
+			tx_stats->rates[rate_idx].rate_index =
+				cp_stats->tx_rate_stats[i].rate_index;
+			tx_stats->rates[rate_idx].band =
+				cp_stats->tx_rate_stats[i].band;
+			tx_stats->rates[rate_idx].bw =
+				cp_stats->tx_rate_stats[i].bw;
+			tx_stats->rates[rate_idx].nss =
+				cp_stats->tx_rate_stats[i].nss;
+			tx_stats->rates[rate_idx].count =
+				cp_stats->tx_rate_stats[i].count;
+			rate_idx++;
+		}
+
+		core_size = sizeof(wifi_tx_rate_stats) +
+			    (sizeof(wifi_rate_info) * total_rates);
+		ptr += core_size;
+
+		hdd_debug("Packed TX rate stats for core %d: %d rates",
+			  current_core, total_rates);
+	}
+
+	/* Put all cores' TX rate stats as a single binary blob */
+	ret = nla_put(skb, POWER_STATS_ATTRIBUTE_TX_RATE_INFO,
+		      total_size, buf);
+	qdf_mem_free(buf);
+
+	if (ret)
+		hdd_err("Failed to put TX rate stats: %d", ret);
+
+	return ret;
+}
+
+/**
+ * pack_power_stats_struct_based() - Pack power stats as binary structs
+ * @skb: sk_buff to pack data into
+ * @cp_stats: CP stats data from firmware
+ *
+ * Fills customer's struct definitions and sends as binary blobs.
+ *
+ * Return: 0 on success, negative error code on failure
+ */
+static int pack_power_stats_struct_based(
+	struct sk_buff *skb,
+	struct cp_stats_power_datapath_info *cp_stats)
+{
+	wifi_core_radio_stats radio_stats[POWER_STATS_MAX_NUM_CORES];
+	wifi_chip_power_state chip_stats = {0};
+	int ret, i;
+
+	/* Validate power stats are present */
+	if (!cp_stats->power_stats_valid || !cp_stats->power_stats) {
+		hdd_err("Power stats not valid");
+		return -EINVAL;
+	}
+
+	/* Validate num_power_stats */
+	if (cp_stats->num_power_stats > POWER_STATS_MAX_NUM_CORES) {
+		hdd_err("Invalid num_power_stats: %d",
+			cp_stats->num_power_stats);
+		return -EINVAL;
+	}
+
+	/* Put num cores */
+	ret = nla_put_u32(skb, POWER_STATS_ATTRIBUTE_NUM_WIFI_CORE,
+			  cp_stats->num_power_stats);
+	if (ret) {
+		hdd_err("Failed to put num_cores: %d", ret);
+		return ret;
+	}
+
+	/* Fill and pack radio stats per core */
+	qdf_mem_zero(radio_stats, sizeof(radio_stats));
+	for (i = 0; i < cp_stats->num_power_stats; i++) {
+		radio_stats[i].core_index =
+			cp_stats->power_stats[i].core_index;
+		radio_stats[i].radio_on_time =
+			cp_stats->power_stats[i].radio_on_time;
+		radio_stats[i].tx_time =
+			cp_stats->power_stats[i].tx_time;
+		radio_stats[i].rx_time =
+			cp_stats->power_stats[i].rx_time;
+		radio_stats[i].rx_listening_levels_num = 0;
+		/* rx_listening_time_per_levels already zeroed */
+	}
+
+	/* Put all cores' radio stats as a single binary blob */
+	ret = nla_put(skb, POWER_STATS_ATTRIBUTE_RADIO_STATS,
+		      sizeof(wifi_core_radio_stats) * cp_stats->num_power_stats,
+		      radio_stats);
+	if (ret) {
+		hdd_err("Failed to put radio_stats: %d", ret);
+		return ret;
+	}
+
+	/* Pack TX rate stats */
+	ret = pack_tx_rate_stats_struct(skb, cp_stats);
+	if (ret) {
+		hdd_err("Failed to pack TX rate stats");
+		return ret;
+	}
+
+	/* Pack RX rate stats */
+	ret = pack_rx_rate_stats_struct(skb, cp_stats);
+	if (ret) {
+		hdd_err("Failed to pack RX rate stats");
+		return ret;
+	}
+
+	/* Fill chip power stats per core */
+	chip_stats.wlan_pwr_on_time =
+		cp_stats->wlan_soc_pwr_on_time;
+	chip_stats.sleep_levels_num =
+		cp_stats->wlan_soc_sleep_levels_num;
+
+	if (chip_stats.sleep_levels_num >
+		POWER_STATS_MAX_NUM_SLEEP_LEVELS) {
+		hdd_warn("core[%d] Truncating sleep_levels_num from %d to %d",
+			 i, chip_stats.sleep_levels_num,
+			 POWER_STATS_MAX_NUM_SLEEP_LEVELS);
+		chip_stats.sleep_levels_num =
+			POWER_STATS_MAX_NUM_SLEEP_LEVELS;
+	}
+
+	qdf_mem_copy(chip_stats.sleep_time_per_levels,
+		     cp_stats->wlan_soc_sleep_time_per_level,
+		     sizeof(__u32) * chip_stats.sleep_levels_num);
+
+	/* Put chip power stats as binary blob (all cores) */
+	ret = nla_put(skb, POWER_STATS_ATTRIBUTE_CHIP_POWER_STATS,
+		      sizeof(wifi_chip_power_state),
+		      &chip_stats);
+	if (ret) {
+		hdd_err("Failed to put chip_power_stats: %d", ret);
+		return ret;
+	}
+
+	return 0;
+}
+
+/**
+ * struct power_stats_priv - Private data for power stats osif_request
+ * @stats: deep copy of the power datapath stats event
+ */
+struct power_stats_priv {
+	struct cp_stats_power_datapath_info stats;
+};
+
+/**
+ * power_stats_dealloc() - Dealloc callback for power stats osif_request
+ * @priv: pointer to power_stats_priv
+ *
+ * Frees dynamically allocated arrays inside the stats copy.
+ */
+static void power_stats_dealloc(void *priv)
+{
+	struct power_stats_priv *ps_priv = priv;
+
+	qdf_mem_free(ps_priv->stats.power_stats);
+	ps_priv->stats.power_stats = NULL;
+	qdf_mem_free(ps_priv->stats.tx_rate_stats);
+	ps_priv->stats.tx_rate_stats = NULL;
+	qdf_mem_free(ps_priv->stats.rx_rate_stats);
+	ps_priv->stats.rx_rate_stats = NULL;
+}
+
+/**
+ * power_stats_cb() - Callback invoked when power stats event arrives
+ * @event: power datapath stats from firmware
+ * @cookie: osif_request cookie
+ *
+ * Deep-copies the event data into the osif_request private area and
+ * signals the waiting thread.
+ */
+static void power_stats_cb(struct cp_stats_power_datapath_info *event,
+			   void *cookie)
+{
+	struct osif_request *request;
+	struct power_stats_priv *priv;
+	size_t sz;
+
+	request = osif_request_get(cookie);
+	if (!request) {
+		hdd_err("Obsolete power stats request");
+		return;
+	}
+
+	priv = osif_request_priv(request);
+
+	/* Shallow copy first, then fix up pointers */
+	priv->stats = *event;
+
+	/* Deep-copy power_stats array */
+	if (event->power_stats && event->num_power_stats > 0) {
+		sz = sizeof(*event->power_stats) * event->num_power_stats;
+		priv->stats.power_stats = qdf_mem_malloc(sz);
+		if (priv->stats.power_stats)
+			qdf_mem_copy(priv->stats.power_stats,
+				     event->power_stats, sz);
+		else
+			priv->stats.num_power_stats = 0;
+	} else {
+		priv->stats.power_stats = NULL;
+	}
+
+	/* Deep-copy tx_rate_stats array */
+	if (event->tx_rate_stats && event->num_tx_rate_stats > 0) {
+		sz = sizeof(*event->tx_rate_stats) * event->num_tx_rate_stats;
+		priv->stats.tx_rate_stats = qdf_mem_malloc(sz);
+		if (priv->stats.tx_rate_stats)
+			qdf_mem_copy(priv->stats.tx_rate_stats,
+				     event->tx_rate_stats, sz);
+		else
+			priv->stats.num_tx_rate_stats = 0;
+	} else {
+		priv->stats.tx_rate_stats = NULL;
+	}
+
+	/* Deep-copy rx_rate_stats array */
+	if (event->rx_rate_stats && event->num_rx_rate_stats > 0) {
+		sz = sizeof(*event->rx_rate_stats) * event->num_rx_rate_stats;
+		priv->stats.rx_rate_stats = qdf_mem_malloc(sz);
+		if (priv->stats.rx_rate_stats)
+			qdf_mem_copy(priv->stats.rx_rate_stats,
+				     event->rx_rate_stats, sz);
+		else
+			priv->stats.num_rx_rate_stats = 0;
+	} else {
+		priv->stats.rx_rate_stats = NULL;
+	}
+
+	osif_request_complete(request);
+	osif_request_put(request);
+}
+
+/**
+ * __wlan_hdd_cfg80211_get_power_stats() - Get power stats from firmware
+ * @wiphy: wiphy pointer
+ * @wdev: wireless device pointer
+ * @data: vendor command data (unused)
+ * @data_len: vendor command data length (unused)
+ *
+ * This is the main vendor command handler that:
+ * 1. Requests power stats from firmware via
+ *    wlan_cp_stats_get_power_datapath_info()
+ * 2. Waits for firmware response with timeout
+ * 3. Packs stats into customer's binary struct format
+ * 4. Sends response back to userspace
+ *
+ * Return: 0 on success, negative error code on failure
+ */
+static int __wlan_hdd_cfg80211_get_power_stats(
+	struct wiphy *wiphy,
+	struct wireless_dev *wdev,
+	const void *data,
+	int data_len)
+{
+	struct hdd_adapter *adapter;
+	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
+	struct sk_buff *skb = NULL;
+	struct wlan_objmgr_pdev *pdev;
+	struct wlan_objmgr_vdev *vdev;
+	struct request_info info = {0};
+	struct request_info last_req = {0};
+	bool pending = false;
+	struct osif_request *request;
+	struct power_stats_priv *priv;
+	static const struct osif_request_params params = {
+		.priv_size = sizeof(*priv),
+		.timeout_ms = POWER_STATS_TIMEOUT,
+		.dealloc = power_stats_dealloc,
+	};
+	void *cookie;
+	int ret;
+	QDF_STATUS status;
+
+	hdd_enter();
+
+	/* Validate HDD context */
+	ret = wlan_hdd_validate_context(hdd_ctx);
+	if (ret)
+		return ret;
+
+	/* Validate wdev and netdev */
+	if (!wdev || !wdev->netdev) {
+		hdd_err("Invalid wdev or netdev");
+		return -EINVAL;
+	}
+
+	adapter = WLAN_HDD_GET_PRIV_PTR(wdev->netdev);
+
+	/* Validate adapter */
+	if (!adapter) {
+		hdd_err("Invalid adapter");
+		return -EINVAL;
+	}
+
+	/* Get vdev from adapter */
+	vdev = hdd_objmgr_get_vdev_by_user(adapter->deflink, WLAN_CP_STATS_ID);
+	if (!vdev) {
+		hdd_err("vdev is NULL");
+		return -EINVAL;
+	}
+
+	pdev = wlan_vdev_get_pdev(vdev);
+	if (!pdev) {
+		hdd_err("Failed to get pdev");
+		ret = -EINVAL;
+		goto release_vdev;
+	}
+
+	/* Allocate osif_request to track this async operation */
+	request = osif_request_alloc(&params);
+	if (!request) {
+		hdd_err("Failed to allocate osif_request");
+		ret = -ENOMEM;
+		goto release_vdev;
+	}
+	cookie = osif_request_cookie(request);
+
+	/* Set callback and cookie in request_info for event handler */
+	info.cookie = cookie;
+	info.u.get_power_stats_cb = power_stats_cb;
+	info.vdev_id = wlan_vdev_get_id(vdev);
+	info.pdev_id = wlan_objmgr_pdev_get_pdev_id(pdev);
+	info.power_dp_operation = POWER_DP_OPERATION_RETRIEVE;
+	info.power_dp_stats_type = POWER_DP_STATS_TYPE_ALL;
+	info.power_dp_core_index = POWER_DP_CORE_INDEX_ALL;
+
+	hdd_debug("Requesting power stats from firmware");
+	status =
+	ucfg_send_power_datapath_stats_request(vdev,
+					       TYPE_POWER_DATAPATH_STATS,
+					       &info);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_err("Failed to send power stats request: %d", status);
+		ret = -EIO;
+		goto put_request;
+	}
+
+	/* Wait for firmware response (osif_request handles timeout) */
+	ret = osif_request_wait_for_response(request);
+	if (ret) {
+		hdd_err("Timeout waiting for power stats response ret: %d",
+			ret);
+		ucfg_mc_cp_stats_reset_pending_req(hdd_ctx->psoc,
+						   TYPE_POWER_DATAPATH_STATS,
+						   &last_req, &pending);
+		goto put_request;
+	}
+
+	priv = osif_request_priv(request);
+
+	/* Validate firmware provided stats */
+	if (!priv->stats.wlan_soc_pwr_on_time) {
+		hdd_debug("Firmware did not provide chip stats");
+	}
+
+	if (!priv->stats.power_stats_valid ||
+	    !priv->stats.tx_rate_stats_valid ||
+	    !priv->stats.rx_rate_stats_valid) {
+		hdd_err("Firmware did not provide valid power stats");
+		ret = -EINVAL;
+		goto put_request;
+	}
+
+	hdd_debug("Received power stats: num_cores=%d, num_tx_rates=%d, num_rx_rates=%d",
+		  priv->stats.num_power_stats, priv->stats.num_tx_rate_stats,
+		  priv->stats.num_rx_rate_stats);
+
+	/* Allocate SKB for response */
+	skb = cfg80211_vendor_cmd_alloc_reply_skb(wiphy,
+						  POWER_STATS_MAX_SKB_SIZE);
+	if (!skb) {
+		hdd_err("Failed to allocate SKB");
+		ret = -ENOMEM;
+		goto put_request;
+	}
+
+	/* Pack stats into customer's binary struct format */
+	ret = pack_power_stats_struct_based(skb, &priv->stats);
+	if (ret) {
+		hdd_err("Failed to pack power stats: %d", ret);
+		kfree_skb(skb);
+		goto put_request;
+	}
+
+	/* Send response to userspace */
+	ret = cfg80211_vendor_cmd_reply(skb);
+	if (ret)
+		hdd_err("Failed to send vendor command reply: %d", ret);
+
+put_request:
+	osif_request_put(request);
+release_vdev:
+	/* Release vdev reference */
+	hdd_objmgr_put_vdev_by_user(vdev, WLAN_CP_STATS_ID);
+
+	hdd_exit();
+	return ret;
+}
+
+/* wlan_hdd_cfg80211_get_power_stats() - Wrapper with SSR protection
+ * @wiphy: wiphy pointer
+ * @wdev: wireless device pointer
+ * @data: vendor command data
+ * @data_len: vendor command data length
+ *
+ * Wrapper function that provides SSR protection around the main handler.
+ *
+ * Return: 0 on success, negative error code on failure
+ */
+static int wlan_hdd_cfg80211_get_power_stats(
+	struct wiphy *wiphy,
+	struct wireless_dev *wdev,
+	const void *data,
+	int data_len)
+{
+	struct osif_psoc_sync *psoc_sync;
+	int errno;
+
+	errno = osif_psoc_sync_op_start(wiphy_dev(wiphy), &psoc_sync);
+	if (errno)
+		return errno;
+
+	errno = __wlan_hdd_cfg80211_get_power_stats(wiphy, wdev,
+						    data, data_len);
+
+	osif_psoc_sync_op_stop(psoc_sync);
+
+	return errno;
+}
+#endif /* WLAN_FEATURE_POWER_STATISTICS */
+
 const struct wiphy_vendor_command hdd_wiphy_vendor_commands[] = {
 	{
 		.info.vendor_id = QCA_NL80211_VENDOR_ID,
@@ -26023,6 +27150,17 @@ const struct wiphy_vendor_command hdd_wiphy_vendor_commands[] = {
 		.flags = WIPHY_VENDOR_CMD_NEED_WDEV |
 			 WIPHY_VENDOR_CMD_NEED_NETDEV | WIPHY_VENDOR_CMD_NEED_RUNNING,
 		.doit = wlan_hdd_cfg80211_stats_ext_request,
+		vendor_command_policy(VENDOR_CMD_RAW_DATA, 0)
+	},
+#endif
+#ifdef WLAN_FEATURE_POWER_STATISTICS
+	{
+		.info.vendor_id = ANDROID_OUI,
+		.info.subcmd = ANDROID_NL80211_SUBCMD_GET_PWRSTATS,
+		.flags = WIPHY_VENDOR_CMD_NEED_WDEV |
+			 WIPHY_VENDOR_CMD_NEED_NETDEV |
+			 WIPHY_VENDOR_CMD_NEED_RUNNING,
+		.doit = wlan_hdd_cfg80211_get_power_stats,
 		vendor_command_policy(VENDOR_CMD_RAW_DATA, 0)
 	},
 #endif
@@ -29115,6 +30253,7 @@ static int hdd_change_adapter_mode(struct hdd_adapter *adapter,
 	memset(&adapter->deflink->session, 0,
 	       sizeof(adapter->deflink->session));
 	adapter->device_mode = new_mode;
+	wlan_hdd_reset_wfd_mode(adapter, new_mode);
 	hdd_set_station_ops(netdev);
 
 	hdd_exit();
@@ -35174,11 +36313,32 @@ static void wlan_hdd_fill_subband_scan_info(struct hdd_context *hdd_ctx,
 	qdf_freq_t start_freq, end_freq, sec_2g_freq;
 	uint8_t vdev_id = info->subband_info.vdev_id;
 	struct assoc_channel_info assoc_chan_info;
+	struct wlan_objmgr_vdev *vdev;
+	uint32_t cbm_24ghz = 0;
 
 	scanned_ch_width = wlan_hdd_get_ch_width_from_chan_info(info);
 	if (scanned_ch_width == CH_WIDTH_INVALID) {
 		hdd_debug("vdev %d: Invalid scanned_ch_width", vdev_id);
 		return;
+	}
+
+	if (wlan_reg_is_24ghz_ch_freq(info->freq) &&
+	    scanned_ch_width == CH_WIDTH_40MHZ) {
+		vdev = wlan_objmgr_get_vdev_by_id_from_psoc(hdd_ctx->psoc,
+							    vdev_id,
+							    WLAN_OSIF_ID);
+		if (vdev) {
+			ucfg_mlme_get_channel_bonding_24ghz(hdd_ctx->psoc,
+							    &cbm_24ghz);
+			if (wlan_cm_get_force_20mhz_in_24ghz(vdev) ||
+			    !cbm_24ghz) {
+				hdd_debug("vdev %d: Override scanned_ch_width to 20MHz for freq:%d",
+					  vdev_id, info->freq);
+				scanned_ch_width = CH_WIDTH_20MHZ;
+				info->subband_info.num_chan = 1;
+			}
+			wlan_objmgr_vdev_release_ref(vdev, WLAN_OSIF_ID);
+		}
 	}
 
 	if (scanned_ch_width == CH_WIDTH_20MHZ) {
@@ -35941,7 +37101,6 @@ static int wlan_hdd_cfg80211_get_vdev_chan_info(struct hdd_context *hdd_ctx,
 						int link_id,
 						struct wlan_channel *chan_info)
 {
-	QDF_STATUS status;
 	struct hdd_station_ctx *sta_ctx = NULL;
 	struct ch_params ch_params = {0};
 	struct wlan_hdd_link_info *link_info;
@@ -35949,7 +37108,7 @@ static int wlan_hdd_cfg80211_get_vdev_chan_info(struct hdd_context *hdd_ctx,
 	uint8_t vdev_id;
 	struct wlan_channel *des_chan;
 	qdf_freq_t sec_2g_freq = 0;
-	enum phy_ch_width cur_ch_width, bss_op_res_ch_width;
+	enum phy_ch_width cur_ch_width;
 
 	vdev_id = wlan_vdev_get_id(vdev);
 	link_info = hdd_get_link_info_by_vdev(hdd_ctx, vdev_id);
@@ -35973,22 +37132,8 @@ static int wlan_hdd_cfg80211_get_vdev_chan_info(struct hdd_context *hdd_ctx,
 	chan_info->ch_width =
 		wlan_mlme_get_ch_width_from_phymode(peer_phymode);
 
-	status = ucfg_mlme_vdev_get_bss_oper_ch_width_res(vdev,
-							  &bss_op_res_ch_width);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		hdd_debug("Failed to fetch bss oper bw resource");
-		return qdf_status_to_os_return(status);
-	}
-
 	if (ucfg_mlme_get_cur_ch_width_update_from_ap(vdev, &cur_ch_width))
 		chan_info->ch_width = cur_ch_width;
-
-	if (bss_op_res_ch_width != CH_WIDTH_INVALID &&
-	    wlan_reg_get_bw_value(chan_info->ch_width) >
-	    wlan_reg_get_bw_value(bss_op_res_ch_width)) {
-		hdd_debug("Oper res BW %d", bss_op_res_ch_width);
-		chan_info->ch_width = bss_op_res_ch_width;
-	}
 
 	ch_params.ch_width = chan_info->ch_width;
 	ch_params.mhz_freq_seg1 = chan_info->ch_cfreq2;

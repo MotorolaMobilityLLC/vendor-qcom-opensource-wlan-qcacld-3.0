@@ -29,9 +29,15 @@
 #include <wlan_twt_public_structs.h>
 #include <qca_vendor.h>
 #include <wlan_objmgr_peer_obj.h>
+#include <wlan_p2p_public_struct.h>
 
 #define TWT_WAKE_INTVL_MULTIPLICATION_FACTOR    1024
 #define TWT_WAKE_DURATION_MULTIPLICATION_FACTOR 256
+#define TWT_FLOW_TYPE_ANNOUNCED                 0
+#define TWT_FLOW_TYPE_UNANNOUNCED               1
+#define TWT_SETUP_WAKE_INTVL_EXP_MAX            31
+#define TWT_SETUP_WAKE_DURATION_MAX             0xFFFF
+#define TWT_SETUP_WAKE_INTVL_MANTISSA_MAX       0xFFFF
 
 #if defined(WLAN_SUPPORT_TWT) && defined(WLAN_TWT_CONV_SUPPORTED)
 /**
@@ -222,6 +228,20 @@ int osif_twt_set_param(struct wlan_objmgr_vdev *vdev,
 		       struct nlattr *twt_param_attr);
 
 /**
+ * osif_twt_handle_p2p_chan_usage_unavail_req() - Handle P2P channel usage
+ * unavailability request
+ * @psoc: pointer to global psoc structure
+ * @vdev: pointer to vdev object
+ * @params: pointer to P2P channel usage unavailability parameters
+ *
+ * Return: 0 on success, negative errno on failure
+ */
+int osif_twt_handle_p2p_chan_usage_unavail_req(
+				struct wlan_objmgr_psoc *psoc,
+				struct wlan_objmgr_vdev *vdev,
+				struct p2p_chan_usage_unavail_params *params);
+
+/**
  * __osif_twt_work_handler() - TWT work handler
  * @vdev: vdev pointer
  *
@@ -348,6 +368,15 @@ int osif_twt_set_param(struct wlan_objmgr_vdev *vdev,
 }
 
 static inline
+int osif_twt_handle_p2p_chan_usage_unavail_req(
+				struct wlan_objmgr_psoc *psoc,
+				struct wlan_objmgr_vdev *vdev,
+				struct p2p_chan_usage_unavail_params *params)
+{
+	return 0;
+}
+
+static inline
 void __osif_twt_work_handler(struct wlan_objmgr_vdev *vdev)
 {
 }
@@ -366,4 +395,3 @@ osif_twt_send_responder_disable_per_vdev(struct wlan_objmgr_psoc *psoc,
 }
 #endif
 #endif /* _OSIF_TWT_EXT_REQ_H_ */
-

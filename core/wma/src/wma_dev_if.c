@@ -4356,6 +4356,8 @@ wma_cdp_cp_peer_del_response(struct wlan_objmgr_psoc *psoc,
 {
 }
 
+#endif
+
 QDF_STATUS wma_peer_delete_resp_notify(tp_wma_handle wma,
 				       struct wma_target_req *req_msg)
 {
@@ -4422,8 +4424,6 @@ QDF_STATUS wma_peer_delete_resp_notify(tp_wma_handle wma,
 	return QDF_STATUS_SUCCESS;
 }
 
-#endif
-
 /**
  * wma_peer_delete_handler() - peer delete response handler
  * @handle: wma handle
@@ -4470,6 +4470,9 @@ int wma_peer_delete_handler(void *handle, uint8_t *cmd_param_info,
 		wma_debug("peer delete response is not handled");
 		return -EINVAL;
 	}
+
+	qdf_copy_macaddr(&req_msg->addr, &peer_mac);
+	req_msg->vdev_id = event->vdev_id;
 
 	wma_release_wakelock(&wma->wmi_cmd_rsp_wake_lock);
 	qdf_mc_timer_stop(&req_msg->event_timeout);

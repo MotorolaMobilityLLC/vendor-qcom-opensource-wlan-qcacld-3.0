@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2020, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -25,6 +25,7 @@
 #ifndef _WLAN_COEX_UTILS_API_H_
 #define _WLAN_COEX_UTILS_API_H_
 #include <wlan_objmgr_psoc_obj.h>
+#include "wlan_coex_public_structs.h"
 
 /*
  * wlan_coex_init() - Coex module initialization API
@@ -85,4 +86,26 @@ QDF_STATUS wlan_dbam_psoc_enable(struct wlan_objmgr_psoc *psoc);
  */
 QDF_STATUS wlan_dbam_psoc_disable(struct wlan_objmgr_psoc *psoc);
 #endif /* WLAN_FEATURE_DBAM_CONFIG */
+
+/**
+ * wlan_coex_psoc_get_btc_chain_mode() - Wrapper API to get BT coex chain mode
+ * from psoc
+ * @psoc: pointer to psoc object
+ * @val: pointer to BT coex chain mode
+ *
+ * Return : status of operation
+ */
+#ifdef FEATURE_COEX
+QDF_STATUS
+wlan_coex_psoc_get_btc_chain_mode(struct wlan_objmgr_psoc *psoc,
+				  enum coex_btc_chain_mode *val);
+#else
+static inline QDF_STATUS
+wlan_coex_psoc_get_btc_chain_mode(struct wlan_objmgr_psoc *psoc,
+				  enum coex_btc_chain_mode *val)
+{
+	*val = WLAN_COEX_BTC_CHAIN_MODE_UNSETTLED;
+	return QDF_STATUS_SUCCESS;
+}
+#endif
 #endif

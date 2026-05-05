@@ -1012,14 +1012,17 @@ void wma_print_eht_op(tDot11fIEeht_op *eht_ops)
 }
 
 void wma_populate_peer_eht_cap(struct peer_assoc_params *peer,
-			       tpAddStaParams params)
+			       tpAddStaParams params,
+			       struct wlan_objmgr_pdev *pdev)
 {
 	tDot11fIEeht_cap *eht_cap = &params->eht_config;
 	uint32_t *phy_cap = peer->peer_eht_cap_phyinfo;
 	uint32_t *mac_cap = peer->peer_eht_cap_macinfo;
 	struct supported_rates *rates;
-	enum phy_ch_width ch_width, max_ch_width;
+	enum phy_ch_width ch_width_for_mcs_rates;
 	uint8_t ehtop_param;
+	uint32_t freq = wlan_get_operation_chan_freq_vdev_id(pdev,
+							     peer->vdev_id);
 
 	if (!params->eht_capable)
 		return;
@@ -1126,15 +1129,9 @@ void wma_populate_peer_eht_cap(struct peer_assoc_params *peer,
 
 	peer->peer_eht_mcs_count = 0;
 	rates = &params->supportedRates;
-
-	ch_width = params->ch_width;
-	max_ch_width = wlan_mlme_get_max_bw();
-	/* In case AP start on band width 80MHz and then upgrade to
-	 * 160MHz, add 160MHz nss/mcs rate during peer association.
-	 */
-	if (ch_width == CH_WIDTH_80MHZ &&
-	    max_ch_width >= CH_WIDTH_160MHZ)
-		ch_width = CH_WIDTH_160MHZ;
+	ch_width_for_mcs_rates = wlan_get_bw_for_mcs_set(params->ch_width,
+							 MLME_DOT11_MODE_11BE,
+							 pdev, freq);
 
 	/*
 	 * Convert eht mcs to firmware understandable format
@@ -1143,7 +1140,7 @@ void wma_populate_peer_eht_cap(struct peer_assoc_params *peer,
 	 * BITS 8:11 indicates support for mcs 10 and 11
 	 * BITS 12:15 indicates support for mcs 12 and 13
 	 */
-	switch (ch_width) {
+	switch (ch_width_for_mcs_rates) {
 	case CH_WIDTH_320MHZ:
 		peer->peer_eht_mcs_count++;
 		QDF_SET_BITS(peer->peer_eht_rx_mcs_set[EHTCAP_TXRX_MCS_NSS_IDX2],

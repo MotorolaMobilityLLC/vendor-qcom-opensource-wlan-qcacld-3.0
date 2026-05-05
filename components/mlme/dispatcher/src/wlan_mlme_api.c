@@ -1585,6 +1585,53 @@ enum phy_ch_width wlan_mlme_get_max_bw(void)
 }
 #endif
 
+enum phy_ch_width wlan_get_bw_for_mcs_set(enum phy_ch_width ch_width,
+					  enum mlme_dot11_mode dot11_mode,
+					  struct wlan_objmgr_pdev *pdev,
+					  uint32_t freq)
+{
+	enum phy_ch_width mcs_bw, max_ch_width;
+	enum phy_ch_width dot_11_bw = CH_WIDTH_20MHZ;
+	struct ch_params ch_params = {0};
+
+	/* Validate input parameters */
+	if (dot11_mode >= MLME_DOT11_MODE_MAX) {
+		mlme_legacy_err("Invalid dot11_mode: %d", dot11_mode);
+		return ch_width;
+	}
+
+	/* Determine maximum bandwidth supported by the 802.11 mode */
+	if (IS_DOT11_MODE_EHT(dot11_mode))
+		dot_11_bw = CH_WIDTH_320MHZ;
+	else if (IS_DOT11_MODE_HE(dot11_mode) || IS_DOT11_MODE_VHT(dot11_mode))
+		dot_11_bw = CH_WIDTH_160MHZ;
+	else if (IS_DOT11_MODE_HT(dot11_mode))
+		dot_11_bw = CH_WIDTH_40MHZ;
+
+	/* Get the maximum bandwidth supported by hardware */
+	max_ch_width = wlan_mlme_get_max_bw();
+
+	/* Take minimum of hardware capability and mode capability */
+	mcs_bw = QDF_MIN(max_ch_width, dot_11_bw);
+
+	/*
+	 * If current channel width is 40MHz or higher, and the MCS bandwidth
+	 * is greater than current width, upgrade to MCS bandwidth to allow
+	 * for future bandwidth upgrades (e.g., 80MHz -> 160MHz)
+	 */
+	if (ch_width >= CH_WIDTH_40MHZ && mcs_bw > ch_width)
+		ch_width = mcs_bw;
+
+	ch_params.ch_width = ch_width;
+	wlan_reg_set_channel_params_for_pwrmode(pdev, freq,
+						0, &ch_params,
+						REG_CURRENT_PWR_MODE);
+	/* Take minimum bandwidth supported in current reg domain */
+	ch_width = QDF_MIN(ch_width, ch_params.ch_width);
+
+	return ch_width;
+}
+
 QDF_STATUS wlan_mlme_get_sta_ch_width(struct wlan_objmgr_vdev *vdev,
 				      enum phy_ch_width *ch_width,
 				      enum wlan_phymode *phy_mode)
@@ -5152,6 +5199,19 @@ wlan_mlme_cfg_get_prefer_curr_hw_mode_nss(struct wlan_objmgr_psoc *psoc,
 	*value = mlme_obj->cfg.nss_chains_ini_cfg.prefer_curr_hw_mode_nss;
 
 	return QDF_STATUS_SUCCESS;
+}
+
+QDF_STATUS
+wlan_mlme_fetch_psoc_nss_chain_params_for_mode(struct wlan_objmgr_psoc *psoc,
+					       struct wlan_mlme_nss_chains *mode_ini_cfg,
+					       enum QDF_OPMODE device_mode,
+					       uint8_t rf_chains_supported,
+					       enum wlan_mlme_cfg_nss_src cfg_src)
+{
+	return mlme_fetch_psoc_nss_chain_params_for_mode(psoc, mode_ini_cfg,
+							 device_mode,
+							 rf_chains_supported,
+							 cfg_src);
 }
 
 QDF_STATUS

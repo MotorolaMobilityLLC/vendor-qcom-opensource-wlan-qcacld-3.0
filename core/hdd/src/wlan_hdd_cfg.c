@@ -1170,7 +1170,7 @@ static void hdd_update_nss_in_vdev(struct wlan_hdd_link_info *link_info,
 	if (!vdev)
 		return;
 
-	hdd_store_nss_chains_cfg_in_vdev(adapter->hdd_ctx, vdev);
+	hdd_store_nss_chains_cfg_in_vdev(vdev);
 	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_ID);
 }
 
@@ -2761,7 +2761,7 @@ int hdd_update_channel_width(struct wlan_hdd_link_info *link_info,
 	}
 
 	op_mode = link_info->adapter->device_mode;
-	if (op_mode != QDF_STA_MODE) {
+	if (op_mode != QDF_STA_MODE && op_mode != QDF_P2P_CLIENT_MODE) {
 		hdd_debug("vdev %d: op mode %d, CW update not supported",
 			  link_info->vdev_id, op_mode);
 		return -EINVAL;

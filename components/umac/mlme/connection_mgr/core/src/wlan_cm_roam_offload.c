@@ -656,6 +656,20 @@ cm_roam_scan_offload_fill_lfr3_config(struct wlan_objmgr_vdev *vdev,
 	 */
 	/* RSN caps with global user MFP which can be used for cross-AKM roam */
 	rsn_caps = rso_cfg->rso_rsn_caps;
+	/*
+	 * Preserve STA self MFP capability bits (MFPC/MFPR) from the
+	 * original connection profile. These bits may be lost during roam
+	 * profile rebuild when user_mfp is not re-propagated. RSN self
+	 * capabilities are properties of the STA and must not change
+	 * across roam. Without this, firmware rejects roam candidates
+	 * from APs with MFP Required set.
+	 */
+	rsn_caps |= (rso_cfg->orig_sec_info.rsn_caps &
+		     (WLAN_CRYPTO_RSN_CAP_MFP_ENABLED |
+		      WLAN_CRYPTO_RSN_CAP_MFP_REQUIRED));
+	mlme_debug("orig_rsn_caps=0x%04x rso_rsn_caps=0x%04x final_rsn_caps=0x%04x",
+		   rso_cfg->orig_sec_info.rsn_caps,
+		   rso_cfg->rso_rsn_caps, rsn_caps);
 
 	/* Fill LFR3 specific self capabilities for roam scan mode TLV */
 	self_caps.ess = 1;
@@ -3941,11 +3955,12 @@ cm_roam_stop_req(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	if (mlo_mgr_is_unified_connect_disconnect_supported(psoc)) {
-		mlme_debug("skip RSO cmd vdev %d due to linkswich in progress",
+	if (wlan_vdev_mlme_is_mlo_link_switch_in_progress(vdev) &&
+	    mlo_mgr_is_sta_mlo_unified_connect_disconnect_enabled(psoc)) {
+		mlme_debug("skip RSO cmd vdev %d due to link switch in progress",
 			   vdev_id);
 		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
-		return QDF_STATUS_SUCCESS;
+		return QDF_STATUS_E_FAILURE;
 	}
 
 	mlme_clear_rso_pending_disable_req_bitmap(psoc, vdev_id);
@@ -7673,6 +7688,7 @@ void
 cm_roam_neigh_rpt_req_event(struct wmi_neighbor_report_data *neigh_rpt,
 			    struct wlan_objmgr_vdev *vdev)
 {
+	enum wlan_diag_tx_rx_status diag_tx_rx_status;
 	WLAN_HOST_DIAG_EVENT_DEF(wlan_diag_event, struct wlan_diag_nbr_rpt);
 
 	qdf_mem_zero(&wlan_diag_event, sizeof(wlan_diag_event));
@@ -7685,10 +7701,10 @@ cm_roam_neigh_rpt_req_event(struct wmi_neighbor_report_data *neigh_rpt,
 	wlan_diag_event.token = neigh_rpt->req_token;
 	wlan_diag_event.band = neigh_rpt->band;
 	wlan_diag_event.is_tx = true;
-	wlan_diag_event.tx_fail_reason =
-	wlan_convert_host_to_diag_tx_fail_reason(neigh_rpt->tx_status);
-	wlan_diag_event.tx_status =
-		wlan_diag_get_tx_status(neigh_rpt->tx_status);
+	diag_tx_rx_status =
+		wlan_convert_host_to_diag_tx_fail_reason(neigh_rpt->tx_status);
+	wlan_diag_event.tx_fail_reason = diag_tx_rx_status;
+	wlan_diag_event.tx_status = wlan_diag_get_tx_status(diag_tx_rx_status);
 
 	wlan_vdev_mlme_get_ssid(vdev, wlan_diag_event.ssid,
 				(uint8_t *)&wlan_diag_event.ssid_len);
@@ -8046,6 +8062,7 @@ cm_roam_mgmt_frame_event(struct wlan_objmgr_vdev *vdev,
 	uint8_t i;
 	uint16_t diag_event;
 	bool is_mlo = false;
+	enum wlan_diag_tx_rx_status diag_tx_rx_status;
 
 	WLAN_HOST_DIAG_EVENT_DEF(wlan_diag_event, struct wlan_diag_packet_info);
 
@@ -8059,10 +8076,10 @@ cm_roam_mgmt_frame_event(struct wlan_objmgr_vdev *vdev,
 	wlan_diag_event.sn = frame_data->seq_num;
 	wlan_diag_event.auth_algo = frame_data->auth_algo;
 	wlan_diag_event.rssi = frame_data->rssi;
-	wlan_diag_event.tx_fail_reason =
+	diag_tx_rx_status =
 		wlan_convert_host_to_diag_tx_fail_reason(frame_data->tx_status);
-	wlan_diag_event.tx_status =
-				wlan_diag_get_tx_status(frame_data->tx_status);
+	wlan_diag_event.tx_fail_reason = diag_tx_rx_status;
+	wlan_diag_event.tx_status = wlan_diag_get_tx_status(diag_tx_rx_status);
 	wlan_diag_event.status = frame_data->status_code;
 	wlan_diag_event.assoc_id = frame_data->assoc_id;
 

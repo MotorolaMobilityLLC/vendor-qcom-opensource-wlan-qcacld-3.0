@@ -2444,6 +2444,7 @@ struct policy_mgr_sme_cbacks {
  * @wlan_get_sap_acs_band: get acs band from sap config
  * @wlan_check_cc_intf_cb: get interference frequency of input SAP/GO interface
  * @wlan_set_tx_rx_nss_cb: set NSS dynamically for STA
+ * @hdd_get_sap_connected_sta_band: Get bands supported by connected STA to SAP
  */
 struct policy_mgr_hdd_cbacks {
 	QDF_STATUS (*sap_restart_chan_switch_cb)(struct wlan_objmgr_psoc *psoc,
@@ -2479,6 +2480,8 @@ struct policy_mgr_hdd_cbacks {
 	QDF_STATUS (*wlan_set_tx_rx_nss_cb)(struct wlan_objmgr_psoc *psoc,
 					    uint8_t vdev_id, uint8_t tx_nss,
 					    uint8_t rx_nss);
+	uint8_t (*hdd_get_sap_connected_sta_band)(struct wlan_objmgr_psoc *psoc,
+						  uint8_t vdev_id);
 };
 
 /**
@@ -2492,11 +2495,14 @@ struct policy_mgr_hdd_cbacks {
  * policy manager either due to addition or removal from connection table to
  * re-evaluate the status of P2P Group which are assisted by concurrent DFS
  * infra connection
+ * @sap_user_nss_update_cb: Callback to handle user NSS update request, only
+ * applies for P2P-GO and SAP modes.
  */
 
 struct policy_mgr_conc_cbacks {
 	void (*connection_info_update)(void);
 	void (*ap_assist_dfs_group_notify)(bool is_incr_session);
+	void (*sap_user_nss_update_cb)(uint8_t vdev_id);
 };
 
 /**
@@ -4278,6 +4284,27 @@ QDF_STATUS policy_mgr_is_chan_ok_for_dnbs(struct wlan_objmgr_psoc *psoc,
 					  uint32_t ch_freq, bool *ok);
 
 /**
+ * policy_mgr_fetch_min_max_nss_across_hw_modes() - Fetch minimum and
+ * maximum NSS across HW modes
+ * @psoc: PSOC object information
+ * @min_tx_nss: Pointer to store minimum TX NSS
+ * @min_rx_nss: Pointer to store minimum RX NSS
+ * @max_tx_nss: Pointer to store maximum TX NSS
+ * @max_rx_nss: Pointer to store maximum RX NSS
+ *
+ * This function fills both minimum and maximum TX/RX NSS values by calling
+ * the existing per-mode NSS fetch APIs.
+ *
+ * Return: QDF_STATUS_SUCCESS if successful, QDF_STATUS_E_NULL_VALUE otherwise
+ */
+QDF_STATUS
+policy_mgr_fetch_min_max_nss_across_hw_modes(struct wlan_objmgr_psoc *psoc,
+					     uint8_t *min_tx_nss,
+					     uint8_t *min_rx_nss,
+					     uint8_t *max_tx_nss,
+					     uint8_t *max_rx_nss);
+
+/**
  * policy_mgr_fetch_min_nss_across_hw_modes() - Fetch minimum NSS across
  * HW modes
  * @psoc: PSOC object information
@@ -4291,6 +4318,22 @@ QDF_STATUS policy_mgr_is_chan_ok_for_dnbs(struct wlan_objmgr_psoc *psoc,
  */
 QDF_STATUS
 policy_mgr_fetch_min_nss_across_hw_modes(struct wlan_objmgr_psoc *psoc,
+					 uint8_t *tx_nss, uint8_t *rx_nss);
+
+/**
+ * policy_mgr_fetch_max_nss_across_hw_modes() - Fetch maximum NSS across
+ * HW modes
+ * @psoc: PSOC object information
+ * @tx_nss: Pointer to store maximum TX NSS
+ * @rx_nss: Pointer to store maximum RX NSS
+ *
+ * This function fetches the maximum TX and RX NSS values across all
+ * supported hardware modes.
+ *
+ * Return: QDF_STATUS_SUCCESS if successful, QDF_STATUS_E_NULL_VALUE otherwise
+ */
+QDF_STATUS
+policy_mgr_fetch_max_nss_across_hw_modes(struct wlan_objmgr_psoc *psoc,
 					 uint8_t *tx_nss, uint8_t *rx_nss);
 
 /**
@@ -6813,4 +6856,54 @@ policy_mgr_is_chan_change_allowed_for_passthru(struct wlan_objmgr_psoc *psoc,
 					       uint8_t vdev_id, uint32_t freq,
 					       enum hw_mode_bandwidth bw);
 #endif
+
+/**
+ * policy_mgr_hwmode_fetch_chains_for_freq() - API to fetch supported chains
+ * for given frequency in a specified HW mode.
+ * @psoc: Pointer to psoc object manager
+ * @hw_mode_idx: HW mode index
+ * @freq: Frequency to find the chains for
+ * @tx_chains: Pointer to save the retrieved Tx chains
+ * @rx_chains: Pointer to save the retrieved Rx chains
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+policy_mgr_hwmode_fetch_chains_for_freq(struct wlan_objmgr_psoc *psoc,
+					uint32_t hw_mode_idx,
+					qdf_freq_t freq,
+					uint8_t *tx_chains,
+					uint8_t *rx_chains);
+
+/**
+ * policy_mgr_are_2_freq_on_same_mac_in_hwmode() - Check if 2 freqs are on
+ * same MAC in given HW mode
+ * @psoc: PSOC object
+ * @hw_mode_idx: HW mode index
+ * @freq_1: Freq 1
+ * @freq_2: Freq 2
+ *
+ * Return: true if on same MAC
+ */
+bool
+policy_mgr_are_2_freq_on_same_mac_in_hwmode(struct wlan_objmgr_psoc *psoc,
+					    uint32_t hw_mode_idx,
+					    qdf_freq_t freq_1,
+					    qdf_freq_t freq_2);
+
+/**
+ * policy_mgr_validate_user_req_tx_rx_nss() - Validate requested chains for vdev
+ * @psoc: PSOC object
+ * @vdev_id: Vdev ID
+ * @req_tx_nss: Requested Tx NSS
+ * @req_rx_nss: Requested Rx NSS
+ *
+ * Return: QDF_STATUS_SUCCESS if supported by any HW mode without concurrency
+ * conflict.
+ */
+QDF_STATUS
+policy_mgr_validate_user_req_tx_rx_nss(struct wlan_objmgr_psoc *psoc,
+				       uint8_t vdev_id,
+				       uint8_t req_tx_nss,
+				       uint8_t req_rx_nss);
 #endif /* __WLAN_POLICY_MGR_API_H */

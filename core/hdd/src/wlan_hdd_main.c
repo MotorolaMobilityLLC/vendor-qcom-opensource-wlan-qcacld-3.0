@@ -1862,9 +1862,11 @@ static int hdd_update_tdls_config(struct hdd_context *hdd_ctx)
 	struct wlan_mlme_nss_chains vdev_ini_cfg;
 
 	/* Populate the nss chain params from ini for this vdev type */
-	sme_populate_nss_chain_params(hdd_ctx->mac_handle, &vdev_ini_cfg,
-				      QDF_TDLS_MODE,
-				      hdd_ctx->num_rf_chains);
+	wlan_mlme_fetch_psoc_nss_chain_params_for_mode(psoc,
+						       &vdev_ini_cfg,
+						       QDF_TDLS_MODE,
+						       hdd_ctx->num_rf_chains,
+						       WLAN_MLME_CFG_SRC_GLOBAL);
 
 	cfg_tdls_set_vdev_nss_2g(hdd_ctx->psoc,
 				 vdev_ini_cfg.rx_nss[NSS_CHAINS_BAND_2GHZ]);
@@ -4576,6 +4578,56 @@ wlan_hdd_set_tx_rx_nss_cb(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 	return hdd_update_nss(link_info, tx_nss, rx_nss);
 }
 
+static uint8_t
+hdd_get_sap_connected_sta_band(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id)
+{
+	struct wlan_hdd_link_info *link_info;
+	uint8_t band_mask = REG_BAND_MASK_ALL, peer_count = 0;
+	struct hdd_adapter *adapter;
+	struct hdd_station_info *sta_info, *tmp = NULL;
+
+	link_info = wlan_hdd_get_link_info_from_vdev(psoc, vdev_id);
+	if (!link_info) {
+		hdd_err("Invalid vdev %d", vdev_id);
+		return 0;
+	}
+
+	adapter = link_info->adapter;
+	if (!adapter) {
+		hdd_err("vdev %d, adapter not found", vdev_id);
+		return 0;
+	}
+
+	if (adapter->device_mode != QDF_SAP_MODE &&
+	    adapter->device_mode != QDF_P2P_GO_MODE)
+		return 0;
+
+	hdd_for_each_sta_ref_safe(adapter->sta_info_list, sta_info, tmp,
+				  STA_INFO_GET_BAND_INFO) {
+		/*
+		 * Update band mask only if its non zero.
+		 * ANDing all peers band mask will provide the common bands
+		 * supported.
+		 */
+		if (!qdf_is_macaddr_broadcast(&sta_info->sta_mac) &&
+		    sta_info->supported_band) {
+			peer_count++;
+			band_mask &= sta_info->supported_band;
+		}
+		hdd_put_sta_info_ref(&adapter->sta_info_list, &sta_info, true,
+				     STA_INFO_GET_BAND_INFO);
+	}
+
+	/* If no peer connected then reset band mask to 0 */
+	if (!peer_count)
+		band_mask = 0;
+
+	hdd_debug("vdev %d peer's with band info %d band_mask 0x%x", vdev_id,
+		  peer_count, band_mask);
+
+	return band_mask;
+}
+
 static void hdd_register_policy_manager_callback(
 			struct wlan_objmgr_psoc *psoc)
 {
@@ -4604,6 +4656,8 @@ static void hdd_register_policy_manager_callback(
 			wlan_get_sap_acs_band;
 	hdd_cbacks.wlan_check_cc_intf_cb = wlan_hdd_check_cc_intf_cb;
 	hdd_cbacks.wlan_set_tx_rx_nss_cb = wlan_hdd_set_tx_rx_nss_cb;
+	hdd_cbacks.hdd_get_sap_connected_sta_band =
+				hdd_get_sap_connected_sta_band;
 
 	if (QDF_STATUS_SUCCESS !=
 	    policy_mgr_register_hdd_cb(psoc, &hdd_cbacks)) {
@@ -8187,16 +8241,31 @@ int hdd_vdev_destroy(struct wlan_hdd_link_info *link_info)
 	return ret;
 }
 
-void
-hdd_store_nss_chains_cfg_in_vdev(struct hdd_context *hdd_ctx,
-				 struct wlan_objmgr_vdev *vdev)
+void hdd_store_nss_chains_cfg_in_vdev(struct wlan_objmgr_vdev *vdev)
 {
+	struct wlan_hdd_link_info *link_info;
+	struct hdd_adapter *adapter;
 	struct wlan_mlme_nss_chains vdev_ini_cfg;
+	struct hdd_context *hdd_ctx;
+	enum QDF_OPMODE opmode = wlan_vdev_mlme_get_opmode(vdev);
 
-	/* Populate the nss chain params from ini for this vdev type */
-	sme_populate_nss_chain_params(hdd_ctx->mac_handle, &vdev_ini_cfg,
-				      wlan_vdev_mlme_get_opmode(vdev),
-				      hdd_ctx->num_rf_chains);
+	link_info = wlan_hdd_get_link_info_from_objmgr(vdev);
+	if (!link_info)
+		return;
+
+	adapter = link_info->adapter;
+	hdd_ctx = adapter->hdd_ctx;
+	if (adapter->user_nss_ctx) {
+		vdev_ini_cfg =
+			*(struct wlan_mlme_nss_chains *)adapter->user_nss_ctx;
+	} else {
+		wlan_mlme_fetch_psoc_nss_chain_params_for_mode(
+						hdd_ctx->psoc,
+						&vdev_ini_cfg,
+						opmode,
+						hdd_ctx->num_rf_chains,
+						WLAN_MLME_CFG_SRC_STARTUP);
+	}
 
 	/* Store the nss chain config into the vdev */
 	sme_store_nss_chains_cfg_in_vdev(vdev, &vdev_ini_cfg);
@@ -8501,7 +8570,7 @@ hdd_vdev_configure_opmode_params(struct hdd_context *hdd_ctx,
 
 	ucfg_fwol_configure_vdev_params(psoc, vdev);
 	hdd_set_vdev_mlo_external_sae_auth_conversion(vdev, opmode);
-	hdd_store_nss_chains_cfg_in_vdev(hdd_ctx, vdev);
+	hdd_store_nss_chains_cfg_in_vdev(vdev);
 	hdd_vdev_configure_rtscts_enable(hdd_ctx, vdev);
 }
 
@@ -8812,14 +8881,13 @@ static char *net_dev_ref_debug_string_from_id(wlan_net_dev_ref_dbgid dbgid)
 		"NET_DEV_HOLD_GET_SAP_OPERATING_BAND",
 		"NET_DEV_HOLD_RECOVERY_NOTIFIER_CALL",
 		"NET_DEV_HOLD_IS_ANY_STA_CONNECTING",
-		"NET_DEV_HOLD_SAP_DESTROY_CTX_ALL",
+		"NET_DEV_HOLD_DESTROY_CTX_ALL",
 		"NET_DEV_HOLD_DRV_CMD_MAX_TX_POWER",
 		"NET_DEV_HOLD_IPA_SET_TX_FLOW_INFO",
 		"NET_DEV_HOLD_SET_RPS_CPU_MASK",
 		"NET_DEV_HOLD_DFS_INDICATE_RADAR",
 		"NET_DEV_HOLD_MAX_STA_INTERFACE_UP_COUNT_REACHED",
 		"NET_DEV_HOLD_IS_CHAN_SWITCH_IN_PROGRESS",
-		"NET_DEV_HOLD_STA_DESTROY_CTX_ALL",
 		"NET_DEV_HOLD_CHECK_FOR_EXISTING_MACADDR",
 		"NET_DEV_HOLD_DEINIT_ALL_ADAPTERS",
 		"NET_DEV_HOLD_STOP_ALL_ADAPTERS",
@@ -9066,31 +9134,6 @@ void hdd_cleanup_conn_info(struct wlan_hdd_link_info *link_info)
 	hdd_cleanup_eht_capabilities(link_info);
 	hdd_cleanup_he_operation_info(link_info);
 	hdd_cleanup_prev_ap_bcn_ie(link_info);
-}
-
-/**
- * hdd_sta_destroy_ctx_all() - cleanup all station contexts
- * @hdd_ctx: Global HDD context
- *
- * This function destroys all the station contexts
- *
- * Return: none
- */
-static void hdd_sta_destroy_ctx_all(struct hdd_context *hdd_ctx)
-{
-	struct hdd_adapter *adapter, *next_adapter = NULL;
-	struct wlan_hdd_link_info *link_info;
-
-	hdd_for_each_adapter_dev_held_safe(hdd_ctx, adapter, next_adapter,
-					   NET_DEV_HOLD_STA_DESTROY_CTX_ALL) {
-		if (adapter->device_mode == QDF_STA_MODE) {
-			hdd_adapter_for_each_link_info(adapter, link_info) {
-				hdd_cleanup_conn_info(link_info);
-			}
-		}
-		hdd_adapter_dev_put_debug(adapter,
-					  NET_DEV_HOLD_STA_DESTROY_CTX_ALL);
-	}
 }
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0) || \
@@ -10354,6 +10397,10 @@ static void __hdd_close_adapter(struct hdd_context *hdd_ctx,
 	policy_mgr_clear_concurrency_mode(hdd_ctx->psoc, adapter->device_mode);
 	qdf_event_destroy(&adapter->peer_cleanup_done);
 	hdd_adapter_feature_update_work_deinit(adapter);
+	if (adapter->user_nss_ctx) {
+		qdf_mem_free(adapter->user_nss_ctx);
+		adapter->user_nss_ctx = NULL;
+	}
 	hdd_cleanup_adapter(hdd_ctx, adapter, rtnl_held);
 	ucfg_dp_destroy_intf(hdd_ctx->psoc, &adapter_mac);
 }
@@ -10823,6 +10870,71 @@ static inline bool wlan_hdd_nan_is_standard_mode(struct hdd_adapter *adapter)
 }
 #endif
 
+#ifdef WLAN_FEATURE_ICMP_ITO_MGMT
+/**
+ * hdd_init_icmp_ito_restore_timer() - Initialize ICMP ITO restore timer
+ * @adapter: pointer to hdd adapter
+ *
+ * This function initializes the ICMP-based power save rollback timer for
+ * STA/P2P-Client mode if not already initialized.
+ *
+ * Return: None
+ */
+static void hdd_init_icmp_ito_restore_timer(struct hdd_adapter *adapter)
+{
+	if ((adapter->device_mode == QDF_STA_MODE ||
+	     adapter->device_mode == QDF_P2P_CLIENT_MODE) &&
+	    !adapter->icmp_ito_timer_initialized) {
+		qdf_mc_timer_init(&adapter->icmp_ito_restore_timer,
+				  QDF_TIMER_TYPE_SW,
+				  hdd_icmp_ito_restore_timer_cb,
+				  (void *)(uintptr_t)adapter->deflink->vdev_id);
+		qdf_atomic_set(&adapter->icmp_ito_changed, 0);
+		qdf_spinlock_create(&adapter->icmp_ps_last_req_time_lock);
+		adapter->icmp_ps_last_req_time = 0;
+		adapter->icmp_ito_timer_initialized = true;
+		hdd_debug("ICMP PS rollback timer initialized for vdev %d",
+			  adapter->deflink->vdev_id);
+	}
+}
+
+/**
+ * hdd_deinit_icmp_ito_restore_timer() - Destroy ICMP ITO restore timer
+ * @adapter: pointer to hdd adapter
+ *
+ * This function destroys the ICMP-based power save rollback timer if it
+ * has been initialized.
+ *
+ * Return: None
+ */
+static void hdd_deinit_icmp_ito_restore_timer(struct hdd_adapter *adapter)
+{
+	if (adapter->icmp_ito_timer_initialized) {
+		/*
+		 * ensure the callback checks the adapter’s “alive” flag，
+		 * before dereferencing
+		 */
+		if (QDF_TIMER_STATE_STOPPED !=
+		    qdf_mc_timer_get_current_state(&adapter->icmp_ito_restore_timer))
+			qdf_mc_timer_stop_sync(&adapter->icmp_ito_restore_timer);
+		qdf_mc_timer_destroy(&adapter->icmp_ito_restore_timer);
+		qdf_spinlock_destroy(&adapter->icmp_ps_last_req_time_lock);
+		adapter->icmp_ito_timer_initialized = false;
+		hdd_debug("ICMP PS rollback timer destroyed");
+	}
+}
+#else
+static inline void
+hdd_init_icmp_ito_restore_timer(struct hdd_adapter *adapter)
+{
+}
+
+static inline void
+hdd_deinit_icmp_ito_restore_timer(struct hdd_adapter *adapter)
+{
+}
+#endif
+
 static void hdd_stop_station_adapter(struct hdd_adapter *adapter)
 {
 	struct wlan_objmgr_vdev *vdev;
@@ -10830,6 +10942,15 @@ static void hdd_stop_station_adapter(struct hdd_adapter *adapter)
 	struct wlan_hdd_link_info *link_info;
 
 	mode = adapter->device_mode;
+
+	/*
+	 * Stop and destroy the ICMP PS rollback timer before destroying the
+	 * vdev. The timer callback accesses the vdev (e.g., via
+	 * hdd_set_power_config()), so it must be stopped first to avoid a
+	 * use-after-free if the timer fires after hdd_vdev_destroy().
+	 */
+	hdd_deinit_icmp_ito_restore_timer(adapter);
+
 	hdd_adapter_for_each_active_link_info(adapter, link_info) {
 		vdev = hdd_objmgr_get_vdev_by_user(link_info,
 						   WLAN_INIT_DEINIT_ID);
@@ -17081,6 +17202,8 @@ int hdd_start_station_adapter(struct hdd_adapter *adapter)
 	hdd_register_hl_netdev_fc_timer(adapter,
 					hdd_tx_resume_timer_expired_handler);
 
+	hdd_init_icmp_ito_restore_timer(adapter);
+
 	if (hdd_get_multi_client_ll_support(adapter))
 		wlan_hdd_init_multi_client_info_table(adapter);
 
@@ -19004,6 +19127,33 @@ static void hdd_deregister_policy_manager_callback(
 }
 #endif
 
+static void hdd_adapter_destroy_ctx_all(struct hdd_context *hdd_ctx,
+					bool is_recovery_stop)
+{
+	struct hdd_adapter *adapter, *next_adapter = NULL;
+	struct wlan_hdd_link_info *link_info;
+
+	hdd_for_each_adapter_dev_held_safe(hdd_ctx, adapter, next_adapter,
+					   NET_DEV_HOLD_DESTROY_CTX_ALL) {
+		if (adapter->user_nss_ctx) {
+			qdf_mem_free(adapter->user_nss_ctx);
+			adapter->user_nss_ctx = NULL;
+		}
+
+		if (adapter->device_mode == QDF_STA_MODE)
+			hdd_adapter_for_each_link_info(adapter, link_info)
+				hdd_cleanup_conn_info(link_info);
+
+		if (adapter->device_mode == QDF_SAP_MODE && !is_recovery_stop)
+			hdd_adapter_for_each_active_link_info(adapter,
+							      link_info)
+				hdd_sap_destroy_ctx(link_info);
+
+		hdd_adapter_dev_put_debug(adapter,
+					  NET_DEV_HOLD_DESTROY_CTX_ALL);
+	}
+}
+
 int hdd_wlan_stop_modules(struct hdd_context *hdd_ctx, bool ftm_mode)
 {
 	void *hif_ctx;
@@ -19186,8 +19336,7 @@ int hdd_wlan_stop_modules(struct hdd_context *hdd_ctx, bool ftm_mode)
 	if (!is_recovery_stop)
 		wlan_hdd_free_sar_config(hdd_ctx);
 
-	hdd_sap_destroy_ctx_all(hdd_ctx, is_recovery_stop);
-	hdd_sta_destroy_ctx_all(hdd_ctx);
+	hdd_adapter_destroy_ctx_all(hdd_ctx, is_recovery_stop);
 
 	/*
 	 * Reset the driver mode specific bus bw level

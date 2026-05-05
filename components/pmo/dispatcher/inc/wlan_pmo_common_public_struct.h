@@ -56,6 +56,7 @@
 #define IGMP_QUERY_ADDRESS 0x10000e0
 
 #define WOW_LARGE_RX_RTPM_DELAY 1200
+#define WOW_TBTT_NACK_RETRY_RTPM_DELAY 44
 
 /**
  * enum pmo_vdev_param_id: tell vdev param id
@@ -372,6 +373,8 @@ enum pmo_page_fault_action {
  * @d0_wow_supported: true if psoc supports D0 wow command
  * @ra_ratelimit_enable: true when ra filtering ins enabled else false
  * @ra_priority_enable: true when ra priority ins enabled else false
+ * @beacon_lio_update_on_screen_on_off: enable/disable beacon LIO update
+ *    based on screen on/off state
  * @ra_ratelimit_interval: ra packets interval
  * @magic_ptrn_enable: true when magic pattern is enabled else false
  * @deauth_enable: true when wake up on deauth is enabled else false
@@ -466,6 +469,7 @@ struct pmo_psoc_cfg {
 	bool d0_wow_supported;
 	bool ra_ratelimit_enable;
 	bool ra_priority_enable;
+	bool beacon_lio_update_on_screen_on_off;
 #ifdef FEATURE_WLAN_RA_FILTERING
 	uint16_t ra_ratelimit_interval;
 #endif
