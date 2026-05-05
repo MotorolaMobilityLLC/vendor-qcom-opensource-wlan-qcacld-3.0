@@ -24,7 +24,6 @@
 #include "wmi_unified.h"
 #include "wlan_coex_public_structs.h"
 #include "wlan_coex_tgt_api.h"
-#include "wlan_coex_utils_api.h"
 
 QDF_STATUS
 ucfg_coex_register_cfg_updated_handler(struct wlan_objmgr_psoc *psoc,
