@@ -5155,19 +5155,6 @@ wlan_mlme_cfg_get_prefer_curr_hw_mode_nss(struct wlan_objmgr_psoc *psoc,
 }
 
 QDF_STATUS
-wlan_mlme_fetch_psoc_nss_chain_params_for_mode(struct wlan_objmgr_psoc *psoc,
-					       struct wlan_mlme_nss_chains *mode_ini_cfg,
-					       enum QDF_OPMODE device_mode,
-					       uint8_t rf_chains_supported,
-					       enum wlan_mlme_cfg_nss_src cfg_src)
-{
-	return mlme_fetch_psoc_nss_chain_params_for_mode(psoc, mode_ini_cfg,
-							 device_mode,
-							 rf_chains_supported,
-							 cfg_src);
-}
-
-QDF_STATUS
 wlan_mlme_get_vht_mimo_cap(struct wlan_objmgr_psoc *psoc, uint8_t *value)
 {
 	struct wlan_mlme_psoc_ext_obj *mlme_obj;
