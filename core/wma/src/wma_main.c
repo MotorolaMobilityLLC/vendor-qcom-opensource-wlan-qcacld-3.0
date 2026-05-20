@@ -5369,6 +5369,16 @@ wma_get_tdls_wideband_support(struct wmi_unified *wmi_handle,
 					     wmi_service_tdls_wideband_support);
 }
 
+static inline void
+wma_get_tdls_stats_support(struct wmi_unified *wmi_handle,
+			   struct wma_tgt_services *cfg)
+{
+	cfg->en_tdls_stats_info =
+			wmi_service_enabled(wmi_handle,
+					    wmi_service_tdls_stats_info);
+	wma_debug("FW TDLS stats support: %d", cfg->en_tdls_stats_info);
+}
+
 #ifdef WLAN_FEATURE_TDLS_NSS_4_4
 /**
  * wma_get_tdls_nss_confirm_support() - update tgt services with service tdls
@@ -5505,6 +5515,11 @@ static inline void
 wma_get_tdls_wideband_support(struct wmi_unified *wmi_handle,
 			      struct wma_tgt_services *cfg)
 {}
+
+static inline void
+wma_get_tdls_stats_support(struct wmi_unified *wmi_handle,
+			   struct wma_tgt_services *cfg)
+{}
 #endif
 
 #ifdef WLAN_FEATURE_DYNAMIC_MAC_ADDR_UPDATE
@@ -5580,6 +5595,24 @@ static void wma_nan_set_pairing_feature(void)
 	}
 }
 #endif /* WLAN_FEATURE_NAN */
+
+#ifdef DRIVER_PASSTHRU_MODE
+static void wma_get_passthru_support(struct wmi_unified *wmi_handle,
+				     struct wma_tgt_services *cfg)
+{
+	cfg->is_passthru_chan_hop_supported =
+		wmi_service_enabled(wmi_handle,
+				    wmi_service_passthru_vdev_chan_hop_schedule_support);
+	cfg->is_passthru_ampdu_ra_supported =
+		wmi_service_enabled(wmi_handle,
+				    wmi_service_passthru_vdev_ampdu_ra_support);
+}
+#else
+static inline void wma_get_passthru_support(struct wmi_unified *wmi_handle,
+					    struct wma_tgt_services *cfg)
+{
+}
+#endif
 
 /**
  * wma_update_target_services() - update target services from wma handle
@@ -5733,11 +5766,13 @@ static inline void wma_update_target_services(struct wmi_unified *wmi_handle,
 	wma_get_tdls_mlo_support(wmi_handle, cfg);
 	wma_get_tdls_6g_support(wmi_handle, cfg);
 	wma_get_tdls_wideband_support(wmi_handle, cfg);
+	wma_get_tdls_stats_support(wmi_handle, cfg);
 	wma_get_dynamic_vdev_macaddr_support(wmi_handle, cfg);
 	wma_get_tdls_nss_confirm_support(wmi_handle, cfg);
 	wma_get_service_cap_per_link_mlo_stats(wmi_handle, cfg);
 	wma_get_n_link_mlo_support(wmi_handle, cfg);
 	wma_get_mlo_tid_to_link_mapping_support(wmi_handle, cfg);
+	wma_get_passthru_support(wmi_handle, cfg);
 }
 
 /**

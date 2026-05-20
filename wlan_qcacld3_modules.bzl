@@ -85,12 +85,15 @@ _target_chipset_map = {
         "fig",
         "fig-v2",
         "wcn7750",
-	"kiwi-v2",
+        "kiwi-v2",
     ],
     "chora": [
-	"wcn7750",
-	"wcn6450",
-    ]
+        "wcn7750",
+        "wcn6450",
+    ],
+    "hamoa_la": [
+        "kiwi-v2",
+    ],
 }
 _target_chipset_map["art16k"] = _target_chipset_map["art"]
 
@@ -2003,6 +2006,7 @@ _conditional_srcs = {
             "components/action_oui/dispatcher/src/wlan_action_oui_ucfg_api.c",
             "components/target_if/action_oui/src/target_if_action_oui.c",
             "cmn/wmi/src/wmi_unified_action_oui_tlv.c",
+            "components/action_oui/dispatcher/src/wlan_action_oui_api.c",
         ],
     },
     "CONFIG_WLAN_FEATURE_BMI": {
@@ -2711,6 +2715,16 @@ def _define_module_for_target_variant_chipset(target, variant, chipset):
             "flag": "CFG80211_MLO_KEY_OPERATION_SUPPORT",
         },
         {
+            "pattern": "NL80211_EXT_FEATURE_ROC_ADDR_FILTER",
+            "file": "include/uapi/linux/nl80211.h",
+            "flag": "CFG80211_REMAIN_ON_CHANNEL_WITH_SRC_MAC",
+        },
+        {
+            "pattern": "(*add_key)(struct wiphy *wiphy, struct wireless_dev *wdev,",
+            "file": "include/net/cfg80211.h",
+            "flag": "CFG80211_KEY_INSTALL_SUPPORT_ON_WDEV",
+        },
+        {
             "pattern": "struct link_station_parameters",
             "file": "include/net/cfg80211.h",
             "flag": "CFG80211_LINK_STA_PARAMS_PRESENT",
@@ -2736,6 +2750,11 @@ def _define_module_for_target_variant_chipset(target, variant, chipset):
             "flag": "WLAN_FEATURE_11BE_MLO_TTLM",
         },
         {
+            "pattern": "NL80211_CMD_START_PD",
+            "file": "include/uapi/linux/nl80211.h",
+            "flag": "CFG80211_PD_SUPPORT",
+        },
+        {
             "pattern": "IEEE80211_CHANCTX_CHANGE_PUNCTURING",
             "file": "include/net/mac80211.h",
             "flag": "CFG80211_RU_PUNC_CHANDEF",
@@ -2754,6 +2773,11 @@ def _define_module_for_target_variant_chipset(target, variant, chipset):
             "pattern": "NL80211_EXT_FEATURE_PROBE_AP",
             "file": "include/uapi/linux/nl80211.h",
             "flag": "NL80211_EXT_FEATURE_PROBE_AP_SUPPORT",
+        },
+	{
+            "pattern": "ieee80211_sta_uhr_cap",
+            "file": "include/net/cfg80211.h",
+            "flag": "CFG80211_FEATURE_11BN_SUPPORT",
         },
     ]
 

@@ -1734,7 +1734,8 @@ ifeq ($(CONFIG_WLAN_FEATURE_ACTION_OUI), y)
 ACTION_OUI_OBJS := $(ACTION_OUI_DIR)/core/src/wlan_action_oui_main.o \
 		$(ACTION_OUI_DIR)/core/src/wlan_action_oui_parse.o \
 		$(ACTION_OUI_DIR)/dispatcher/src/wlan_action_oui_tgt_api.o \
-		$(ACTION_OUI_DIR)/dispatcher/src/wlan_action_oui_ucfg_api.o
+		$(ACTION_OUI_DIR)/dispatcher/src/wlan_action_oui_ucfg_api.o \
+		$(ACTION_OUI_DIR)/dispatcher/src/wlan_action_oui_api.o
 endif
 
 $(call add-wlan-objs,action_oui,$(ACTION_OUI_OBJS))
@@ -3619,6 +3620,21 @@ ifeq ($(findstring yes, $(found)), yes)
 ccflags-y += -DNL80211_EXT_FEATURE_PROBE_AP_SUPPORT
 endif
 
+found = $(shell if grep -qF "NL80211_EXT_FEATURE_ROC_ADDR_FILTER" $(srctree)/include/uapi/linux/nl80211.h; then echo "yes" ;else echo "no" ;fi;)
+ifeq ($(findstring yes, $(found)), yes)
+ccflags-y += -DCFG80211_REMAIN_ON_CHANNEL_WITH_SRC_MAC
+endif
+
+found = $(shell if grep -qF "(*add_key)(struct wiphy *wiphy, struct wireless_dev *wdev," $(srctree)/include/net/cfg80211.h; then echo "yes" ;else echo "no" ;fi; # ) )
+ifeq ($(findstring yes, $(found)), yes)
+ccflags-y += -DCFG80211_KEY_INSTALL_SUPPORT_ON_WDEV
+endif
+
+found = $(shell if grep -qF "NL80211_CMD_START_PD" $(srctree)/include/uapi/linux/nl80211.h; then echo "yes" ;else echo "no" ;fi;)
+ifeq ($(findstring yes, $(found)), yes)
+ccflags-y += -DCFG80211_PD_SUPPORT
+endif
+
 ifeq ($(CONFIG_WLAN_FEATURE_MULTI_LINK_SAP), y)
 CONFIG_WLAN_DP_MLO_DEV_CTX := y
 CONFIG_QCA_DP_TX_FW_METADATA_V2 := y
@@ -3762,6 +3778,7 @@ ccflags-$(CONFIG_WLAN_WEXT_SUPPORT_ENABLE) += -DWLAN_WEXT_SUPPORT_ENABLE
 ccflags-$(CONFIG_WLAN_LOGGING_SOCK_SVC) += -DWLAN_LOGGING_SOCK_SVC_ENABLE
 ccflags-$(CONFIG_WLAN_LOGGING_BUFFERS_DYNAMICALLY) += -DWLAN_LOGGING_BUFFERS_DYNAMICALLY
 ccflags-$(CONFIG_WLAN_FEATURE_FILS) += -DWLAN_FEATURE_FILS_SK
+ccflags-$(CONFIG_WLAN_FEATURE_FILS_SAP) += -DWLAN_FEATURE_FILS_SK_SAP
 ccflags-$(CONFIG_CP_STATS) += -DWLAN_SUPPORT_INFRA_CTRL_PATH_STATS
 ccflags-$(CONFIG_CP_STATS) += -DQCA_SUPPORT_CP_STATS
 ccflags-$(CONFIG_CP_STATS) += -DQCA_SUPPORT_MC_CP_STATS
@@ -4770,6 +4787,9 @@ ccflags-$(CONFIG_ADAPTIVE_11R) += -DWLAN_ADAPTIVE_11R
 #Flag to enable/disable sae single pmk feature feature
 ccflags-$(CONFIG_SAE_SINGLE_PMK) += -DWLAN_SAE_SINGLE_PMK
 
+#Flag to enable/disable PMKSA debug dump feature
+ccflags-$(CONFIG_WLAN_FEATURE_PMKSA_DEBUG_DUMP) += -DWLAN_FEATURE_PMKSA_DEBUG_DUMP
+
 #Flag to enable/disable multi client low latency feature support
 ccflags-$(CONFIG_MULTI_CLIENT_LL_SUPPORT) += -DMULTI_CLIENT_LL_SUPPORT
 
@@ -4878,6 +4898,8 @@ ccflags-$(CONFIG_NDP_TX_BW_FLOW_CTRL) += -DNDP_TX_BW_FLOW_CTRL
 
 CONFIG_NUM_SOC_PERF_CLUSTER ?= 1
 ccflags-y += -DNUM_SOC_PERF_CLUSTER=$(CONFIG_NUM_SOC_PERF_CLUSTER)
+
+ccflags-$(CONFIG_SOC_PERF_CLUSTER_FIRST) += -DSOC_PERF_CLUSTER_FIRST
 
 ifeq ($(CONFIG_QMI_COMPONENT_ENABLE), y)
 ccflags-y += -DQMI_COMPONENT_ENABLE
@@ -5203,6 +5225,7 @@ ccflags-$(CONFIG_DEVICE_FORCE_WAKE_ENABLE) += -DDEVICE_FORCE_WAKE_ENABLE
 ccflags-$(CONFIG_WINDOW_REG_PLD_LOCK_ENABLE) += -DWINDOW_REG_PLD_LOCK_ENABLE
 ccflags-$(CONFIG_DUMP_REO_QUEUE_INFO_IN_DDR) += -DDUMP_REO_QUEUE_INFO_IN_DDR
 ccflags-$(CONFIG_DP_RX_REFILL_CPU_PERF_AFFINE_MASK) += -DDP_RX_REFILL_CPU_PERF_AFFINE_MASK
+ccflags-$(CONFIG_DP_RX_IRQ_AFFINITY) += -DCONFIG_DP_RX_IRQ_AFFINITY
 ccflags-$(CONFIG_WLAN_FEATURE_AFFINITY_MGR) += -DWLAN_FEATURE_AFFINITY_MGR
 ccflags-$(CONFIG_FEATURE_ENABLE_CE_DP_IRQ_AFFINE) += -DFEATURE_ENABLE_CE_DP_IRQ_AFFINE
 ccflags-$(CONFIG_WLAN_SUPPORT_SERVICE_CLASS) += -DWLAN_SUPPORT_SERVICE_CLASS

@@ -4642,6 +4642,8 @@ void lim_process_add_sta_rsp(struct mac_context *mac_ctx,
 		lim_ndp_add_sta_rsp(mac_ctx, session, msg->bodyptr);
 	else if (add_sta_params->staType == STA_ENTRY_TDLS_PEER)
 		lim_process_tdls_add_sta_rsp(mac_ctx, msg->bodyptr, session);
+	else if (LIM_IS_PASSTHRU_ROLE(session))
+		lim_passthru_add_sta_rsp(mac_ctx, session, msg->bodyptr);
 	else
 		lim_process_mlm_add_sta_rsp(mac_ctx, msg, session);
 
@@ -6565,6 +6567,58 @@ lim_shift_arr_index(uint8_t *arr, uint8_t curr_index, uint8_t arr_len)
 	return;
 }
 
+/**
+ * lim_filter_supp_op_class_by_bw() - Remove operating classes exceeding FW
+ * max bandwidth from the raw Supported Operating Classes IE buffer.
+ * @mac_ctx: Pointer to Global MAC structure
+ * @op_class_buf: Pointer to the op class list in the raw IE buffer
+ * @op_class_len: Pointer to the IE length field (modified in-place)
+ *
+ * Iterates the raw op class list and removes any entry whose bandwidth
+ * exceeds the HW-advertised maximum bandwidth, using
+ * lim_shift_arr_index() to compact the array in-place. Must be called
+ * before dot11f_unpack_ie_supp_operating_classes.
+ *
+ * Return: None
+ */
+static void lim_filter_supp_op_class_by_bw(struct mac_context *mac_ctx,
+					   uint8_t *op_class_buf,
+					   uint8_t *op_class_len)
+{
+	enum phy_ch_width max_bw;
+	uint16_t max_bw_mhz;
+	uint16_t op_class_bw;
+	char buf[128] = {0};
+	int buf_len = 0;
+	bool removed = false;
+	uint8_t i = 0;
+
+	max_bw = wlan_mlme_get_max_bw();
+	max_bw_mhz = wlan_reg_get_bw_value(max_bw);
+
+	while (i < *op_class_len) {
+		op_class_bw = wlan_reg_get_op_class_width(mac_ctx->pdev,
+							  op_class_buf[i],
+							  true);
+		if (op_class_bw > max_bw_mhz) {
+			if (buf_len < sizeof(buf) - 1)
+				buf_len += qdf_scnprintf(buf + buf_len,
+							 sizeof(buf) - buf_len,
+							 "%u ", op_class_buf[i]);
+			lim_shift_arr_index(op_class_buf, i, *op_class_len);
+			(*op_class_len)--;
+			removed = true;
+			/* Recheck same index after shift */
+		} else {
+			i++;
+		}
+	}
+
+	if (removed)
+		pe_debug("Max FW BW: %d MHz, removed op classes: %s",
+			 max_bw_mhz, buf);
+}
+
 QDF_STATUS lim_strip_supp_op_class_update_struct(struct mac_context *mac_ctx,
 		uint8_t *addn_ie, uint16_t *addn_ielen,
 		tDot11fIESuppOperatingClasses *dst, bool eht_capable)
@@ -6606,6 +6660,12 @@ QDF_STATUS lim_strip_supp_op_class_update_struct(struct mac_context *mac_ctx,
 			}
 		}
 	}
+
+	/* Remove op classes exceeding FW max bandwidth */
+	lim_filter_supp_op_class_by_bw(mac_ctx,
+				       &extracted_buff[2],
+				       &extracted_buff[1]);
+
 	/* update the extracted supp op class to struct*/
 	if (DOT11F_PARSE_SUCCESS != dot11f_unpack_ie_supp_operating_classes(
 	    mac_ctx, &extracted_buff[2], extracted_buff[1], dst, false)) {
@@ -9599,7 +9659,8 @@ void lim_add_self_uhr_cap(tpAddStaParams add_sta_params,
 
 	qdf_mem_copy(&add_sta_params->uhr_config, &session->uhr_config,
 		     sizeof(add_sta_params->uhr_config));
-	/* TODO: Copy UHR OP */
+	qdf_mem_copy(&add_sta_params->uhr_op_ie, &session->uhr_op_ie,
+		     sizeof(add_sta_params->uhr_op_ie));
 }
 
 QDF_STATUS lim_fill_complete_uhr_cap_ie(struct pe_session *session,
@@ -9664,6 +9725,75 @@ void lim_update_tdls_sta_eht_capable(struct mac_context *mac,
 	pe_debug("tdls eht_capable: %d", add_sta_params->eht_capable);
 }
 #endif
+#endif
+
+#ifdef DRIVER_PASSTHRU_MODE
+QDF_STATUS
+lim_passthru_mlme_vdev_disconnect_peers(struct vdev_mlme_obj *vdev_mlme,
+					uint16_t data_len, void *data)
+{
+	struct pe_session *session;
+	struct mac_context *mac_ctx;
+	uint8_t i = 0;
+	tpDphHashNode sta_ds = NULL;
+	QDF_STATUS status;
+
+	if (!data) {
+		mac_ctx = cds_get_context(QDF_MODULE_ID_PE);
+		if (!mac_ctx) {
+			pe_err("mac ctx is null");
+			return QDF_STATUS_E_INVAL;
+		}
+		session = pe_find_session_by_vdev_id(mac_ctx,
+				vdev_mlme->vdev->vdev_objmgr.vdev_id);
+		if (!session) {
+			pe_err("session is NULL");
+			return QDF_STATUS_E_INVAL;
+		}
+	} else {
+		session = (struct pe_session *)data;
+		mac_ctx = session->mac_ctx;
+	}
+
+	if (!(session && LIM_IS_PASSTHRU_ROLE(session))) {
+		pe_info("session not in passthru mode");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	for (i = 1; i < session->dph.dphHashTable.size; i++) {
+		sta_ds = dph_get_hash_entry(mac_ctx, i,
+					    &session->dph.dphHashTable);
+		if (!sta_ds || !sta_ds->valid)
+			continue;
+		status = lim_del_sta(mac_ctx, sta_ds, false, session);
+		if (QDF_STATUS_SUCCESS == status) {
+			lim_delete_dph_hash_entry(mac_ctx, sta_ds->staAddr,
+						  sta_ds->assocId, session);
+			lim_release_peer_idx(mac_ctx, sta_ds->assocId, session);
+		} else {
+			pe_err("lim_del_sta failed with Status: %d", status);
+			QDF_ASSERT(0);
+		}
+	}
+
+	return QDF_STATUS_SUCCESS;
+}
+
+void lim_update_passthru_config(struct mac_context *mac,
+				tpAddStaParams add_sta_params,
+				tpDphHashNode sta_ds,
+				struct pe_session *session_entry)
+{
+	if (sta_ds->staType != STA_ENTRY_PASSTHRU_PEER) {
+		pe_err("Invalid peer type");
+		return;
+	}
+	add_sta_params->eht_capable = 0;
+	add_sta_params->he_capable = 0;
+	add_sta_params->ht_caps = (*(uint16_t *)&session_entry->ht_config);
+	add_sta_params->vht_caps = session_entry->vht_config.caps;
+	pe_debug("passthru eht_capable: %d", add_sta_params->eht_capable);
+}
 #endif
 
 void lim_update_sta_eht_capable(struct mac_context *mac,

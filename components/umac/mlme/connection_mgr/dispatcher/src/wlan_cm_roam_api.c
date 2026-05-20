@@ -820,6 +820,8 @@ void wlan_cm_set_psk_pmk(struct wlan_objmgr_pdev *pdev,
 		qdf_mem_copy(rso_cfg->psk_pmk, psk_pmk, pmk_len);
 	rso_cfg->pmk_len = pmk_len;
 
+	mlme_debug("session PMK stored for next roaming: vdev_id:%d pmk_len:%d",
+		   vdev_id, pmk_len);
 	QDF_TRACE_HEX_DUMP(QDF_MODULE_ID_MLME, QDF_TRACE_LEVEL_DEBUG,
 			   rso_cfg->psk_pmk, WLAN_MAX_PMK_DUMP_BYTES);
 
@@ -1814,6 +1816,9 @@ wlan_cm_roam_cfg_set_value(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 	case RECONNECT_DISALLOW_PERIOD:
 		dst_cfg->reconnect_disallow_period = src_config->uint_value;
 		break;
+	case ROAM_SCAN_SCHEME:
+		rso_cfg->roam_scan_scheme = src_config->uint_value;
+		break;
 	default:
 		mlme_err("Invalid roam config requested:%d", roam_cfg_type);
 		status = QDF_STATUS_E_FAILURE;
@@ -1996,9 +2001,15 @@ QDF_STATUS wlan_cm_rso_config_init(struct wlan_objmgr_vdev *vdev,
 	cfg_params->bg_rssi_threshold =
 		mlme_obj->cfg.lfr.bg_rssi_threshold;
 
+	cfg_params->neighbor_lookup_threshold_5ghz =
+		mlme_obj->cfg.lfr.neighbor_lookup_rssi_threshold_5ghz;
+	cfg_params->neighbor_lookup_threshold_6ghz =
+		mlme_obj->cfg.lfr.neighbor_lookup_rssi_threshold_6ghz;
+
 	ucfg_reg_get_band(wlan_vdev_get_pdev(vdev), &current_band);
 	rso_cfg->roam_band_bitmask = current_band;
 	rso_cfg->is_disable_btm = false;
+	rso_cfg->roam_scan_scheme = ROAM_SCAN_FREQ_SCHEME_NONE;
 
 	return status;
 }
@@ -3528,11 +3539,22 @@ cm_roam_vendor_handoff_event_handler(struct wlan_objmgr_psoc *psoc,
 	if (QDF_IS_STATUS_ERROR(status))
 		mlme_debug("Failed to update params in rso_config struct");
 
-	status = mlme_cm_osif_get_vendor_handoff_params(psoc,
+	/*
+	 * For user-triggered requests (non-NULL context), signal the waiting
+	 * thread via the osif callback so hdd_cm_get_handoff_param() can
+	 * return the result to the caller.
+	 *
+	 * For deferred fire-and-forget requests (NULL context, triggered by
+	 * cm_roam_trigger_deferred_vendor_handoff()), no thread is waiting —
+	 * skip the osif callback.
+	 *
+	 * Always reset req_in_progress so future requests are not blocked.
+	 */
+	if (vendor_handoff_context) {
+		status = mlme_cm_osif_get_vendor_handoff_params(psoc,
 							vendor_handoff_context);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		mlme_debug("Failed to free vendor handoff request");
-		return;
+		if (QDF_IS_STATUS_ERROR(status))
+			mlme_debug("Failed to notify vendor handoff request");
 	}
 
 	mlme_debug("Reset vendor handoff req in progress context");
@@ -4245,13 +4267,23 @@ cm_roam_stats_print_11kv_info(struct wlan_objmgr_psoc *psoc,
 
 	tmp = buf;
 	if (num_ch) {
-		buf_cons = qdf_snprint(tmp, buf_left, "{ ");
+                buf_cons = qdf_snprint(tmp, buf_left, "{ ");
 		buf_left -= buf_cons;
 		tmp += buf_cons;
 
 		for (i = 0; i < num_ch; i++) {
+			if (!buf_left) {
+				mlme_err("buf_left is empty");
+				qdf_mem_free(buf);
+				return;
+			}
 			buf_cons = qdf_snprint(tmp, buf_left, "%d ",
 					       neigh_rpt->freq[i]);
+			if (!buf_cons || buf_cons > buf_left) {
+				mlme_err("buf_cons is empty");
+				qdf_mem_free(buf);
+				return;
+			}
 			buf_left -= buf_cons;
 			tmp += buf_cons;
 		}

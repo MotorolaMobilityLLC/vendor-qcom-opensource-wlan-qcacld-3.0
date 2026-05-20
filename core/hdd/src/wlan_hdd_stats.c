@@ -8509,6 +8509,7 @@ wlan_hdd_refill_actual_rate(struct station_info *sinfo,
 			    struct wlan_hdd_link_info *link_info)
 {
 	uint8_t preamble = link_info->hdd_stats.class_a_stat.rx_preamble;
+	uint32_t rx_mcs = link_info->hdd_stats.class_a_stat.rx_mcs_index;
 
 	sinfo->rxrate.nss = link_info->hdd_stats.class_a_stat.rx_nss;
 	if (preamble == DOT11_A || preamble == DOT11_B) {
@@ -8525,6 +8526,11 @@ wlan_hdd_refill_actual_rate(struct station_info *sinfo,
 		 * In this case, using FW rates which was set previously.
 		 */
 		hdd_debug("Driver failed to get rate, reporting FW rate");
+		return;
+	}
+
+	if (rx_mcs == INVALID_MCS_IDX) {
+		hdd_warn("Invalid rx mcs index, reporting FW rate");
 		return;
 	}
 
@@ -8790,6 +8796,16 @@ static int wlan_hdd_update_rate_info(struct wlan_hdd_link_info *link_info,
 			hdd_report_actual_rate(tx_rate_flags, my_tx_rate,
 					       &sinfo->txrate, tx_mcs_index,
 					       tx_nss, tx_dcm, tx_gi);
+
+		/*
+		 * FW reports 0 tx rate. Report max rate to
+		 * avoid showing 0 Mbps to userspace.
+		 */
+		if (!my_tx_rate)
+			hdd_report_max_rate(link_info, mac_handle,
+					    &sinfo->txrate, sinfo->signal,
+					    tx_rate_flags, tx_mcs_index,
+					    my_tx_rate, tx_nss);
 
 		/* Fill RX stats */
 		hdd_report_actual_rate(rx_rate_flags, my_rx_rate,
@@ -9635,6 +9651,42 @@ static int _wlan_hdd_cfg80211_get_station(struct wiphy *wiphy,
 	return errno;
 }
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 21))
+/**
+ * wlan_hdd_cfg80211_get_station() - get station statistics
+ * @wiphy: Pointer to wiphy
+ * @wdev: Pointer to wireless device
+ * @mac: Pointer to mac
+ * @sinfo: Pointer to station info
+ *
+ * Return: 0 for success, non-zero for failure
+ */
+int wlan_hdd_cfg80211_get_station(struct wiphy *wiphy,
+				  struct wireless_dev *wdev,
+				  const uint8_t *mac,
+				  struct station_info *sinfo)
+{
+	int errno;
+	struct osif_vdev_sync *vdev_sync;
+	struct net_device *dev;
+
+	errno = osif_vdev_sync_wdev_op_start(wdev, &vdev_sync);
+	if (errno)
+		return errno;
+
+	dev = hdd_wdev_get_netdev(wdev);
+	if (!dev) {
+		hdd_err("Failed to get netdev from wdev");
+		errno = -EINVAL;
+		goto end;
+	}
+	errno = _wlan_hdd_cfg80211_get_station(wiphy, dev, mac, sinfo);
+end:
+	osif_vdev_sync_op_stop(vdev_sync);
+
+	return errno;
+}
+#else
 /**
  * wlan_hdd_cfg80211_get_station() - get station statistics
  * @wiphy: Pointer to wiphy
@@ -9645,7 +9697,8 @@ static int _wlan_hdd_cfg80211_get_station(struct wiphy *wiphy,
  * Return: 0 for success, non-zero for failure
  */
 int wlan_hdd_cfg80211_get_station(struct wiphy *wiphy,
-				  struct net_device *dev, const uint8_t *mac,
+				  struct net_device *dev,
+				  const uint8_t *mac,
 				  struct station_info *sinfo)
 {
 	int errno;
@@ -9661,6 +9714,7 @@ int wlan_hdd_cfg80211_get_station(struct wiphy *wiphy,
 
 	return errno;
 }
+#endif
 
 /**
  * __wlan_hdd_cfg80211_dump_station() - dump station statistics
@@ -9747,10 +9801,11 @@ static int __wlan_hdd_cfg80211_dump_station(struct wiphy *wiphy,
 	return errno;
 }
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 21))
 /**
  * wlan_hdd_cfg80211_dump_station() - dump station statistics
  * @wiphy: Pointer to wiphy
- * @dev: Pointer to network device
+ * @wdev: Pointer to wireless device
  * @idx: variable to determine whether to get stats or not
  * @mac: Pointer to mac
  * @sinfo: Pointer to station info
@@ -9758,9 +9813,55 @@ static int __wlan_hdd_cfg80211_dump_station(struct wiphy *wiphy,
  * Return: 0 for success, non-zero for failure
  */
 int wlan_hdd_cfg80211_dump_station(struct wiphy *wiphy,
-				struct net_device *dev,
-				int idx, u8 *mac,
-				struct station_info *sinfo)
+				   struct wireless_dev *wdev,
+				   int idx, u8 *mac,
+				   struct station_info *sinfo)
+{
+	int errno;
+	struct osif_vdev_sync *vdev_sync;
+	struct net_device *dev;
+
+	errno = osif_vdev_sync_wdev_op_start(wdev, &vdev_sync);
+	if (errno)
+		return errno;
+
+	errno = wlan_hdd_qmi_get_sync_resume();
+	if (errno) {
+		hdd_err("qmi sync resume failed: %d", errno);
+		goto end;
+	}
+
+	dev = hdd_wdev_get_netdev(wdev);
+	if (!dev) {
+		hdd_err("Failed to get netdev from wdev");
+		errno = -EINVAL;
+		wlan_hdd_qmi_put_suspend();
+		goto end;
+	}
+	errno = __wlan_hdd_cfg80211_dump_station(wiphy, dev, idx, mac, sinfo);
+
+	wlan_hdd_qmi_put_suspend();
+
+end:
+	osif_vdev_sync_op_stop(vdev_sync);
+
+	return errno;
+}
+#else
+/**
+ * wlan_hdd_cfg80211_dump_station() - dump station statistics
+ * @wiphy: Pointer to wiphy
+ * @dev: Pointer to network device
+ * @idx: variable to station index, kernel iterate all stations over idx
+ * @mac: Pointer to mac
+ * @sinfo: Pointer to station info
+ *
+ * Return: 0 for success, non-zero for failure
+ */
+int wlan_hdd_cfg80211_dump_station(struct wiphy *wiphy,
+				   struct net_device *dev,
+				   int idx, u8 *mac,
+				   struct station_info *sinfo)
 {
 	int errno;
 	struct osif_vdev_sync *vdev_sync;
@@ -9784,6 +9885,7 @@ end:
 
 	return errno;
 }
+#endif
 
 /**
  * hdd_get_stats() - Function to retrieve interface statistics

@@ -2050,6 +2050,7 @@ static QDF_STATUS lim_assoc_rsp_tx_complete(
 	lim_install_fils_key(session_entry, mac_hdr->da);
 
 free_buffers:
+	lim_fils_cleanup(session_entry, mac_hdr->da);
 	lim_free_assoc_req_frm_buf(assoc_req);
 	qdf_mem_free(session_entry->parsedAssocReq[sta_ds->assocId]);
 	session_entry->parsedAssocReq[sta_ds->assocId] = NULL;
@@ -2063,6 +2064,7 @@ free_assoc_req:
 	lim_free_assoc_req_frm_buf(assoc_req);
 	qdf_mem_free(session_entry->parsedAssocReq[sta_ds->assocId]);
 	session_entry->parsedAssocReq[sta_ds->assocId] = NULL;
+	lim_fils_cleanup(session_entry, mac_hdr->da);
 end:
 	qdf_nbuf_free(buf);
 null_buf:
@@ -2747,8 +2749,8 @@ lim_send_assoc_rsp_mgmt_frame(struct mac_context *mac_ctx,
 				pe_session, uhr_cap_ie_len,
 				frame + sizeof(tSirMacMgmtHdr) + payload);
 		if (QDF_IS_STATUS_ERROR(qdf_status)) {
-			pe_debug("assemble uhr op ie error");
-			uhr_op_ie_len = 0;
+			pe_debug("assemble uhr cap ie error");
+			uhr_cap_ie_len = 0;
 		}
 		payload += uhr_cap_ie_len;
 	}
@@ -9152,11 +9154,12 @@ lim_handle_sae_auth_retry(struct mac_context *mac_ctx, uint8_t vdev_id,
 
 	val = mac_ctx->mlme_cfg->timeouts.sae_auth_failure_timeout;
 
-	tx_timer_change(
+	if (tx_timer_change(
 		&mac_ctx->lim.lim_timers.g_lim_periodic_auth_retry_timer,
-		SYS_MS_TO_TICKS(val), 0);
-	/* Activate Auth Retry timer */
-	if (tx_timer_activate(
+		SYS_MS_TO_TICKS(val), 0) != TX_SUCCESS) {
+		pe_err("failed to configure auth retry timer");
+		return;
+	} else if (tx_timer_activate(
 	    &mac_ctx->lim.lim_timers.g_lim_periodic_auth_retry_timer) !=
 	    TX_SUCCESS) {
 		pe_err("failed to start periodic auth retry timer");

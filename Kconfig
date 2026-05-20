@@ -1197,6 +1197,10 @@ config SAE_SINGLE_PMK
 	bool "Enable SAE_SINGLE_PMK"
 	default n
 
+config WLAN_FEATURE_PMKSA_DEBUG_DUMP
+	bool "Enable PMKSA table debug dump"
+	default n
+
 config SAP_AVOID_ACS_FREQ_LIST
 	bool "Enable SAP_AVOID_ACS_FREQ_LIST"
 	default n
@@ -1512,6 +1516,18 @@ config CFG80211_SETUP_LINK_RECONFIG_SUPPORT
 	bool "Enable CONFIG_CFG80211_SETUP_LINK_RECONFIG_SUPPORT"
 	default n
 
+config CFG80211_KEY_INSTALL_SUPPORT_ON_WDEV
+	bool "Enable CONFIG_CFG80211_KEY_INSTALL_SUPPORT_ON_WDEV"
+	default n
+
+config CFG80211_REMAIN_ON_CHANNEL_WITH_SRC_MAC
+	bool "Enable CFG80211_REMAIN_ON_CHANNEL_WITH_SRC_MAC"
+	default n
+
+config CFG80211_PD_SUPPORT
+	bool "Enable CFG80211_PD_SUPPORT"
+	default n
+
 config WLAN_FEATURE_11BE_MLO
 	bool "Enable WLAN_FEATURE_11BE_MLO"
 	default n
@@ -1634,6 +1650,10 @@ config WLAN_FEATURE_ELNA
 
 config WLAN_FEATURE_FILS
 	bool "Enable FILS feature"
+	default n
+
+config WLAN_FEATURE_FILS_SAP
+	bool "Enable FILS SAP feature"
 	default n
 
 config WLAN_FEATURE_FIPS
@@ -2274,6 +2294,10 @@ config NUM_SOC_PERF_CLUSTER
 	int "enable NUM_SOC_PERF_CLUSTER"
 	default 0
 
+config SOC_PERF_CLUSTER_FIRST
+	bool "Enable SOC_PERF_CLUSTER_FIRST"
+	default n
+
 config WLAN_OPEN_SOURCE
 	bool "enable WLAN_OPEN_SOURCE"
 	default n
@@ -2448,6 +2472,10 @@ config HOST_WAKEUP_OVER_QMI
 
 config LITHIUM
 	bool "Enable LITHIUM"
+	default n
+
+config DP_RX_IRQ_AFFINITY
+	bool "Enable DP_RX_IRQ_AFFINITY"
 	default n
 
 config QCA6750_HEADERS_DEF

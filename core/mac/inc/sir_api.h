@@ -2136,6 +2136,7 @@ typedef struct sSirUpdateChan {
 	uint8_t vht_24_en;
 	bool he_en;
 	bool eht_en;
+	bool uhr_en;
 	QDF_FLEX_ARRAY(tSirUpdateChanParam, chanParam);
 } tSirUpdateChanList, *tpSirUpdateChanList;
 
@@ -4964,6 +4965,21 @@ struct sir_sae_msg {
 	tSirResultCodes result_code;
 };
 
+/**
+ * struct sir_fils_hlp_msg - FILS HLP message structure
+ * @length: Total length of the message structure
+ * @vdev_id: vdev id for the SAP interface
+ * @hlp_data_len: Length of the HLP data payload in bytes
+ * @hlp_data: Pointer to the HLP data buffer containing the
+ *            hlp packets that are part of FILS authentication
+ */
+struct sir_fils_hlp_msg {
+	uint16_t length;
+	uint16_t vdev_id;
+	uint16_t hlp_data_len;
+	uint8_t *hlp_data;
+};
+
 #ifdef WLAN_FEATURE_MOTION_DETECTION
 /**
  * struct sir_md_evt - motion detection event status
@@ -5106,6 +5122,23 @@ struct start_bss_config {
 	uint32_t dfs_regdomain;
 	struct ssirrnrie rnrie;
 	uint8_t curr_conn_count;
+};
+
+/**
+ * struct sir_passthru_peer_setup_msg - msg used for passthru peer setup
+ * @message_type: message type
+ * @vdev_id: vdev id
+ * @peer_mac_addr: peer MAC address
+ */
+struct sir_passthru_peer_setup_msg {
+	uint16_t message_type;
+	uint16_t vdev_id;
+	struct qdf_mac_addr peer_mac_addr;
+	enum phy_ch_width ch_width;
+	uint32_t dot11mode;
+	uint8_t gi_val;
+	uint8_t nss;
+	uint8_t max_mcs;
 };
 
 #endif /* __SIR_API_H */

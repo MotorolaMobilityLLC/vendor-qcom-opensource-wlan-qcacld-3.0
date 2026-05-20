@@ -889,6 +889,11 @@ def_chan:
 		hdd_debug("bw change from %d to %d",
 			  hdd_ap_ctx->sap_config.ch_width_orig,
 			  ch_bw);
+	} else if (WLAN_REG_IS_24GHZ_CH_FREQ(ch_freq) &&
+		   ch_bw >= CH_WIDTH_80MHZ) {
+		hdd_debug("bw change from %d to CH_WIDTH_MAX for 2.4GHz ch",
+			  ch_bw);
+		ch_bw = CH_WIDTH_MAX;
 	}
 
 	hostapd_state = WLAN_HDD_GET_HOSTAP_STATE_PTR(link_info);
@@ -2275,6 +2280,17 @@ QDF_STATUS hdd_cm_get_handoff_param(struct wlan_objmgr_psoc *psoc,
 	status = ucfg_cm_roam_send_vendor_handoff_param_req(psoc, vdev_id,
 							param_id,
 							vendor_handoff_context);
+	if (status == QDF_STATUS_E_AGAIN) {
+		/*
+		 * RSO is not enabled; fetch was deferred by the core layer
+		 * (pending_fetch flag set). Return success so the caller
+		 * (NCHO enable path) does not fail — the fetch will be
+		 * triggered automatically when RSO is re-enabled.
+		 */
+		hdd_debug("vendor handoff fetch deferred, RSO not enabled");
+		status = QDF_STATUS_SUCCESS;
+		goto error;
+	}
 	if (QDF_IS_STATUS_ERROR(status)) {
 		hdd_err("Unable to get vendor handoff param");
 		goto error;

@@ -2322,6 +2322,8 @@ lim_add_sta(struct mac_context *mac_ctx,
 	else if (STA_ENTRY_TDLS_PEER == sta_ds->staType)
 		sta_Addr = &sta_ds->staAddr;
 #endif
+	else if (STA_ENTRY_PASSTHRU_PEER == sta_ds->staType)
+		sta_Addr = &sta_ds->staAddr;
 	else
 		sta_Addr = &sta_mac;
 
@@ -2415,6 +2417,10 @@ lim_add_sta(struct mac_context *mac_ctx,
 	lim_update_tdls_sta_eht_capable(mac_ctx, add_sta_params, sta_ds,
 					session_entry);
 
+#ifdef DRIVER_PASSTHRU_MODE
+	lim_update_passthru_config(mac_ctx, add_sta_params, sta_ds,
+				   session_entry);
+#endif
 	lim_update_sta_mlo_info(session_entry, add_sta_params, sta_ds);
 
 	add_sta_params->maxAmpduDensity = sta_ds->htAMpduDensity;
@@ -3245,6 +3251,9 @@ void lim_update_session_nss_for_state(struct pe_session *session,
 	uint8_t cap_tx_nss, cap_rx_nss, op_tx_nss, op_rx_nss;
 	uint8_t hw_tx_nss, hw_rx_nss;
 	struct mac_context *mac = session->mac_ctx;
+	struct action_oui_search_attr attr = {0};
+	uint8_t tx_nss_oui, rx_nss_oui;
+	struct bss_description *bss_desc;
 
 	if (session->nss_forced_1x1)
 		return;
@@ -3266,6 +3275,24 @@ void lim_update_session_nss_for_state(struct pe_session *session,
 		if (QDF_IS_STATUS_ERROR(status)) {
 			pe_debug("Failed to fetch nss %d", status);
 			return;
+		}
+
+		/* Query OUI before curr_hw_mode NSS */
+		if (session->lim_join_req) {
+			bss_desc = &session->lim_join_req->bssDescription;
+			tx_nss_oui = cap_tx_nss;
+			rx_nss_oui = cap_rx_nss;
+			attr.ie_data = (uint8_t *)&bss_desc->ieFields[0];
+			attr.ie_length =
+				wlan_get_ielen_from_bss_description(bss_desc);
+			attr.mac_addr = bss_desc->bssId;
+
+			wlan_mlme_determine_allowed_nss(
+						mac->psoc, &attr,
+						&tx_nss_oui, &rx_nss_oui);
+
+			cap_tx_nss = QDF_MIN(cap_tx_nss, tx_nss_oui);
+			cap_rx_nss = QDF_MIN(cap_rx_nss, rx_nss_oui);
 		}
 
 		status = wlan_mlme_cfg_get_prefer_curr_hw_mode_nss(mac->psoc,
@@ -3642,14 +3669,16 @@ lim_del_bss(struct mac_context *mac, tpDphHashNode sta, uint16_t bss_idx,
  * IEEE 802.11ac / IEEE 802.11-2024 (2 bits):
  * 00: Supports 80 MHz only
  * 01: Supports 160 MHz and 80+80 MHz
- * 10: Reserved
- * 11: Reserved
+ * 10: Supports 160 MHz
+ * 11: Supports 80+80 MHz
  *
  * Note: Driver uses the internal enum values below for code clarity.
  */
 enum lim_vht_supported_ch_width {
 	LIM_VHT_CAP_CH_WIDTH_80MHZ = 0,
 	LIM_VHT_CAP_CH_WIDTH_160_AND_80P80MHZ = 1,
+	LIM_VHT_CAP_CH_WIDTH_160MHZ = 2,
+	LIM_VHT_CAP_CH_WIDTH_80P80MHZ = 3
 };
 
 /**
@@ -3706,8 +3735,10 @@ enum phy_ch_width lim_get_vht_ap_max_ch_width(tDot11fIEVHTCaps *vht_caps)
 
 	switch (claimed_ch_width) {
 	case LIM_VHT_CAP_CH_WIDTH_80MHZ:
+	case LIM_VHT_CAP_CH_WIDTH_80P80MHZ:
 		ap_max_ch_width = CH_WIDTH_80MHZ;
 		break;
+	case LIM_VHT_CAP_CH_WIDTH_160MHZ:
 	case LIM_VHT_CAP_CH_WIDTH_160_AND_80P80MHZ:
 		ap_max_ch_width = CH_WIDTH_160MHZ;
 		break;

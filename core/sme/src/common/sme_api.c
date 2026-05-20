@@ -4048,6 +4048,48 @@ uint32_t sme_get_eht_ch_width(void)
 }
 #endif
 
+#ifdef WLAN_FEATURE_FILS_SK_SAP
+/**
+ * sme_register_hlp_data_rsp_callback() - Register HLP data response callback
+ * @mac_handle: Opaque handle to the global MAC context
+ * @callback: Callback function pointer for HLP frame indication
+ *
+ * Return: None
+ */
+void sme_register_hlp_data_rsp_callback(
+	mac_handle_t mac_handle,
+	void (*callback)(uint8_t vdev_id,
+			 uint8_t *hlp_data,
+			 uint16_t hlp_data_len,
+			 struct qdf_mac_addr *src_mac,
+			 struct qdf_mac_addr *dst_mac))
+{
+	struct mac_context *pmac = MAC_CONTEXT(mac_handle);
+
+	pmac->hlp_frame_ind_cb = callback;
+}
+
+/**
+ * sme_deregister_hlp_data_rsp_callback() - De-register HLP datarsp callback
+ * @mac_handle: Opaque handle to the global MAC context
+ *
+ * Return: None
+ */
+void  sme_deregister_hlp_data_rsp_callback(mac_handle_t mac_handle)
+{
+	struct mac_context *pmac;
+
+	if (!mac_handle) {
+		sme_err("mac_handle is not valid");
+		return;
+	}
+	pmac = MAC_CONTEXT(mac_handle);
+
+	pmac->hlp_frame_ind_cb = NULL;
+}
+
+#endif
+
 #ifdef FEATURE_OEM_DATA_SUPPORT
 /**
  * sme_register_oem_data_rsp_callback() - Register a routine of
@@ -7607,6 +7649,36 @@ sme_modify_roam_cand_sel_criteria(mac_handle_t mac_handle,
 					  ENABLE_SCORING_FOR_ROAM, &src_config);
 }
 
+QDF_STATUS sme_set_roam_scan_scheme(mac_handle_t mac_handle, uint8_t vdev_id,
+				    uint32_t roam_scan_scheme)
+{
+	struct mac_context *mac = MAC_CONTEXT(mac_handle);
+	struct cm_roam_values_copy src_config = {};
+	QDF_STATUS status;
+
+	if (!mac->mlme_cfg->lfr.roam_scan_offload_enabled)
+		return QDF_STATUS_E_INVAL;
+
+	status = wlan_cm_roam_cfg_get_value(mac->psoc, vdev_id,
+					    ROAM_CONFIG_ENABLE, &src_config);
+
+	if (QDF_IS_STATUS_ERROR(status)) {
+		sme_err("Failed to get NCHO mode status: %d", status);
+		return status;
+	}
+
+	if (src_config.bool_value) {
+		sme_err("Neighbor report scan policy not allowed in NCHO mode");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	qdf_mem_zero(&src_config, sizeof(src_config));
+	src_config.uint_value = roam_scan_scheme;
+
+	return wlan_cm_roam_cfg_set_value(mac->psoc, vdev_id, ROAM_SCAN_SCHEME,
+					  &src_config);
+}
+
 QDF_STATUS sme_roam_control_restore_default_config(mac_handle_t mac_handle,
 						   uint8_t vdev_id)
 {
@@ -7970,6 +8042,62 @@ QDF_STATUS sme_get_roam_scan_channel_list(mac_handle_t mac_handle,
 
 	wlan_objmgr_vdev_release_ref(vdev, WLAN_LEGACY_SME_ID);
 	sme_release_global_lock(&mac->sme);
+	return status;
+}
+
+QDF_STATUS
+sme_set_neighbor_lookup_rssi_threshold_band(mac_handle_t mac_handle,
+					    uint8_t vdev_id,
+					    uint8_t threshold,
+					    uint8_t band)
+{
+	struct mac_context *mac = MAC_CONTEXT(mac_handle);
+	struct cm_roam_values_copy src_config = {};
+	QDF_STATUS status;
+	uint8_t reason;
+
+	if (vdev_id >= WLAN_MAX_VDEVS) {
+		sme_err("Invalid vdev_id: %u", vdev_id);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	status = wlan_cm_roam_cfg_get_value(mac->psoc, vdev_id,
+					    ROAM_CONFIG_ENABLE, &src_config);
+
+	if (QDF_IS_STATUS_ERROR(status)) {
+		sme_err("Failed to get NCHO mode status: %d", status);
+		return status;
+	}
+
+	if (src_config.bool_value) {
+		sme_err("Set roam trigger per band not allowed in NCHO mode");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	switch (band) {
+	case NL80211_BAND_2GHZ:
+		reason = REASON_LOOKUP_THRESH_2P4GHZ_CHANGED;
+		break;
+	case NL80211_BAND_5GHZ:
+		reason = REASON_LOOKUP_THRESH_5GHZ_CHANGED;
+		break;
+	case NL80211_BAND_6GHZ:
+		reason = REASON_LOOKUP_THRESH_6GHZ_CHANGED;
+		break;
+	default:
+		sme_err("Invalid band: %u", band);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	status = sme_acquire_global_lock(&mac->sme);
+	if (QDF_IS_STATUS_ERROR(status))
+		return status;
+
+	status = cm_neighbor_roam_update_config(mac->pdev, vdev_id, threshold,
+						reason);
+
+	sme_release_global_lock(&mac->sme);
+
 	return status;
 }
 
@@ -15876,11 +16004,66 @@ error:
 
 #ifdef WLAN_FEATURE_FILS_SK_SAP
 QDF_STATUS sme_handle_fils_hlp_msg(mac_handle_t mac_handle,
-				   uint8_t session_id,
+				   uint8_t vdev_id,
 				   uint8_t *hlp_rsp,
 				   uint16_t hlp_rsp_len)
 {
-	return QDF_STATUS_SUCCESS;
+	QDF_STATUS qdf_status = QDF_STATUS_SUCCESS;
+	struct mac_context *mac = MAC_CONTEXT(mac_handle);
+	struct sir_fils_hlp_msg *hlp_msg;
+	struct scheduler_msg sch_msg = {0};
+	struct csr_roam_session *csr_session;
+
+	qdf_status = sme_acquire_global_lock(&mac->sme);
+	if (QDF_IS_STATUS_ERROR(qdf_status))
+		return qdf_status;
+
+	csr_session = CSR_GET_SESSION(mac, vdev_id);
+	if (!csr_session) {
+		sme_err("session %d not found", vdev_id);
+		qdf_status = QDF_STATUS_E_FAILURE;
+		goto error;
+	}
+	hlp_msg = qdf_mem_malloc(sizeof(*hlp_msg));
+	if (!hlp_msg) {
+		qdf_status = QDF_STATUS_E_NOMEM;
+		goto error;
+	}
+
+	hlp_msg->length = sizeof(*hlp_msg);
+	hlp_msg->vdev_id = vdev_id;
+	hlp_msg->hlp_data_len = hlp_rsp_len;
+
+	hlp_msg->hlp_data = qdf_mem_malloc(hlp_msg->hlp_data_len);
+	if (!hlp_msg->hlp_data) {
+		qdf_mem_free(hlp_msg);
+		hlp_msg = NULL;
+		qdf_status = QDF_STATUS_E_NOMEM;
+		goto error;
+	}
+
+	qdf_mem_copy(hlp_msg->hlp_data, hlp_rsp, hlp_rsp_len);
+
+	sme_debug("HLP Data with Length = %d", hlp_rsp_len);
+	sch_msg.type = WNI_SME_HLP_RESPONSE;
+	sch_msg.bodyptr = hlp_msg;
+
+	qdf_status = scheduler_post_message(QDF_MODULE_ID_SME,
+					    QDF_MODULE_ID_PE,
+					    QDF_MODULE_ID_PE,
+					    &sch_msg);
+	if (QDF_IS_STATUS_ERROR(qdf_status)) {
+		qdf_mem_free(hlp_msg->hlp_data);
+		hlp_msg->hlp_data = NULL;
+		qdf_mem_free(hlp_msg);
+		hlp_msg = NULL;
+		goto error;
+	}
+error:
+	sme_release_global_lock(&mac->sme);
+
+	return qdf_status;
+
 }
 #endif
 
@@ -18455,3 +18638,54 @@ QDF_STATUS sme_probe_peer_req(mac_handle_t mac_handle, uint8_t vdev_id,
 
 	return QDF_STATUS_SUCCESS;
 }
+
+#ifdef DRIVER_PASSTHRU_MODE
+QDF_STATUS
+sme_passthru_peer_setup(mac_handle_t mac_handle,
+			struct sir_passthru_peer_setup_msg *peer_setup)
+{
+	QDF_STATUS qdf_status = QDF_STATUS_SUCCESS;
+	struct mac_context *mac = MAC_CONTEXT(mac_handle);
+	struct sir_passthru_peer_setup_msg *peer_setup_msg;
+	struct scheduler_msg sch_msg = {0};
+	struct csr_roam_session *csr_session;
+	enum QDF_OPMODE opmode;
+
+	csr_session = CSR_GET_SESSION(mac, peer_setup->vdev_id);
+	if (!csr_session) {
+		sme_err("session %d not found", peer_setup->vdev_id);
+		qdf_status = QDF_STATUS_E_FAILURE;
+		goto error;
+	}
+
+	opmode = wlan_get_opmode_from_vdev_id(mac->pdev, peer_setup->vdev_id);
+	if (opmode != QDF_PASSTHRU_MODE) {
+		sme_err("Not passthru mode, session %d", peer_setup->vdev_id);
+		qdf_status = QDF_STATUS_E_INVAL;
+		goto error;
+	}
+	peer_setup_msg = qdf_mem_malloc(sizeof(*peer_setup_msg));
+	if (!peer_setup_msg) {
+		qdf_status = QDF_STATUS_E_NOMEM;
+		goto error;
+	}
+
+	qdf_mem_copy(peer_setup_msg, peer_setup, sizeof(*peer_setup_msg));
+	peer_setup_msg->message_type = WNI_SME_PASSTHRU_PEER_SETUP;
+	sme_debug("Passthru peer setup, vdev_id %d Peer: " QDF_MAC_ADDR_FMT,
+		  peer_setup_msg->vdev_id,
+		  QDF_MAC_ADDR_REF(peer_setup_msg->peer_mac_addr.bytes));
+
+	sch_msg.type = WNI_SME_PASSTHRU_PEER_SETUP;
+	sch_msg.bodyptr = peer_setup_msg;
+
+	qdf_status = scheduler_post_message(QDF_MODULE_ID_SME,
+					    QDF_MODULE_ID_PE,
+					    QDF_MODULE_ID_PE,
+					    &sch_msg);
+	if (QDF_IS_STATUS_ERROR(qdf_status))
+		qdf_mem_free(peer_setup_msg);
+error:
+	return qdf_status;
+}
+#endif

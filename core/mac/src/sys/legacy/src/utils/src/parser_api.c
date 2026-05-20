@@ -3411,6 +3411,40 @@ void populate_dot11f_fils_params_assoc_rsp(struct mac_context *mac_ctx,
 		frm->fils_kde.num_kde_list = kde_data_len + KDE_TYPE_SIZE +
 						KDE_LEN_SIZE;
 	}
+	/* Populate HLP data if present */
+	if (fils_info->hlp_rsp_len) {
+		if (fils_info->hlp_rsp_len > FILS_HLP_MAX_LEN) {
+			frm->fils_hlp_container.num_hlp_packet =
+							FILS_HLP_MAX_LEN;
+		} else {
+			frm->fils_hlp_container.num_hlp_packet =
+						fils_info->hlp_rsp_len;
+		}
+
+		pe_debug("FILS HLP populate with len = %d",
+			 fils_info->hlp_rsp_len);
+		frm->fils_hlp_container.present = true;
+		qdf_mem_copy(frm->fils_hlp_container.dest_mac,
+			     fils_info->dst_mac.bytes,
+			     QDF_MAC_ADDR_SIZE);
+		qdf_mem_copy(frm->fils_hlp_container.src_mac,
+			     fils_info->src_mac.bytes,
+			     QDF_MAC_ADDR_SIZE);
+		qdf_mem_copy(frm->fils_hlp_container.hlp_packet,
+			     fils_info->hlp_rsp,
+			     frm->fils_hlp_container.num_hlp_packet);
+
+		if (fils_info->hlp_rsp_len > FILS_HLP_MAX_LEN) {
+			frm->fragment_ie.present = true;
+			frm->fragment_ie.num_data =
+				fils_info->hlp_rsp_len - FILS_HLP_MAX_LEN;
+			qdf_mem_copy(frm->fragment_ie.data,
+				     fils_info->hlp_rsp + FILS_HLP_MAX_LEN,
+				     frm->fragment_ie.num_data);
+		}
+		qdf_mem_free(fils_info->hlp_rsp);
+		fils_info->hlp_rsp = NULL;
+	}
 }
 #endif
 
@@ -13364,6 +13398,12 @@ sir_convert_mlo_probe_rsp_frame2_struct(uint8_t *ml_ie,
 	util_get_mlie_common_info_len(ml_ie, ml_ie_total_len,
 				      &mlo_ie_ptr->mlo_ie.common_info_length);
 
+	if (mlo_ie_ptr->mlo_ie.common_info_length > ml_ie_total_len) {
+		pe_err("common info length greater than mlie length %u %u",
+		       mlo_ie_ptr->mlo_ie.common_info_length, ml_ie_total_len);
+		return QDF_STATUS_E_INVAL;
+	}
+
 	sta_prof = ml_ie + sizeof(struct wlan_ie_multilink) +
 		   mlo_ie_ptr->mlo_ie.common_info_length;
 	lim_store_mlo_ie_raw_info(ml_ie, sta_prof,
@@ -14006,10 +14046,8 @@ static void wlan_update_bss_with_fils_data(struct mac_context *mac_ctx,
 		return;
 
 	fils_indication = qdf_mem_malloc(sizeof(*fils_indication));
-	if (!fils_indication) {
-		pe_err("malloc failed for fils_indication");
+	if (!fils_indication)
 		return;
-	}
 
 	ret = dot11f_unpack_ie_fils_indication(mac_ctx,
 				scan_entry->ie_list.fils_indication +
@@ -14024,7 +14062,6 @@ static void wlan_update_bss_with_fils_data(struct mac_context *mac_ctx,
 
 	fils_ind = qdf_mem_malloc(sizeof(*fils_ind));
 	if (!fils_ind) {
-		pe_err("malloc failed for fils_ind");
 		qdf_mem_free(fils_indication);
 		return;
 	}
@@ -16171,21 +16208,18 @@ populate_dot11f_assoc_probe_rsp_uhr_op_ie(struct mac_context *mac_ctx,
 	p_uhr_ie = uhr_op_ie->data;
 	len_remaining = sizeof(uhr_op_ie->data);
 
-	/* ---- Element header ---- */
-	if (len_remaining < 3)
+	/* Validate minimum buffer size */
+	if (len_remaining < (3 + WLAN_UHR_OP_PARAM_LEN +
+	    WLAN_UHR_BASIC_MCS_NSS_SET_LEN)) {
+		pe_err("Insufficient buffer size for UHR Op IE");
 		return 0;
+	}
 
-	/* Element ID (Extension IE) */
-	*p_uhr_ie++ = WLAN_ELEMID_EXTN_ELEM;  /* 1 byte */
-	len_remaining--;
-
-	/* Length (to be back-filled later) */
-	*p_uhr_ie++ = 0x00;                    /* 1 byte placeholder */
-	len_remaining--;
-
-	/* Element ID Extension for UHR Operation IE */
-	*p_uhr_ie++ = WLAN_EXTN_ELEMID_UHROP;  /* 1 byte */
-	len_remaining--;
+	/* Element header */
+	*p_uhr_ie++ = WLAN_ELEMID_EXTN_ELEM;
+	*p_uhr_ie++ = 0x00; /* Length placeholder */
+	*p_uhr_ie++ = WLAN_EXTN_ELEMID_UHROP;
+	len_remaining -= 3;
 
 	/* ---- UHR Operation Parameters (2 octets) ----
 	 * B0:  DPS enabled
@@ -16209,6 +16243,7 @@ populate_dot11f_assoc_probe_rsp_uhr_op_ie(struct mac_context *mac_ctx,
 
 	if (len_remaining < 2)
 		goto finalize;
+
 	qdf_mem_copy(p_uhr_ie, control, sizeof(control));
 	p_uhr_ie += sizeof(control);
 	len_remaining -= sizeof(control);
@@ -16381,9 +16416,12 @@ populate_dot11f_assoc_probe_rsp_uhr_op_ie(struct mac_context *mac_ctx,
 finalize:
 	/* Finalize IE length fields */
 	uhr_op_ie->num_data = (uint16_t)(p_uhr_ie - uhr_op_ie->data);
-	if (uhr_op_ie->num_data >= 2) {
+	if (uhr_op_ie->num_data > 2) {
 		/* Length excludes Element ID and Length fields */
 		uhr_op_ie->data[1] = (uint8_t)(uhr_op_ie->num_data - 2);
+	} else {
+		/* Invalid IE, reset */
+		uhr_op_ie->num_data = 0;
 	}
 
 	session->uhr_op_ie_len = uhr_op_ie->num_data;

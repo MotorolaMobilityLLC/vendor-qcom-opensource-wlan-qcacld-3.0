@@ -38,6 +38,12 @@
 #define ACTION_OUI_MAX_STR_LEN 840
 
 /*
+ * Maximum number of action oui extensions supported for
+ * dynamic action ids category.
+ */
+#define ACTION_OUI_MAX_HOST_FW_EXT 30
+
+/*
  * Maximum number of action oui extensions supported in
  * each action oui category to F/W
  */
@@ -130,6 +136,15 @@ struct action_oui_mac_exclusion {
 #define ACTION_OUI_OPERATOR_AND "&&"
 #define ACTION_OUI_OPERATOR_OR  "||"
 
+/**
+ * enum action_oui_arbitrator_type - arbitrator type for action oui
+ * @ACTION_OUI_ARBITRATOR_TYPE_NSS: NSS arbitrator
+ * @ACTION_OUI_ARBITRATOR_TYPE_MAX: maximum arbitrator types
+ */
+enum action_oui_arbitrator_type {
+	ACTION_OUI_ARBITRATOR_TYPE_NSS = 0,
+	ACTION_OUI_ARBITRATOR_TYPE_MAX,
+};
 /**
  * enum action_oui_id - to identify type of action oui
  * @ACTION_OUI_CONNECT_1X1: for 1x1 connection only
@@ -303,6 +318,7 @@ struct action_oui_extension {
  * struct action_oui_request - Contains specific action oui information
  * @action_id: type of action from enum action_oui_info
  * @is_action_oui_v2_enabled: Is action oui v2 enabled
+ * @is_action_oui_dynamic: Indicates if the action OUI ID is dynamic
  * @no_oui_extensions: number of action oui extensions of type @action_id
  * @total_no_oui_extensions: total no of oui extensions from all
  * action oui types, this is just a total count needed by firmware
@@ -313,6 +329,7 @@ struct action_oui_extension {
 struct action_oui_request {
 	enum action_oui_id action_id;
 	bool is_action_oui_v2_enabled;
+	bool is_action_oui_dynamic;
 	uint32_t no_oui_extensions;
 	uint32_t total_no_oui_extensions;
 	struct action_oui_extension extension[];

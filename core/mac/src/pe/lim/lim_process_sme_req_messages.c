@@ -870,17 +870,6 @@ void lim_update_session_uhr_capable(struct pe_session *session, bool val)
 }
 
 /**
- * lim_is_session_uhr_capable() - Check if session is UHR capable
- * @session: PE session entry
- *
- * Return: true if session is UHR capable, false otherwise
- */
-static bool lim_is_session_uhr_capable(struct pe_session *session)
-{
-	return session->uhr_capable;
-}
-
-/**
  * lim_copy_bss_uhr_cap() - Copy UHR capability to session
  * @session: PE session entry
  *
@@ -10016,6 +10005,19 @@ lim_process_sap_ch_width_update(struct mac_context *mac_ctx,
 						ch_params.center_freq_seg0;
 	session->gLimChannelSwitch.ch_center_freq_seg1 =
 						ch_params.center_freq_seg1;
+
+	/*
+	 * Follow VHT channel width encoding:
+	 * 0: 20/40 MHz， 1: 80/160/80+80 MHz
+	 */
+	if (req->ch_width > CH_WIDTH_40MHZ)
+		session->gLimWiderBWChannelSwitch.newChanWidth = 1;
+	else
+		session->gLimWiderBWChannelSwitch.newChanWidth = 0;
+	session->gLimWiderBWChannelSwitch.newCenterChanFreq0 =
+			ch_params.center_freq_seg0;
+	session->gLimWiderBWChannelSwitch.newCenterChanFreq1 =
+			ch_params.center_freq_seg1;
 
 	des_chan->ch_freq = session->curr_op_freq;
 	des_chan->ch_width = ch_params.ch_width;

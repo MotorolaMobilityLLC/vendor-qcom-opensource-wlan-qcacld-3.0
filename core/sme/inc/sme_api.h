@@ -987,6 +987,49 @@ void sme_deregister_oem_data_rsp_callback(mac_handle_t mac_handle)
 
 #endif
 
+#ifdef WLAN_FEATURE_FILS_SK_SAP
+/**
+ * sme_register_hlp_data_rsp_callback() - Register HLP data response callback
+ * @mac_handle: Opaque handle to the global MAC context
+ * @callback: Callback function pointer for HLP frame indication
+ *
+ * Return: None
+ */
+void sme_register_hlp_data_rsp_callback(
+	mac_handle_t mac_handle,
+	void (*callback)(uint8_t vdev_id,
+			 uint8_t *hlp_data,
+			 uint16_t hlp_data_len,
+			 struct qdf_mac_addr *src_mac,
+			 struct qdf_mac_addr *dst_mac));
+
+/**
+ * sme_deregister_hlp_data_rsp_callback() - De-register HLP datarsp callback
+ * @mac_handle: Opaque handle to the global MAC context
+ *
+ * Return: None
+ */
+void sme_deregister_hlp_data_rsp_callback(mac_handle_t mac_handle);
+
+#else
+static inline
+void sme_register_hlp_data_rsp_callback(
+	mac_handle_t mac_handle,
+	void (*callback)(uint8_t vdev_id,
+			 uint8_t *hlp_data,
+			 uint16_t hlp_data_len,
+			 struct qdf_mac_addr *src_mac,
+			 struct qdf_mac_addr *dst_mac))
+{
+}
+
+static inline
+void sme_deregister_hlp_data_rsp_callback(mac_handle_t mac_handle)
+{
+}
+
+#endif
+
 QDF_STATUS sme_generic_change_country_code(mac_handle_t mac_handle,
 					   uint8_t *pCountry);
 
@@ -1458,6 +1501,19 @@ sme_modify_roam_cand_sel_criteria(mac_handle_t mac_handle,
 				  bool enable_scoring_for_roam);
 
 /**
+ * sme_set_roam_scan_scheme() - Set roam scan scheme
+ * @mac_handle: Opaque handle to the MAC context
+ * @vdev_id: vdev identifier
+ * @roam_scan_scheme: roam scan scheme value received from userspace
+ *
+ * Enable roam scan scheme is rso config
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS sme_set_roam_scan_scheme(mac_handle_t mac_handle, uint8_t vdev_id,
+				    uint32_t roam_scan_scheme);
+
+/**
  * sme_roam_control_restore_default_config - Restore roam config to default
  * @mac_handle: Opaque handle to the global MAC context
  * @vdev_id: vdev Identifier
@@ -1521,6 +1577,24 @@ QDF_STATUS sme_get_roam_scan_channel_list(mac_handle_t mac_handle,
 					  uint32_t *freq_list,
 					  uint8_t *pNumChannels,
 					  uint8_t sessionId);
+
+/**
+ * sme_set_neighbor_lookup_rssi_threshold_band() - Set band-specific neighbor
+ * lookup RSSI threshold
+ * @mac_handle: MAC handle
+ * @vdev_id: vdev ID
+ * @threshold: RSSI threshold value (positive, e.g., 70 for -70dBm)
+ * @band: Band
+ *
+ * This function sets the neighbor lookup RSSI threshold for a specific band.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+sme_set_neighbor_lookup_rssi_threshold_band(mac_handle_t mac_handle,
+					    uint8_t vdev_id,
+					    uint8_t threshold,
+					    uint8_t band);
 
 bool sme_is_feature_supported_by_fw(enum cap_bitmap feature);
 
@@ -3412,13 +3486,13 @@ QDF_STATUS sme_handle_sae_msg(mac_handle_t mac_handle,
  * Return: QDF_STATUS
  */
 QDF_STATUS sme_handle_fils_hlp_msg(mac_handle_t mac_handle,
-				   uint8_t session_id,
+				   uint8_t vdev_id,
 				   uint8_t *hlp_rsp,
 				   uint16_t hlp_rsp_len);
 #else
 static inline
 QDF_STATUS sme_handle_fils_hlp_msg(mac_handle_t mac_handle,
-				   uint8_t session_id,
+				   uint8_t vdev_id,
 				   uint8_t *hlp_rsp,
 				   uint16_t hlp_rsp_len)
 {
@@ -5411,4 +5485,26 @@ void sme_pmkid_get_mld_addr(mac_handle_t mac_handle,
  */
 QDF_STATUS sme_probe_peer_req(mac_handle_t mac_handle, uint8_t vdev_id,
 			      uint8_t *peer_addr);
+
+
+#ifdef DRIVER_PASSTHRU_MODE
+/**
+ * sme_passthru_peer_setup() - api to request passthru peer setup.
+ * @mac_handle: mac hancle
+ * @vdev_id: vdev id
+ * @peer_mac_addr: mac address of the peer.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+sme_passthru_peer_setup(mac_handle_t mac_handle,
+			struct sir_passthru_peer_setup_msg *peer_setup);
+#else
+static inline QDF_STATUS
+sme_passthru_peer_setup(mac_handle_t mac_handle,
+			struct sir_passthru_peer_setup_msg *peer_setup)
+{
+	return QDF_STATUS_SUCCESS;
+}
+#endif
 #endif /* #if !defined( __SME_API_H ) */

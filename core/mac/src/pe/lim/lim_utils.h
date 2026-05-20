@@ -2327,6 +2327,50 @@ void lim_update_sta_eht_capable(struct mac_context *mac,
 				tpDphHashNode sta_ds,
 				struct pe_session *session_entry);
 
+#ifdef DRIVER_PASSTHRU_MODE
+/**
+ * lim_update_passthru_config(): Update passthru caps in add sta params
+ * @mac: pointer to MAC context
+ * @add_sta_params: pointer to add sta params
+ * @sta_ds: pointer to dph hash table entry
+ * @session_entry: pointer to PE session
+ *
+ * Return: None
+ */
+void lim_update_passthru_config(struct mac_context *mac,
+				tpAddStaParams add_sta_params,
+				tpDphHashNode sta_ds,
+				struct pe_session *session_entry);
+/**
+ * lim_passthru_mlme_vdev_disconnect_peers() - delete passthru peers
+ * @vdev_mlme:  VDEV MLME comp object
+ * @data_len: data size
+ * @data: event data
+ *
+ * API invokes passthru peer deletion.
+ *
+ * Return: SUCCESS on successful peer deletion
+ *         FAILURE, if it fails due to any
+ */
+QDF_STATUS
+lim_passthru_mlme_vdev_disconnect_peers(struct vdev_mlme_obj *vdev_mlme,
+					uint16_t data_len, void *data);
+#else
+static inline void lim_update_passthru_config(struct mac_context *mac,
+					      tpAddStaParams add_sta_params,
+					      tpDphHashNode sta_ds,
+					      struct pe_session *session_entry)
+{
+}
+
+static inline QDF_STATUS
+lim_passthru_mlme_vdev_disconnect_peers(struct vdev_mlme_obj *vdev_mlme,
+					uint16_t data_len, void *data)
+{
+	return QDF_STATUS_E_INVAL;
+}
+#endif
+
 #ifdef FEATURE_WLAN_TDLS
 /**
  * lim_update_tdls_sta_eht_capable(): Update eht_capable in add tdls sta params
@@ -3507,6 +3551,41 @@ static inline QDF_STATUS lim_trigger_auth_req_sae(
 					struct pe_session *session,
 					struct qdf_mac_addr *peer_bssid)
 {}
+#endif
+
+#ifdef WLAN_FEATURE_FILS_SK_SAP
+/**
+ * lim_process_hlp_msg() - Process FILS HLP message
+ * @mac: Pointer to global MAC context
+ * @body: Pointer to FILS HLP message
+ *
+ * Return: void
+ */
+void lim_process_hlp_msg(struct mac_context *mac,
+			 struct sir_fils_hlp_msg *body);
+
+/**
+ * lim_fils_cleanup() - Cleanup FILS session
+ * @pe_session: Pointer to PE session
+ * @mac_addr: MAC address of the peer
+ *
+ * Return: QDF_STATUS - QDF_STATUS_SUCCESS on successful cleanup
+ */
+QDF_STATUS lim_fils_cleanup(struct pe_session *pe_session,
+			    const void *mac_addr);
+#else
+static inline void
+lim_process_hlp_msg(struct mac_context *mac,
+		    struct sir_fils_hlp_msg *body)
+{
+}
+
+static inline QDF_STATUS
+lim_fils_cleanup(struct pe_session *pe_session,
+		 const void *mac_addr)
+{
+	return QDF_STATUS_SUCCESS;
+}
 #endif
 
 /**

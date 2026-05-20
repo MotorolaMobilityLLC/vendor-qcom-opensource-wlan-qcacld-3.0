@@ -152,16 +152,21 @@ wlan_hdd_convert_wonder_preamble_to_wmi(qdf_wondertap_rate_preamble_t preamble)
 {
 	switch (preamble) {
 	case WONDERTAP_RATE_PREAMBLE_HT:
+		g_wt_ctx->tx_rate_cfg.dot11_mode = MLME_DOT11_MODE_11N;
 		return WMI_RATE_PREAMBLE_HT;
 	case WONDERTAP_RATE_PREAMBLE_VHT:
+		g_wt_ctx->tx_rate_cfg.dot11_mode = MLME_DOT11_MODE_11AC;
 		return WMI_RATE_PREAMBLE_VHT;
 	case WONDERTAP_RATE_PREAMBLE_HE:
+		g_wt_ctx->tx_rate_cfg.dot11_mode = MLME_DOT11_MODE_11AX;
 		return WMI_RATE_PREAMBLE_HE;
 	case WONDERTAP_RATE_PREAMBLE_EHT:
+		g_wt_ctx->tx_rate_cfg.dot11_mode = MLME_DOT11_MODE_11BE;
 		return WMI_RATE_PREAMBLE_EHT;
 	case WONDERTAP_RATE_PREAMBLE_LEGACY:
 	default:
-		return WMI_RATE_PREAMBLE_CCK;
+		g_wt_ctx->tx_rate_cfg.dot11_mode = MLME_DOT11_MODE_ABG;
+		return WMI_RATE_PREAMBLE_OFDM;
 	}
 }
 
@@ -201,6 +206,10 @@ __wlan_hdd_wondertap_set_fixed_tx_rate(struct hdd_adapter *adapter,
 		break;
 	}
 
+	g_wt_ctx->tx_rate_cfg.nss = params->nss;
+	g_wt_ctx->tx_rate_cfg.gi_val = gi;
+	g_wt_ctx->tx_rate_cfg.ch_width =
+		__wlan_hdd_convert_wt_bandwidth_to_phy_ch_width(params->bw);
 	ret = wma_cli_set_command(adapter->deflink->vdev_id,
 				  wmi_vdev_param_sgi,
 				  gi, VDEV_CMD);
@@ -214,6 +223,21 @@ __wlan_hdd_wondertap_set_fixed_tx_rate(struct hdd_adapter *adapter,
 		hdd_err("Set rate bw for wondertap failed:%d", ret);
 
 	return ret;
+}
+
+static void
+__wlan_hdd_wondertap_set_tx_rate_mask(struct hdd_adapter *adapter,
+				      const qdf_wondertap_tx_rate_mask_params_t *params)
+{
+	WMI_RATE_PREAMBLE preamble;
+
+	preamble =
+		wlan_hdd_convert_wonder_preamble_to_wmi(params->max_preamble);
+
+	g_wt_ctx->tx_rate_cfg.nss = params->max_nss;
+	g_wt_ctx->tx_rate_cfg.mcs = params->max_mcs;
+	g_wt_ctx->tx_rate_cfg.ch_width =
+	__wlan_hdd_convert_wt_bandwidth_to_phy_ch_width(params->max_bw);
 }
 
 static
@@ -540,9 +564,15 @@ skip_mlo_check:
 		goto delete_pe_session;
 	}
 
-	ret = __wlan_hdd_wondertap_set_fixed_tx_rate(adapter, &params->tx_rate);
-	if (ret)
-		goto delete_pe_session;
+	if (!params->rate_adaptation_enable) {
+		ret = __wlan_hdd_wondertap_set_fixed_tx_rate(adapter,
+							     &params->tx_rate);
+		if (ret)
+			goto delete_pe_session;
+	} else {
+		__wlan_hdd_wondertap_set_tx_rate_mask(adapter,
+						      &params->tx_rate_mask);
+	}
 
 	sme_set_vdev_sw_retry(adapter->deflink->vdev_id,
 			      params->data_retry_limit,
@@ -628,6 +658,34 @@ stop_adapter:
 	hdd_stop_no_trans(adapter->dev);
 
 	return ret;
+}
+
+static void wlan_hdd_wondertap_peer_setup(struct hdd_context *hdd_ctx,
+					  struct hdd_wondertap_peer_setup *peer)
+{
+	int ret;
+	mac_handle_t mac_handle;
+	struct sir_passthru_peer_setup_msg req;
+
+	if (wlan_hdd_validate_vdev_id(peer->vdev_id))
+		return;
+
+	ret = wlan_hdd_validate_context(hdd_ctx);
+	if (ret)
+		return;
+
+	hdd_debug("vdev %d peer setup for " QDF_MAC_ADDR_FMT,
+		  peer->vdev_id,
+		  QDF_MAC_ADDR_REF(peer->peer_addr));
+	mac_handle = hdd_ctx->mac_handle;
+	qdf_mem_copy(req.peer_mac_addr.bytes, peer->peer_addr,
+		     QDF_MAC_ADDR_SIZE);
+	req.vdev_id = peer->vdev_id;
+	req.ch_width = g_wt_ctx->tx_rate_cfg.ch_width;
+	req.dot11mode = g_wt_ctx->tx_rate_cfg.dot11_mode;
+	req.gi_val = g_wt_ctx->tx_rate_cfg.gi_val;
+	req.nss = g_wt_ctx->tx_rate_cfg.nss;
+	sme_passthru_peer_setup(mac_handle, &req);
 }
 
 static inline QDF_STATUS
@@ -764,6 +822,8 @@ int wlan_hdd_wondertap_init(void **handle,
 	g_wt_ctx = wt_ctx;
 	mutex_unlock(&g_wt_ctx_mutex);
 
+	qdf_spinlock_create(&wt_ctx->peer_tbl_lock);
+
 	status = qdf_runtime_lock_init(&wt_ctx->wondertap_rtpm_lock);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		hdd_err("passthrough mode rtpm lock creation failed");
@@ -831,6 +891,7 @@ create_wake_lock_failed:
 	qdf_runtime_lock_deinit(&wt_ctx->wondertap_rtpm_lock);
 
 create_rtpm_lock_failed:
+	qdf_spinlock_destroy(&wt_ctx->peer_tbl_lock);
 	mutex_lock(&g_wt_ctx_mutex);
 	qdf_event_destroy(&wt_ctx->wondertap_vdev_event);
 	g_wt_ctx = NULL;
@@ -936,6 +997,7 @@ void wlan_hdd_wondertap_deinit(void *handle,
 			      WIFI_POWER_EVENT_WAKELOCK_PASSTHRU);
 	qdf_wake_lock_destroy(&wt_ctx->wondertap_wakelock);
 	qdf_runtime_lock_deinit(&wt_ctx->wondertap_rtpm_lock);
+	qdf_spinlock_destroy(&wt_ctx->peer_tbl_lock);
 
 	mutex_lock(&g_wt_ctx_mutex);
 	/*
@@ -1137,8 +1199,9 @@ wlan_hdd_wondertap_set_fixed_tx_rate(void *handle,
 		 params->preamble, params->bw, params->gi,
 		 params->nss, params->mcs);
 
-	if (!g_wt_ctx || handle != (void *)g_wt_ctx->magic) {
-		hdd_debug("Incorrect handle received - rejecting set_fixed_tx_rate");
+	if (!g_wt_ctx || handle != (void *)g_wt_ctx->magic ||
+	    g_wt_ctx->is_peer_create_enabled) {
+		hdd_debug("rejecting set_fixed_tx_rate");
 		return -EINVAL;
 	}
 
@@ -1182,7 +1245,42 @@ static int
 wlan_hdd_wondertap_set_tx_rate_mask(void *handle,
 			const qdf_wondertap_tx_rate_mask_params_t *params)
 {
-	return -EPERM;
+	struct hdd_context *hdd_ctx;
+	struct hdd_adapter *wt_adapter;
+	struct osif_vdev_sync *vdev_sync;
+	int errno;
+
+	hdd_info("set tx rate mask max params - preamble:%d bw:%d nss:%d  mcs:%d",
+		 params->max_preamble, params->max_bw, params->max_nss,
+		 params->max_mcs);
+
+	if (!g_wt_ctx || handle != (void *)g_wt_ctx->magic) {
+		hdd_debug("Incorrect handle received - rejecting set_tx_rate_mask");
+		return -EINVAL;
+	}
+
+	if (params->max_bw > WONDERTAP_RATE_BW_320 ||
+	    params->max_preamble > WONDERTAP_RATE_PREAMBLE_EHT ||
+	    !params->max_nss)
+		return -EINVAL;
+
+	hdd_ctx = g_wt_ctx->hdd_ctx;
+	wt_adapter = g_wt_ctx->wt_adapter;
+
+	errno = osif_vdev_sync_op_start(wt_adapter->dev, &vdev_sync);
+	if (errno)
+		return errno;
+
+	errno = wlan_hdd_validate_context(hdd_ctx);
+	if (errno)
+		goto stop_op;
+
+	__wlan_hdd_wondertap_set_tx_rate_mask(wt_adapter, params);
+
+stop_op:
+	osif_vdev_sync_op_stop(vdev_sync);
+
+	return errno;
 }
 
 /**
@@ -1201,7 +1299,6 @@ wlan_hdd_wondertap_get_capabilities(void *handle,
 {
 	struct hdd_context *hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
 	int ret;
-	struct wmi_unified *wmi_handle;
 
 	if (!hdd_ctx)
 		return -EBUSY;
@@ -1219,14 +1316,11 @@ wlan_hdd_wondertap_get_capabilities(void *handle,
 	features->bits.custom_data_retry_limit = 1;
 	features->bits.frame_type_filter = 1;
 	features->bits.sta_coexist = 1;
-	wmi_handle = get_wmi_unified_hdl_from_psoc(hdd_ctx->psoc);
-	if (wmi_handle)
-		features->bits.channel_hopping = wmi_service_enabled(wmi_handle,
-			wmi_service_passthru_vdev_chan_hop_schedule_support);
-	else
-		hdd_err("wmi_handle is NULL, CH hopping is not set");
-
 	features->maximum_channel_switch_time_us = 50000;
+
+	hdd_debug("passthru cap bitmap 0x%llx", hdd_ctx->passthru_cap_bitmap);
+	if (hdd_ctx->passthru_cap_bitmap & WLAN_HDD_PASSTHRU_CHAN_HOP_CAP_BIT)
+		features->bits.channel_hopping = 1;
 
 	return ret;
 }
@@ -1472,6 +1566,67 @@ void hdd_sme_passthrough_mode_callback(uint8_t vdev_id, bool is_up)
 		qdf_event_set(&g_wt_ctx->wondertap_vdev_event);
 
 	mutex_unlock(&g_wt_ctx_mutex);
+}
+
+bool hdd_passthru_is_peer_create_allowed(void)
+{
+	bool is_peer_create_allowed = false;
+
+	if (!g_wt_ctx || !g_wt_ctx->is_peer_create_enabled)
+		return is_peer_create_allowed;
+
+	qdf_spinlock_acquire(&g_wt_ctx->peer_tbl_lock);
+	is_peer_create_allowed = (g_wt_ctx->num_peers >=
+				  WLAN_PASSTHRU_MAX_PEER) ? false : true;
+	qdf_spinlock_release(&g_wt_ctx->peer_tbl_lock);
+
+	return is_peer_create_allowed;
+}
+
+void hdd_passthru_check_n_create_peer(struct qdf_mac_addr *peer_mac)
+{
+	struct passthru_peer_tbl_entry *peer_tbl;
+	struct hdd_wondertap_peer_setup params = {0};
+	bool trigger_peer_create = false;
+	uint8_t i;
+
+	if (!g_wt_ctx)
+		return;
+
+	qdf_spinlock_acquire(&g_wt_ctx->peer_tbl_lock);
+	peer_tbl = g_wt_ctx->peer_tbl;
+
+	for (i = 0; i < WLAN_PASSTHRU_MAX_PEER; i++) {
+		if (qdf_is_macaddr_zero(&peer_tbl[i].mac_addr)) {
+			trigger_peer_create = true;
+			break;
+		}
+
+		if (qdf_is_macaddr_equal(peer_mac,
+					 &peer_tbl[i].mac_addr) &&
+		    peer_tbl[i].peer_status != PASSTHRU_PEER_SETUP_NOT_DONE)
+			break;
+	}
+
+	if (!trigger_peer_create) {
+		qdf_spinlock_release(&g_wt_ctx->peer_tbl_lock);
+		return;
+	}
+
+	g_wt_ctx->num_peers++;
+	qdf_copy_macaddr(&peer_tbl[i].mac_addr, peer_mac);
+	peer_tbl[i].peer_status = PASSTHRU_PEER_SETUP_IN_PROGRESS;
+
+	hdd_debug("Trigger passthru peer create for " QDF_MAC_ADDR_FMT,
+		  QDF_MAC_ADDR_REF(peer_mac->bytes));
+
+	qdf_spinlock_release(&g_wt_ctx->peer_tbl_lock);
+
+	qdf_copy_macaddr((struct qdf_mac_addr *)&params.peer_addr,
+			 &peer_tbl[i].mac_addr);
+	params.vdev_id = g_wt_ctx->wt_adapter->deflink->vdev_id;
+
+	wlan_hdd_wondertap_peer_setup(g_wt_ctx->hdd_ctx, &params);
 }
 
 /**

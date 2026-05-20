@@ -95,6 +95,9 @@
 #define REASON_ROAM_LINK_SWITCH_ASSOC_VDEV_CHANGE   55
 #define REASON_VDEV_RESTART_FROM_HOST               56
 #define REASON_AGGRESSIVE_ROAM_ENABLED              57
+#define REASON_LOOKUP_THRESH_2P4GHZ_CHANGED         58
+#define REASON_LOOKUP_THRESH_5GHZ_CHANGED           59
+#define REASON_LOOKUP_THRESH_6GHZ_CHANGED           60
 
 #define FILS_MAX_KEYNAME_NAI_LENGTH WLAN_CM_FILS_MAX_KEYNAME_NAI_LENGTH
 #define WLAN_FILS_MAX_REALM_LEN WLAN_CM_FILS_MAX_REALM_LEN
@@ -381,6 +384,8 @@ struct rso_chan_info {
  * candidate AP's roam score to start roaming.
  * @reconnect_disallow_period: duration after which STA is allowed
  * to reconnect to the same BSSID sending DEAUTH/DISASSOC frames.
+ * @neighbor_lookup_threshold_5ghz: low rssi roaming threshold for 5Ghz band
+ * @neighbor_lookup_threshold_6ghz: low rssi roaming threshold for 6Ghz band
  */
 struct rso_cfg_params {
 	uint32_t neighbor_scan_period;
@@ -420,6 +425,8 @@ struct rso_cfg_params {
 	uint8_t roam_rssi_delta_6ghz_to_non_6ghz;
 	uint32_t min_roam_score_delta;
 	uint32_t reconnect_disallow_period;
+	uint8_t neighbor_lookup_threshold_5ghz;
+	uint8_t neighbor_lookup_threshold_6ghz;
 };
 
 /**
@@ -690,6 +697,8 @@ struct sae_roam_auth_map {
  * @roam_cfg_rt_params_enabled: Flag used to cache the status of if real time
  * roam control param values changed by vendor commands.The same shall be
  * returned whenever queried for roam_cfg_rt_params_enabled status.
+ * @roam_scan_scheme: Signifies whether roam scan is performed on neighbor
+ * report channels only
  */
 struct rso_config {
 #ifdef WLAN_FEATURE_HOST_ROAM
@@ -747,6 +756,7 @@ struct rso_config {
 	bool is_disable_btm;
 	bool is_aggressive_roaming_mode;
 	bool roam_cfg_rt_params_enabled;
+	uint32_t roam_scan_scheme;
 };
 
 /**
@@ -888,6 +898,9 @@ struct rso_config_params {
  * @ROAM_CONFIG_RT_PARAMS_ENABLED: Roam config RT params enabled
  * @MIN_ROAM_SCORE_DELTA: Min roam score delta value
  * @RECONNECT_DISALLOW_PERIOD: Reconnect disallow period value.
+ * @NEIGHBOUR_LOOKUP_THRESHOLD_5GHZ: lookup threshold for 5ghz band
+ * @NEIGHBOUR_LOOKUP_THRESHOLD_6GHZ: lookup threshold for 6ghz band
+ * @ROAM_SCAN_SCHEME: Value of partial roam scan policy
  */
 enum roam_cfg_param {
 	RSSI_CHANGE_THRESHOLD,
@@ -936,6 +949,9 @@ enum roam_cfg_param {
 	ROAM_CONFIG_RT_PARAMS_ENABLED,
 	MIN_ROAM_SCORE_DELTA,
 	RECONNECT_DISALLOW_PERIOD,
+	NEIGHBOUR_LOOKUP_THRESHOLD_5GHZ,
+	NEIGHBOUR_LOOKUP_THRESHOLD_6GHZ,
+	ROAM_SCAN_SCHEME,
 };
 
 /**
@@ -1998,6 +2014,8 @@ enum wlan_roam_offload_scan_rssi_flags {
  * @flags: Flags for roam scan RSSI threshold params
  * @bg_roam_scan_flag: To set bg_roam_scan flag
  *		       WMI_ROAM_BG_SCAN_FLAGS_2G_TO_5G_ONLY
+ * @rssi_thresh_5ghz: rssi threshold for 5Ghz band
+ * @rssi_thresh_6ghz: rssi threshold for 6Ghz band
  */
 struct wlan_roam_offload_scan_rssi_params {
 	int8_t rssi_thresh;
@@ -2031,6 +2049,8 @@ struct wlan_roam_offload_scan_rssi_params {
 	uint32_t rx_data_inactivity_time;
 	uint32_t flags;
 	bool bg_roam_scan_flag;
+	int8_t rssi_thresh_5ghz;
+	int8_t rssi_thresh_6ghz;
 };
 
 /**
@@ -2942,13 +2962,16 @@ struct wlan_cm_roam_tx_ops {
  * trigger partial frequency scans.
  * @ROAM_SCAN_FREQ_SCHEME_FULL_SCAN: Indicates the firmware to
  * trigger full frequency scans.
+ * @ROAM_SCAN_FREQ_SCHEME_NEIGHBOR_REPORT: Indicates fw to trigger partial scan
+ * on channels obtained from the neighbor report
  * @ROAM_SCAN_FREQ_SCHEME_NONE: Invalid scan mode
  */
 enum roam_scan_freq_scheme {
 	ROAM_SCAN_FREQ_SCHEME_NO_SCAN = 0,
 	ROAM_SCAN_FREQ_SCHEME_PARTIAL_SCAN = 1,
 	ROAM_SCAN_FREQ_SCHEME_FULL_SCAN = 2,
-	ROAM_SCAN_FREQ_SCHEME_NONE = 3,
+	ROAM_SCAN_FREQ_SCHEME_NEIGHBOR_REPORT = 3,
+	ROAM_SCAN_FREQ_SCHEME_NONE = 4,
 };
 
 #ifdef WLAN_VENDOR_HANDOFF_CONTROL
@@ -2957,10 +2980,14 @@ enum roam_scan_freq_scheme {
  * structure
  * @vendor_handoff_context: vendor handoff context
  * @req_in_progress: to check whether vendor handoff request in progress or not
+ * @pending_fetch: vendor handoff param fetch was deferred because an MLO
+ *   link switch was in progress on the assoc vdev. The fetch will be
+ *   triggered automatically when RSO is re-enabled after the link switch.
  */
 struct wlan_cm_vendor_handoff_param {
 	void *vendor_handoff_context;
 	bool req_in_progress;
+	bool pending_fetch;
 };
 #endif
 

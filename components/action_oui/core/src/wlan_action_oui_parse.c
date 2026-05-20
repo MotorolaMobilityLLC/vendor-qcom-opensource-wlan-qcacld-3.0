@@ -147,6 +147,7 @@ bool validate_and_convert_oui(uint8_t *token,
  * @token: data length string
  * @ext: pointer to container which holds hex value formed from input str
  * @action_token: next action to be parsed
+ * @action_id: action OUI ID
  *
  * This is an internal function invoked from action_oui_parse to validate
  * the data length string for action OUI inis, convert it to hex value and
@@ -158,9 +159,11 @@ bool validate_and_convert_oui(uint8_t *token,
 static bool
 validate_and_convert_data_length(uint8_t *token,
 				struct action_oui_extension *ext,
-				enum action_oui_token_type *action_token)
+				enum action_oui_token_type *action_token,
+				enum action_oui_id action_id)
 {
 	uint32_t token_len = qdf_str_len(token);
+	uint32_t max_data_length;
 	int ret;
 	uint8_t len = 0;
 
@@ -175,9 +178,15 @@ validate_and_convert_data_length(uint8_t *token,
 		return false;
 	}
 
-	if ((uint32_t)len > ACTION_OUI_MAX_DATA_LENGTH) {
+	/* Allow longer data length for dynamic action OUIs */
+	if (wlan_action_oui_is_dynamic(action_id))
+		max_data_length = ACTION_OUI_MAX_DATA_LENGTH_HOST_ONLY;
+	else
+		max_data_length = ACTION_OUI_MAX_DATA_LENGTH;
+
+	if ((uint32_t)len > max_data_length) {
 		action_oui_err("action OUI data len %d is more than %u",
-			       len, ACTION_OUI_MAX_DATA_LENGTH);
+			       len, max_data_length);
 		return false;
 	}
 
@@ -575,6 +584,9 @@ action_oui_extension_store(struct action_oui_psoc_priv *psoc_priv,
 {
 	struct action_oui_extension_priv *ext_priv;
 	uint32_t total_num, max_num, i;
+	bool is_action_id_dynamic;
+
+	is_action_id_dynamic = wlan_action_oui_is_dynamic(oui_priv->id);
 
 	max_num = wlan_action_oui_max_ext_num(oui_priv->id);
 
@@ -600,7 +612,9 @@ action_oui_extension_store(struct action_oui_psoc_priv *psoc_priv,
 		ext_priv->extension = ext[i];
 		qdf_list_insert_back(&oui_priv->extension_list,
 				     &ext_priv->item);
-		psoc_priv->total_extensions++;
+
+		if (!is_action_id_dynamic)
+			psoc_priv->total_extensions++;
 		wlan_action_oui_extension_dump(&ext[i]);
 	}
 
@@ -673,7 +687,8 @@ action_oui_parse(struct action_oui_psoc_priv *psoc_priv,
 
 		case ACTION_OUI_DATA_LENGTH_TOKEN:
 			valid = validate_and_convert_data_length(token, &ext,
-								&action_token);
+								&action_token,
+								action_id);
 			break;
 
 		case ACTION_OUI_DATA_TOKEN:
@@ -864,8 +879,39 @@ exit:
 	return status;
 }
 
+static bool action_oui_id_valid(struct wlan_objmgr_psoc *psoc,
+				enum action_oui_id action_id)
+{
+	enum action_oui_id active_action_id;
+
+	switch (action_id) {
+	case ACTION_OUI_ALLOW_NSS_GREATER_THAN_2:
+	case ACTION_OUI_DISALLOW_NSS_GREATER_THAN_2:
+
+		if (!wlan_is_nss_allowlist_denylist_config_supported(psoc)) {
+			action_oui_debug("WL/BL feature is not supported");
+			return false;
+		}
+
+		active_action_id = action_oui_get_active_action_id(
+					psoc,
+					ACTION_OUI_ARBITRATOR_TYPE_NSS);
+
+		if (active_action_id == ACTION_OUI_MAXIMUM_ID &&
+		    action_id == ACTION_OUI_ALLOW_NSS_GREATER_THAN_2)
+			return true;
+
+		if (active_action_id != action_id)
+			return false;
+
+		return true;
+	default:
+		return true;
+	}
+}
+
 QDF_STATUS action_oui_send(struct action_oui_psoc_priv *psoc_priv,
-			enum action_oui_id action_id)
+			   enum action_oui_id action_id)
 {
 	QDF_STATUS status;
 	struct action_oui_request *req;
@@ -885,6 +931,14 @@ QDF_STATUS action_oui_send(struct action_oui_psoc_priv *psoc_priv,
 	if (!psoc_priv->action_oui_enable) {
 		action_oui_debug("action_oui is not enable");
 		return QDF_STATUS_SUCCESS;
+	}
+
+	if (wlan_action_oui_is_dynamic(action_id)) {
+		if (!action_oui_id_valid(psoc_priv->psoc, action_id)) {
+			action_oui_debug("action_id %d is not valid",
+					 action_id);
+			return QDF_STATUS_SUCCESS;
+		}
 	}
 
 	extension_list = &oui_priv->extension_list;
@@ -909,8 +963,13 @@ QDF_STATUS action_oui_send(struct action_oui_psoc_priv *psoc_priv,
 	}
 
 	req->action_id = oui_priv->id;
+	req->is_action_oui_dynamic = wlan_action_oui_is_dynamic(action_id);
 	req->no_oui_extensions = no_oui_extensions;
-	req->total_no_oui_extensions = psoc_priv->max_extensions;
+	if (req->is_action_oui_dynamic)
+		req->total_no_oui_extensions = TOTAL_NO_OUI_EXT;
+	else
+		req->total_no_oui_extensions = psoc_priv->max_extensions;
+
 	req->is_action_oui_v2_enabled =
 		psoc_priv->is_action_oui_v2_enabled;
 
