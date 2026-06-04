@@ -2612,6 +2612,7 @@ static int wma_flush_complete_evt_handler(void *handle,
 	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
 	uint8_t *buf_ptr;
 	uint32_t reason_code;
+	enum log_event_type evt_type;
 
 	param_buf = (WMI_DEBUG_MESG_FLUSH_COMPLETE_EVENTID_param_tlvs *) event;
 	if (!param_buf) {
@@ -2704,9 +2705,13 @@ static int wma_flush_complete_evt_handler(void *handle,
 		return QDF_STATUS_SUCCESS;
 	} else if (reason_code && cds_is_log_report_in_progress() == false) {
 		/* Asynchronous flush event for fatal events */
-		status = cds_set_log_completion(WLAN_LOG_TYPE_FATAL,
-				WLAN_LOG_INDICATOR_FIRMWARE,
-				reason_code, false);
+		evt_type = (reason_code == WMI_DIAG_TRIGGER_DISCONNECT) ?
+			   WLAN_LOG_TYPE_NON_FATAL :
+			   WLAN_LOG_TYPE_FATAL;
+
+		status = cds_set_log_completion(evt_type,
+						WLAN_LOG_INDICATOR_FIRMWARE,
+						reason_code, false);
 		if (QDF_STATUS_SUCCESS != status) {
 			wma_err("Failed to set log trigger params");
 			return QDF_STATUS_E_FAILURE;
@@ -3664,6 +3669,42 @@ int wma_passthru_get_tsf_timer_resp_handler(ol_scn_t scn, uint8_t *event_buf,
 }
 
 static
+int wma_vdev_chan_hop_status_resp_handler(ol_scn_t scn, uint8_t *event_buf,
+					  uint32_t len)
+{
+	tp_wma_handle wma_handle = (tp_wma_handle)scn;
+	struct vdev_chan_hop_status_response response = {0};
+	QDF_STATUS status;
+
+	if (!scn || !event_buf) {
+		wma_err("scn: 0x%pK, data: 0x%pK", scn, event_buf);
+		return -EINVAL;
+	}
+
+	/* Use the WMI extract function to parse the event */
+	status = wmi_extract_vdev_chan_hop_status(wma_handle->wmi_handle,
+						  event_buf, &response);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		wma_err("Failed to extract channel hop status");
+		return -EINVAL;
+	}
+
+	wma_debug("Channel hop status: vdev_id=%d, num_slots=%d, hopping_request_tsf=%u, current_channel_index=%u",
+		  response.vdev_id, response.num_slots,
+		  response.hopping_request_tsf, response.current_channel_index);
+
+	if (wma_handle->chan_hop_status_cb)
+		wma_handle->chan_hop_status_cb
+			(wma_handle->chan_hop_status_cb_ctx,
+			 &response);
+
+	wma_handle->chan_hop_status_cb = NULL;
+	wma_handle->chan_hop_status_cb_ctx = NULL;
+
+	return 0;
+}
+
+static
 void wma_register_passthru_events(tp_wma_handle wma_handle)
 {
 	QDF_STATUS status;
@@ -3673,6 +3714,14 @@ void wma_register_passthru_events(tp_wma_handle wma_handle)
 					    wma_passthru_get_tsf_timer_resp_handler);
 	if (QDF_IS_STATUS_ERROR(status))
 		wma_err("Failed to register Passthru TSF resp event cb");
+
+	status =
+	wmi_unified_register_event(wma_handle->wmi_handle,
+				   wmi_vdev_chan_hop_status_report_event_id,
+				   wma_vdev_chan_hop_status_resp_handler);
+
+	if (QDF_IS_STATUS_ERROR(status))
+		wma_err("Failed to register chan hop status event cb");
 }
 #else
 static inline

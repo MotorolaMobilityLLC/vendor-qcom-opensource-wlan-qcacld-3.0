@@ -94,6 +94,7 @@
 #include "wlan_ll_sap_api.h"
 #include "wlan_wfa_tgt_if_tx_api.h"
 #include "wlan_cmn_ieee80211.h"
+#include "lim_utils.h"
 
 static QDF_STATUS init_sme_cmd_list(struct mac_context *mac);
 
@@ -7920,6 +7921,28 @@ sme_update_roam_scan_freq_list(mac_handle_t mac_handle, uint8_t vdev_id,
 {
 	struct mac_context *mac = MAC_CONTEXT(mac_handle);
 	struct cm_roam_values_copy src_config = {};
+	struct wlan_objmgr_vdev *vdev;
+	struct rso_config *rso_cfg;
+
+	vdev = wlan_objmgr_get_vdev_by_id_from_pdev(mac->pdev, vdev_id,
+						    WLAN_LEGACY_SME_ID);
+	if (!vdev) {
+		sme_err("vdev object is NULL for vdev %d", vdev_id);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	rso_cfg = wlan_cm_get_rso_config(vdev);
+	if (!rso_cfg) {
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_LEGACY_SME_ID);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	if (rso_cfg->roam_scan_scheme == ROAM_SCAN_FREQ_SCHEME_NEIGHBOR_REPORT) {
+		sme_err("Operation not allowed when roam scan is enabled");
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_LEGACY_SME_ID);
+		return QDF_STATUS_E_INVAL;
+	}
+	wlan_objmgr_vdev_release_ref(vdev, WLAN_LEGACY_SME_ID);
 
 	if (!sme_validate_freq_list(mac_handle, freq_list, num_chan)) {
 		sme_err("List contains invalid channel(s)");
@@ -11816,6 +11839,109 @@ void sme_notify_hw_mode_change(void)
 					QDF_MODULE_ID_PE, &msg);
 	if (QDF_IS_STATUS_ERROR(status))
 		sme_debug("Failed to send hw mode change %d", status);
+}
+
+static inline
+bool is_overlap(qdf_freq_t s1, qdf_freq_t e1, qdf_freq_t s2, qdf_freq_t e2)
+{
+	return QDF_MAX(s1, s2) <= QDF_MIN(e1, e2);
+}
+
+static
+bool sme_is_avoid_freq_overlap(struct pe_session *session,
+			       struct gvp_ctrl_params *gvp_data)
+{
+	const struct bonded_channel_freq *range;
+	qdf_freq_t curr_op_freq = 0, op_start_freq, op_end_freq, cfi_freq = 0;
+	uint16_t curr_bw, center_320 = 0;
+	qdf_freq_t avoid_start_freq = 0, avoid_end_freq = 0;
+
+	curr_op_freq = session->curr_op_freq;
+	curr_bw = wlan_reg_get_bw_value(session->ch_width);
+	cfi_freq = wlan_reg_compute_6g_center_freq_from_cfi(
+					session->ch_center_freq_seg1);
+	center_320 = (curr_bw == CH_WIDTH_320MHZ) ? cfi_freq : 0;
+	range = wlan_reg_get_bonded_chan_entry(curr_op_freq, curr_bw,
+					       center_320);
+	if (range) {
+		op_start_freq = range->start_freq;
+		op_end_freq = range->end_freq;
+	} else {
+		op_start_freq = curr_op_freq;
+		op_end_freq = op_start_freq;
+	}
+	avoid_start_freq = gvp_data->avoid_start_freq;
+	avoid_end_freq = gvp_data->avoid_end_freq;
+
+	return is_overlap(op_start_freq, op_end_freq, avoid_start_freq,
+			  avoid_end_freq);
+}
+
+int sme_set_gvp_oper_params(mac_handle_t mac_handle, uint8_t vdev_id,
+			    struct gvp_ctrl_params *gvp_data,
+			    uint8_t gvp_oper_control)
+{
+	struct mac_context *mac_ctx = MAC_CONTEXT(mac_handle);
+	struct pe_session *session = NULL;
+	qdf_freq_t curr_op_freq;
+	struct bss_description *bss_desc = NULL;
+	enum QDF_OPMODE opmode;
+
+	session = pe_find_session_by_vdev_id(mac_ctx, vdev_id);
+	if (!session) {
+		sme_err("session does not exist for vdev id: %d", vdev_id);
+		return -EINVAL;
+	}
+
+	curr_op_freq = session->curr_op_freq;
+	if (!wlan_reg_is_6ghz_chan_freq(curr_op_freq)) {
+		sme_debug("Op freq %d is not in 6GHz band, skip GVP operation",
+			  curr_op_freq);
+		return 0;
+	}
+
+	if (!gvp_data) {
+		sme_err("GVP data is NULL");
+		return -EIO;
+	}
+
+	if (session->lim_join_req)
+		bss_desc = &session->lim_join_req->bssDescription;
+
+	opmode = wlan_get_opmode_from_vdev_id(mac_ctx->pdev, vdev_id);
+
+	/* if EZ exit, set tx power = GVP */
+	if (gvp_data->ez_enter == 0) {
+		if (!gvp_data->gvp_tx_power)
+			gvp_data->gvp_tx_power = WLAN_DEF_GVP_EIRP_TX_POWER;
+		lim_set_tpc_power(mac_ctx, session, bss_desc, false,
+				  gvp_data->gvp_tx_power);
+		return 0;
+	}
+
+	/*
+	 * If EZ enter, set tx power to VLP if INI is set to 2 or if STA mode.
+	 * Else, check for no overlap and set tx power to GVP.
+	 */
+	if (gvp_data->ez_enter == 1) {
+		if (gvp_oper_control == 2 || opmode == QDF_STA_MODE) {
+			sme_debug("fallback to vlp");
+			lim_set_tpc_power(mac_ctx, session, bss_desc, true, 0);
+			return 0;
+		}
+
+		if (!sme_is_avoid_freq_overlap(session, gvp_data)) {
+			if (!gvp_data->gvp_tx_power)
+				gvp_data->gvp_tx_power =
+						WLAN_DEF_GVP_EIRP_TX_POWER;
+			sme_debug("No channel overlap, use EZ power: %d",
+				  gvp_data->gvp_tx_power);
+			lim_set_tpc_power(mac_ctx, session, bss_desc, false,
+					  gvp_data->gvp_tx_power);
+		}
+	}
+
+	return 0;
 }
 
 #ifdef WLAN_FEATURE_11AX

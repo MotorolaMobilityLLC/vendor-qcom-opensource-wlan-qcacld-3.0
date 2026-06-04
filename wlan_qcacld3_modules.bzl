@@ -1671,8 +1671,10 @@ _conditional_srcs = {
             "components/tdls/core/src/wlan_tdls_main.c",
             "components/tdls/core/src/wlan_tdls_mgmt.c",
             "components/tdls/core/src/wlan_tdls_peer.c",
+            "components/tdls/core/src/wlan_tdls_stats.c",
             "components/tdls/dispatcher/src/wlan_tdls_api.c",
             "components/tdls/dispatcher/src/wlan_tdls_cfg.c",
+            "components/tdls/dispatcher/src/wlan_tdls_stats_api.c",
             "components/tdls/dispatcher/src/wlan_tdls_tgt_api.c",
             "components/tdls/dispatcher/src/wlan_tdls_ucfg_api.c",
             "components/tdls/dispatcher/src/wlan_tdls_utils_api.c",
@@ -2909,7 +2911,8 @@ def _define_module_for_target_variant_chipset(target, variant, chipset):
             "//dataipa:include_headers",
             "//dataipa:{}_{}_ipam".format(target, variant),
         ]
-    elif target != "x1e80100" and target != "anorak" and target != "neo-la" and target != "seraph" and target != "autogvm" and target != "autoghgvm" and target != "hamoa" and target != "alor-le":
+
+    elif target != "x1e80100" and target != "anorak" and target != "neo-la" and target != "seraph" and target != "autogvm" and target != "autoghgvm" and target != "hamoa" and target != "alor-le" and target != "hamoa_la":
         deps = deps + [
             "//vendor/qcom/opensource/dataipa:include_headers",
             "//vendor/qcom/opensource/dataipa:{}_{}_ipam".format(target, variant),

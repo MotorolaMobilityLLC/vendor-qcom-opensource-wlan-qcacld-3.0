@@ -1940,7 +1940,9 @@ TDLS_OBJS := $(TDLS_DIR)/core/src/wlan_tdls_main.o \
        $(TDLS_DIR)/dispatcher/src/wlan_tdls_cfg.o \
        $(TDLS_DIR)/dispatcher/src/wlan_tdls_api.o \
        $(TDLS_OS_IF_SRC)/wlan_cfg80211_tdls.o \
-       $(TDLS_TARGET_IF_SRC)/target_if_tdls.o
+       $(TDLS_TARGET_IF_SRC)/target_if_tdls.o \
+       $(TDLS_DIR)/dispatcher/src/wlan_tdls_stats_api.o \
+       $(TDLS_DIR)/core/src/wlan_tdls_stats.o
 endif
 
 $(call add-wlan-objs,tdls,$(TDLS_OBJS))
@@ -3912,6 +3914,7 @@ ccflags-$(CONFIG_IPA_OUT_OF_TREE) += -I$(DATA_IPA_UAPI_INC)
 ccflags-$(CONFIG_WLAN_FEATURE_DP_BUS_BANDWIDTH) += -DWLAN_FEATURE_DP_BUS_BANDWIDTH
 ccflags-$(CONFIG_WLAN_FEATURE_PERIODIC_STA_STATS) += -DWLAN_FEATURE_PERIODIC_STA_STATS
 ccflags-$(CONFIG_WLAN_TX_POWERBOOST) += -DFEATURE_WLAN_TX_POWERBOOST
+ccflags-$(CONFIG_WLAN_PREDICTIVE_ROAMING) += -DFEATURE_WLAN_PREDICTIVE_ROAMING
 ccflags-$(CONFIG_QDF_WAKELOCK_DEBUG) += -DQDF_WAKE_LOCK_DEBUG
 ccflags-$(CONFIG_WLAN_TAS_SYSFS) += -DWLAN_TAS_SYSFS
 ccflags-$(CONFIG_WLAN_FEATURE_SNR_STATS) += -DFEATURE_SNR_STATS
@@ -4898,6 +4901,8 @@ ccflags-$(CONFIG_NDP_TX_BW_FLOW_CTRL) += -DNDP_TX_BW_FLOW_CTRL
 
 CONFIG_NUM_SOC_PERF_CLUSTER ?= 1
 ccflags-y += -DNUM_SOC_PERF_CLUSTER=$(CONFIG_NUM_SOC_PERF_CLUSTER)
+CONFIG_WLAN_MAX_CPUS ?= 8
+ccflags-y += -DWLAN_MAX_CPUS=$(CONFIG_WLAN_MAX_CPUS)
 
 ccflags-$(CONFIG_SOC_PERF_CLUSTER_FIRST) += -DSOC_PERF_CLUSTER_FIRST
 

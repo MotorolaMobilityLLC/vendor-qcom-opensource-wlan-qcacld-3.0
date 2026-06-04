@@ -26,12 +26,6 @@
  * Callers must include this header and link against the TDLS component
  * to deliver events to the SM.
  *
- * Two variants are provided:
- *   tdls_stats_sm_deliver_event()      - acquires the SM lock; use this
- *                                        from all external callers
- *   tdls_stats_sm_deliver_event_sync() - lock-free; use this only when
- *                                        the SM lock is already held
- *
  * Lock ordering: tdls_stats_sm_lock (outer) -> tdls_stats_db::lock (inner).
  */
 
@@ -39,46 +33,85 @@
 #define _WLAN_TDLS_STATS_API_H_
 
 #include <wlan_tdls_stats_public_structs.h>
+#include <wlan_objmgr_psoc_obj.h>
 
 /**
- * tdls_stats_sm_deliver_event_sync() - Deliver an event to the TDLS stats SM
- *                                      without acquiring the SM lock.
+ * wlan_tdls_stats_sm_deliver_event() - Deliver an event to the TDLS stats SM.
  * @stats_ctx: TDLS stats context
  * @event: Event id (enum tdls_stats_sm_evt)
  * @data_len: Length of event data in bytes
  * @data: Pointer to event-specific data
  *
- * Dispatches @event directly to the SM engine.  The caller is responsible
- * for holding @stats_ctx->sm.tdls_stats_sm_lock before invoking this
- * function.  Use tdls_stats_sm_deliver_event() when the lock is not
- * already held.
+ * Dispatcher entry point for all external callers (OS-IF, target_if).
+ * Delegates to the core tdls_stats_sm_deliver_event() which acquires the
+ * SM lock, dispatches the event, and releases the lock.
  *
  * Return: QDF_STATUS
  */
 QDF_STATUS
-tdls_stats_sm_deliver_event_sync(struct tdls_stats_context *stats_ctx,
+wlan_tdls_stats_sm_deliver_event(struct tdls_stats_context *stats_ctx,
 				 enum tdls_stats_sm_evt event,
 				 uint16_t data_len, void *data);
 
 /**
- * tdls_stats_sm_deliver_event() - Deliver an event to the TDLS stats SM
- *                                 with SM lock protection.
- * @stats_ctx: TDLS stats context
- * @event: Event id (enum tdls_stats_sm_evt)
- * @data_len: Length of event data in bytes
- * @data: Pointer to event-specific data
+ * wlan_tdls_stats_enable_cmd() - Dispatcher wrapper for the
+ *                                TDLS_STATS_ENABLE scheduler message handler.
+ * @stats_ctx: TDLS stats context obtained from the scheduler message bodyptr.
  *
- * Acquires @stats_ctx->sm.tdls_stats_sm_lock, dispatches @event to the
- * SM engine, then releases the lock.  This is the standard entry point
- * for all external callers (OS-IF, target_if).
- *
- * Do NOT call this function while already holding tdls_stats_sm_lock;
- * use tdls_stats_sm_deliver_event_sync() instead to avoid deadlock.
- *
- * Return: QDF_STATUS
+ * Return: None
  */
-QDF_STATUS tdls_stats_sm_deliver_event(struct tdls_stats_context *stats_ctx,
-				       enum tdls_stats_sm_evt event,
-				       uint16_t data_len, void *data);
+void wlan_tdls_stats_enable_cmd(struct tdls_stats_context *stats_ctx);
+
+/**
+ * wlan_tdls_get_tdls_stats() - Dispatcher API to handle a TDLS stats
+ *                              enable/disable request from the HDD layer.
+ * @psoc: PSOC object.
+ * @enable: true  -> enable TDLS stats forwarding (TDLS_STATS_EV_ENABLE)
+ *          false -> disable TDLS stats forwarding (TDLS_STATS_EV_DISABLE)
+ *
+ * Return: QDF_STATUS_SUCCESS on success, error code otherwise.
+ */
+QDF_STATUS wlan_tdls_get_tdls_stats(struct wlan_objmgr_psoc *psoc,
+				    bool enable);
+
+/**
+ * wlan_tdls_stats_notify_fw_cap() - Notify the TDLS stats SM that FW service
+ *                                   capability and INI have been finalised.
+ * @psoc: PSOC object.
+ *
+ * Called from hdd_update_tdls_config() after cfg_tdls_set_stats_enable() has
+ * written the combined (INI && FW-cap) value.  Delivers
+ * TDLS_STATS_EV_FW_CAP_UPDATED to the SM.  If the SM is in DISABLED state
+ * and tdls_stats_enable is now true, the cache DB is initialised and the SM
+ * transitions to INIT.
+ *
+ * Return: QDF_STATUS_SUCCESS on success, error code otherwise.
+ */
+QDF_STATUS wlan_tdls_stats_notify_fw_cap(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * wlan_tdls_stats_record_peers_teardown() - Dispatcher wrapper for the
+ *                                           unified TDLS teardown stats
+ *                                           recorder.
+ * @psoc:        PSOC object.
+ * @vdev_id:     Vdev ID of the STA session, or WLAN_UMAC_VDEV_ID_MAX to
+ *               record teardown for all connected peers regardless of vdev.
+ *               When WLAN_UMAC_VDEV_ID_MAX is passed, the TDLS link vdev is
+ *               used for the channel and session_id fields of the stats entry.
+ * @reason_code: Teardown reason to record for each peer.
+ *
+ * Covers two use cases:
+ *   1. Per-vdev (vdev_id != WLAN_UMAC_VDEV_ID_MAX): records teardown only for
+ *      peers whose session_id matches @vdev_id.
+ *   2. All-peers (vdev_id == WLAN_UMAC_VDEV_ID_MAX): records teardown for
+ *      every connected TDLS peer using the TDLS link vdev.  Use this for
+ *      concurrency-driven teardowns (e.g. SAP start, NAN enable).
+ *
+ * Return: None
+ */
+void wlan_tdls_stats_record_peers_teardown(
+				struct wlan_objmgr_psoc *psoc,
+				uint8_t vdev_id,
+				enum tdls_stats_reason_code reason_code);
 
 #endif /* _WLAN_TDLS_STATS_API_H_ */

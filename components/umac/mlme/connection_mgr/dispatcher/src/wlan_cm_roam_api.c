@@ -820,7 +820,7 @@ void wlan_cm_set_psk_pmk(struct wlan_objmgr_pdev *pdev,
 		qdf_mem_copy(rso_cfg->psk_pmk, psk_pmk, pmk_len);
 	rso_cfg->pmk_len = pmk_len;
 
-	mlme_debug("session PMK stored for next roaming: vdev_id:%d pmk_len:%d",
+	mlme_debug("session PMK updated: vdev_id:%d pmk_len:%d",
 		   vdev_id, pmk_len);
 	QDF_TRACE_HEX_DUMP(QDF_MODULE_ID_MLME, QDF_TRACE_LEVEL_DEBUG,
 			   rso_cfg->psk_pmk, WLAN_MAX_PMK_DUMP_BYTES);
@@ -1617,6 +1617,7 @@ wlan_cm_roam_cfg_set_value(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 			break;
 		dst_cfg->roam_inactive_data_packet_count = 0;
 		dst_cfg->roam_scan_inactivity_time = 0;
+		rso_cfg->roam_scan_scheme = ROAM_SCAN_FREQ_SCHEME_NONE;
 		if (mlme_obj->cfg.lfr.roam_scan_offload_enabled)
 			cm_roam_update_cfg(psoc, vdev_id,
 					   REASON_ROAM_CONTROL_CONFIG_ENABLED);
@@ -2919,7 +2920,6 @@ wlan_cm_get_mlo_associated_ch_info(struct wlan_objmgr_vdev *vdev,
 {
 	struct wlan_mlo_dev_context *mlo_dev_ctx;
 	struct wlan_mlo_sta *sta_ctx;
-	struct mlo_link_switch_context *link_ctx;
 	struct mlo_link_info *link_info;
 	uint8_t i;
 
@@ -2937,12 +2937,8 @@ wlan_cm_get_mlo_associated_ch_info(struct wlan_objmgr_vdev *vdev,
 		return;
 	}
 
-	link_ctx = mlo_dev_ctx->link_ctx;
-	if (!link_ctx)
-		return;
-
 	for (i = 0; i < WLAN_MAX_ML_BSS_LINKS; i++) {
-		link_info = &link_ctx->links_info[i];
+		link_info = &sta_ctx->links_info[i];
 
 		if (QDF_IS_STATUS_SUCCESS(
 			wlan_cm_process_mlo_link_info(vdev, link_info,

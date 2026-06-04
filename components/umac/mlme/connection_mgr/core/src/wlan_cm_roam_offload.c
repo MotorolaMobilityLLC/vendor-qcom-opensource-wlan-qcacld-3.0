@@ -1621,6 +1621,21 @@ cm_roam_fill_11w_params(struct wlan_objmgr_vdev *vdev,
 	}
 }
 
+#ifdef WLAN_FEATURE_11BN
+static void
+cm_update_uhr_score_params(struct scoring_param *req_score_params,
+			   struct weight_cfg *weight_config)
+{
+	req_score_params->uhr_caps_weightage =
+			weight_config->uhr_caps_weightage;
+}
+#else
+static void
+cm_update_uhr_score_params(struct scoring_param *req_score_params,
+			   struct weight_cfg *weight_config)
+{}
+#endif
+
 #ifdef WLAN_FEATURE_11BE_MLO
 static void
 cm_update_mlo_score_params(struct scoring_param *req_score_params,
@@ -1819,6 +1834,7 @@ static void cm_update_score_params(struct wlan_objmgr_psoc *psoc,
 		req_score_params->sta_sap_mcc_weightage = 0;
 
 	cm_update_mlo_score_params(req_score_params, weight_config);
+	cm_update_uhr_score_params(req_score_params, weight_config);
 
 	/* TODO: update scoring params corresponding to ML scoring */
 	req_score_params->bw_index_score =
@@ -2648,7 +2664,7 @@ static void cm_update_rso_freq_list_from_partner_link(
 	if (!wlan_vdev_mlme_is_mlo_vdev(vdev))
 		return;
 
-	mlo_link_info = &vdev->mlo_dev_ctx->link_ctx->links_info[0];
+	mlo_link_info = &vdev->mlo_dev_ctx->sta_ctx->links_info[0];
 	for (link_info_iter = 0; link_info_iter < WLAN_MAX_ML_BSS_LINKS;
 	     link_info_iter++, mlo_link_info++) {
 		if (qdf_is_macaddr_zero(&mlo_link_info->ap_link_addr) ||
@@ -3141,7 +3157,8 @@ void wlan_cm_append_assoc_ies(struct wlan_roam_scan_offload_params *rso_mode_cfg
 {
 	uint32_t curr_length = rso_mode_cfg->assoc_ie_length;
 
-	if ((MAC_MAX_ADD_IE_LENGTH - curr_length) < ie_len) {
+	if ((curr_length >= MAX_ASSOC_IE_LENGTH) ||
+	    ((MAX_ASSOC_IE_LENGTH - curr_length) < (ie_len + 2))) {
 		mlme_err("Appending IE id: %d failed", ie_id);
 		return;
 	}
@@ -7610,7 +7627,7 @@ bool cm_is_bssid_present_on_any_assoc_link(struct wlan_objmgr_vdev *vdev,
 		return qdf_is_macaddr_equal(bssid, &connected_bssid);
 	}
 
-	links_info = mlo_dev_ctx->link_ctx->links_info;
+	links_info = mlo_dev_ctx->sta_ctx->links_info;
 	for (i = 0; i < WLAN_MAX_ML_BSS_LINKS; i++) {
 		if (links_info[i].link_id == WLAN_INVALID_LINK_ID)
 			continue;
@@ -7707,6 +7724,10 @@ cm_send_roam_invoke_req(struct cnx_mgr *cm_ctx, struct cm_req *req)
 	}
 
 	roam_invoke_req->vdev_id = vdev_id;
+
+	if (req->roam_req.req.source == CM_ROAMING_STA_SAP_MCC)
+		roam_invoke_req->skip_full_scan = true;
+
 	if (roam_req->req.forced_roaming) {
 		roam_invoke_req->forced_roaming = true;
 		goto send_cmd;
@@ -8297,8 +8318,14 @@ cm_roam_mgmt_frame_event(struct wlan_objmgr_vdev *vdev,
 		 * BIT 0: 2 GHz link
 		 * BIT 1: 5 GHz link
 		 * BIT 2: 6 GHz link
+		 * Populate MLO log params only for assoc/reassoc frames,
+		 * skip for auth frames.
 		 */
-		if (frame_data->band) {
+		if (frame_data->band &&
+		    (frame_data->subtype == MGMT_SUBTYPE_ASSOC_REQ ||
+		     frame_data->subtype == MGMT_SUBTYPE_ASSOC_RESP ||
+		     frame_data->subtype == MGMT_SUBTYPE_REASSOC_REQ ||
+		     frame_data->subtype == MGMT_SUBTYPE_REASSOC_RESP)) {
 			is_mlo = true;
 			status =
 			wlan_populate_roam_mld_log_param(vdev,

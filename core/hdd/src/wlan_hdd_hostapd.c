@@ -2574,7 +2574,8 @@ hdd_sap_is_recv_assoc_link(struct wlan_objmgr_psoc *psoc, uint8_t *peer_mac)
 }
 #endif
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 21))
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 21) && \
+	LINUX_VERSION_CODE < KERNEL_VERSION(6, 19, 0))
 static QDF_STATUS
 wlan_hdd_cfg80211_new_sta(struct hdd_adapter *adapter,
 			  const u8 *mac, struct station_info *sinfo)
@@ -8255,6 +8256,7 @@ int wlan_hdd_cfg80211_start_bss(struct wlan_hdd_link_info *link_info,
 	struct qdf_mac_addr *link_mac;
 	bool twt_resp = false;
 	uint32_t band_mask;
+	bool dfs_master_capable;
 	hdd_enter();
 
 	ret = wlan_hdd_validate_context(hdd_ctx);
@@ -8453,6 +8455,24 @@ int wlan_hdd_cfg80211_start_bss(struct wlan_hdd_link_info *link_info,
 								    config->chan_freq)) {
 		hdd_err("No SAP start on DFS channel");
 		ret = -EOPNOTSUPP;
+		goto error;
+	}
+
+	status = ucfg_mlme_get_dfs_master_capability(hdd_ctx->psoc,
+						     &dfs_master_capable);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_err("Failed to get dfs master capable");
+		ret = -EINVAL;
+		goto error;
+	}
+
+	if (!dfs_master_capable &&
+	    policy_mgr_is_bonded_chan_dfs(hdd_ctx->psoc,
+					  config->ch_width_orig,
+					  config->ch_params.mhz_freq_seg1,
+					  config->chan_freq)) {
+		hdd_err("Failed to bringup SAP; Atleast one bonded channel is DFS");
+		ret = -EINVAL;
 		goto error;
 	}
 

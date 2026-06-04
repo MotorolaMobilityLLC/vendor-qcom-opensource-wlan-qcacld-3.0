@@ -674,6 +674,7 @@ lim_send_probe_rsp_mgmt_frame(struct mac_context *mac_ctx,
 	tDot11fIEtransmit_power_env *transmit_power_env = NULL;
 	uint16_t num_transmit_power_env = 0;
 	uint16_t uhr_op_ie_len = 0, uhr_cap_ie_len = 0;
+	bool set_gvp_tx_power = false;
 
 	/* We don't answer requests in this case*/
 	if (ANI_DRIVER_TYPE(mac_ctx) == QDF_DRIVER_TYPE_MFG)
@@ -800,12 +801,15 @@ lim_send_probe_rsp_mgmt_frame(struct mac_context *mac_ctx,
 		if (!transmit_power_env)
 			goto err_ret;
 
+		if (wlan_mlme_get_gvp_op_control(mac_ctx->psoc) &&
+		    wlan_reg_is_6ghz_chan_freq(pe_session->curr_op_freq))
+			set_gvp_tx_power = true;
 		populate_dot11f_tx_power_env(mac_ctx, pe_session,
 					     transmit_power_env,
 					     pe_session->ch_width,
 					     pe_session->curr_op_freq,
 					     &num_transmit_power_env,
-					     false);
+					     false, set_gvp_tx_power);
 		tpe_ie_len = lim_get_tpe_ie_length(pe_session->ch_width,
 						   transmit_power_env,
 						   num_transmit_power_env);
@@ -3554,6 +3558,12 @@ lim_send_assoc_req_mgmt_frame(struct mac_context *mac_ctx,
 	    pe_session->vhtCapabilityPresentInBeacon) {
 		populate_dot11f_vht_caps(mac_ctx, pe_session, &frm->VHTCaps);
 		vht_enabled = true;
+
+		if (pe_session->cap_rx_nss >= 4) {
+			frm->VHTCaps.suBeamformeeCap = 0;
+			frm->VHTCaps.muBeamformeeCap = 0;
+		}
+
 		if (pe_session->gLimOperatingMode.present &&
 		    pe_session->ap_ch_width == CH_WIDTH_20MHZ &&
 		    frm->VHTCaps.present &&
@@ -9120,7 +9130,7 @@ lim_handle_sae_auth_retry(struct mac_context *mac_ctx, uint8_t vdev_id,
 	    (session->opmode != QDF_P2P_CLIENT_MODE))
 		return;
 
-	if (session->limMlmState == eLIM_MLM_WT_SAE_AUTH_STATE)
+	if (session->limMlmState == eLIM_MLM_WT_EXTERNAL_AUTH_STATE)
 		wlan_mlme_get_sae_auth_retry_count(mac_ctx->psoc, &retry_count);
 	else
 		wlan_mlme_get_sae_roam_auth_retry_count(mac_ctx->psoc,

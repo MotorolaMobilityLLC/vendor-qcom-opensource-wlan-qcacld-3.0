@@ -1108,6 +1108,7 @@ struct ap_profile {
  * individually manage the calculated scores for candidates in 5 GHz band
  * @band_6g_weightage: 6 GHz band weight value in percentage used to
  * individually manage the calculated scores for candidates in 6 GHz band
+ * @uhr_caps_weightage: UHR caps weightage out of total score in %
  */
 struct scoring_param {
 	uint32_t disable_bitmap;
@@ -1145,6 +1146,9 @@ struct scoring_param {
 	uint32_t band_2g_weightage;
 	uint32_t band_5g_weightage;
 	uint32_t band_6g_weightage;
+#ifdef WLAN_FEATURE_11BN
+	uint8_t uhr_caps_weightage;
+#endif
 };
 
 /**
@@ -2577,6 +2581,7 @@ struct set_pcl_req {
  * @frame_buf: buffer containing probe response or beacon
  * @is_same_bssid: flag to indicate if roaming is requested for same bssid
  * @forced_roaming: Roam to any bssid in any ch (here bssid & ch is not given)
+ * @skip_full_scan: skip full scan fallback when cache scan finds no candidate
  */
 struct roam_invoke_req {
 	uint8_t vdev_id;
@@ -2586,6 +2591,7 @@ struct roam_invoke_req {
 	uint8_t *frame_buf;
 	uint8_t is_same_bssid;
 	bool forced_roaming;
+	bool skip_full_scan;
 };
 
 /**

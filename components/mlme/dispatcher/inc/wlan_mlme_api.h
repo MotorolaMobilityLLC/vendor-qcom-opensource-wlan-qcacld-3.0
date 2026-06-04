@@ -4736,6 +4736,14 @@ mlme_is_twt_enabled(struct wlan_objmgr_psoc *psoc)
 bool wlan_mlme_skip_tpe(struct wlan_objmgr_psoc *psoc);
 
 /**
+ * wlan_mlme_get_gvp_op_control() - Get GVP operation control preference
+ * @psoc: pointer to psoc object
+ *
+ * Return: 1 if channel change required, 2 if fallback to VLP, 0 if GVP disabled
+ */
+uint8_t wlan_mlme_get_gvp_op_control(struct wlan_objmgr_psoc *psoc);
+
+/**
  * wlan_mlme_is_data_stall_recovery_fw_supported() - Check if data stall
  * recovery is supported by fw
  * @psoc: pointer to psoc object
@@ -6288,4 +6296,26 @@ QDF_STATUS wlan_mlme_set_p2p_gc_keep_awake_during_noa(struct wlan_objmgr_psoc *p
 void wlan_mlme_determine_allowed_nss(struct wlan_objmgr_psoc *psoc,
 				     struct action_oui_search_attr *attr,
 				     uint8_t *tx_nss, uint8_t *rx_nss);
+
+/**
+ * mlme_vdev_create_wakelocks() - Create MLME wake locks for a vdev
+ * @vdev: pointer to vdev object
+ *
+ * Must be called from hdd_vdev_create after sme_vdev_create succeeds, on the
+ * caller (binder) thread. Keeps wake lock lifecycle tied to HDD vdev open/close
+ * rather than the MLME vdev object, so qdf_wake_lock_destroy (which calls
+ * synchronize_srcu) never runs on the scheduler thread.
+ */
+void mlme_vdev_create_wakelocks(struct wlan_objmgr_vdev *vdev);
+
+/**
+ * mlme_vdev_release_wakelocks() - Destroy MLME wake locks for a vdev
+ * @vdev: pointer to vdev object
+ *
+ * Must be called from hdd_vdev_destroy before wlan_objmgr_vdev_release_ref,
+ * while the caller (binder) thread still holds the HDD vdev reference. Calling
+ * synchronize_srcu here is safe; calling it on the scheduler thread is not.
+ */
+void mlme_vdev_release_wakelocks(struct wlan_objmgr_vdev *vdev);
+
 #endif /* _WLAN_MLME_API_H_ */
