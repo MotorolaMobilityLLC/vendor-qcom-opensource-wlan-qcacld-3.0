@@ -32485,7 +32485,7 @@ static int __wlan_hdd_cfg80211_add_key(struct wiphy *wiphy,
 #ifdef CFG80211_KEY_INSTALL_SUPPORT_ON_WDEV
 #if defined(CFG80211_PD_SUPPORT) && defined(WLAN_FEATURE_RTT_11AZ_SUPPORT)
 QDF_STATUS
-wlan_hdd_cfg80211_create_pmsr_peer(struct wlan_objmgr_psoc *psoc,
+static wlan_hdd_cfg80211_create_pmsr_peer(struct wlan_objmgr_psoc *psoc,
 				   struct wlan_objmgr_vdev *vdev,
 				   struct qdf_mac_addr *peer_mac_addr)
 {
