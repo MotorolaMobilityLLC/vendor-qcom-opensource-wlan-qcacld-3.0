@@ -876,6 +876,10 @@ static int __hdd_hostapd_set_mac_address(struct net_device *dev, void *addr)
 
 	hdd_set_mld_address(adapter, &mac_addr);
 
+	if (!qdf_atomic_test_bit(SOFTAP_ADD_INTF_LINK,
+				 adapter->deflink->link_flags))
+		qdf_copy_macaddr(&adapter->deflink->link_addr, &mac_addr);
+
 	/* Currently for SL-ML-SAP use same MAC for both MLD and link */
 	hdd_update_dynamic_mac(hdd_ctx, &adapter->mac_addr, &mac_addr);
 	ucfg_dp_update_intf_mac(hdd_ctx->psoc, &adapter->mac_addr, &mac_addr,
@@ -1205,8 +1209,6 @@ static void hdd_chan_change_notify_update(struct wlan_hdd_link_info *link_info)
 
 	vdev_id = wlan_vdev_get_id(vdev);
 
-	wlan_twt_concurrency_update(adapter->hdd_ctx);
-
 	if (hdd_adapter_is_link_adapter(adapter)) {
 		hdd_debug("replace link adapter dev with ml adapter dev");
 		assoc_adapter = hdd_adapter_get_mlo_adapter_from_link(adapter);
@@ -1231,6 +1233,8 @@ static void hdd_chan_change_notify_update(struct wlan_hdd_link_info *link_info)
 		hdd_debug("Vdev %d is not connected", vdev_id);
 		goto exit;
 	}
+
+	wlan_twt_concurrency_update(adapter->hdd_ctx);
 
 	if (wlan_vdev_mlme_is_mlo_vdev(vdev))
 		link_id = wlan_vdev_get_link_id(vdev);

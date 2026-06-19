@@ -73,7 +73,6 @@
 #include <wlan_dlm_api.h>
 #include <lim_assoc_utils.h>
 #include "wlan_mlme_ucfg_api.h"
-#include "nan_ucfg_api.h"
 #include "wlan_twt_ucfg_ext_cfg.h"
 #ifdef WLAN_FEATURE_11BE
 #include "wma_eht.h"
@@ -94,6 +93,7 @@
 #include "wlan_twt_cfg_ext_api.h"
 #include "wlan_dnw_api.h"
 
+#ifdef WLAN_FEATURE_11AX
 enum phy_ch_width
 lim_get_he_max_ch_width(tDot11fIEhe_cap *he_cap, struct pe_session *session)
 {
@@ -219,6 +219,7 @@ lim_get_he_max_ch_width(tDot11fIEhe_cap *he_cap, struct pe_session *session)
 out:
 	return ap_max_ch_width;
 }
+#endif /* WLAN_FEATURE_11AX */
 
 /** -------------------------------------------------------------
    \fn lim_delete_dialogue_token_list
@@ -6052,6 +6053,7 @@ static void lim_populate_mcs_set_vht_per_vdev(struct mac_context *mac_ctx,
 		tSirMacVHTRxSupDataRateInfo    vht_rx_supp_rate;
 		tSirMacVHTTxSupDataRateInfo    vht_tx_supp_rate;
 	} u_vht_data_rate_info;
+	enum phy_ch_width ch_width = CH_WIDTH_80MHZ;
 
 	struct wlan_objmgr_vdev *vdev =
 			wlan_objmgr_get_vdev_by_id_from_psoc(mac_ctx->psoc,
@@ -6071,19 +6073,26 @@ static void lim_populate_mcs_set_vht_per_vdev(struct mac_context *mac_ctx,
 		goto end;
 	}
 
+	/* Symmetrize to max so the higher capability is not lost */
+	tx_nss = QDF_MAX(tx_nss, rx_nss);
+	rx_nss = tx_nss;
+
 	vht_mcs = (tSirVhtMcsInfo *)&vht_caps[2 +
 					sizeof(tSirMacVHTCapabilityInfo)];
 	/* Populate VHT MCS Information */
+	ch_width = (((tSirMacVHTCapabilityInfo *)(&vht_caps[2]))->supportedChannelWidthSet
+			>= VHT_CAP_160_SUPP) ? CH_WIDTH_160MHZ : CH_WIDTH_80MHZ;
+
 	vht_mcs->txMcsMap |= VHT_DISABLE_MCS_OVER_NSS(tx_nss);
 	u_vht_data_rate_info.u_value = vht_mcs->txHighest;
 	u_vht_data_rate_info.vht_tx_supp_rate.txSupDataRate =
-		VHT_GET_DATARATE_FOR_NSS_AND_GI(tx_nss, true);
+		VHT_GET_DATARATE_FOR_NSS_AND_GI(ch_width, tx_nss, true);
 	vht_mcs->txHighest = u_vht_data_rate_info.u_value;
 
 	vht_mcs->rxMcsMap |= VHT_DISABLE_MCS_OVER_NSS(rx_nss);
 	u_vht_data_rate_info.u_value = vht_mcs->rxHighest;
 	u_vht_data_rate_info.vht_rx_supp_rate.rxSupDataRate =
-		VHT_GET_DATARATE_FOR_NSS_AND_GI(rx_nss, true);
+		VHT_GET_DATARATE_FOR_NSS_AND_GI(ch_width, rx_nss, true);
 	vht_mcs->rxHighest = u_vht_data_rate_info.u_value;
 
 end:
@@ -6137,7 +6146,7 @@ static QDF_STATUS lim_send_ht_caps_ie(struct mac_context *mac_ctx,
 					 NSS_CHAINS_BAND_2GHZ);
 
 	nan_beamforming_supported =
-		ucfg_nan_is_beamforming_supported(mac_ctx->psoc);
+		wlan_nan_is_beamforming_supported(mac_ctx->psoc);
 	if (device_mode == QDF_NDI_MODE && !nan_beamforming_supported) {
 		p_ht_cap->txBF = 0;
 		p_ht_cap->implicitTxBF = 0;
@@ -6205,7 +6214,7 @@ static QDF_STATUS lim_send_vht_caps_ie(struct mac_context *mac_ctx,
 					  NSS_CHAINS_BAND_5GHZ);
 
 	nan_beamforming_supported =
-		ucfg_nan_is_beamforming_supported(mac_ctx->psoc);
+		wlan_nan_is_beamforming_supported(mac_ctx->psoc);
 	if (device_mode == QDF_NDI_MODE && !nan_beamforming_supported) {
 		p_vht_cap->muBeamformeeCap = 0;
 		p_vht_cap->muBeamformerCap = 0;
@@ -6448,7 +6457,7 @@ lim_get_bw_for_mcs_set(struct mac_context *mac_ctx,
 	    session->opmode == QDF_P2P_CLIENT_MODE) {
 		bw = wlan_get_bw_for_mcs_set(ch_width, dot11_mode,
 					     mac_ctx->pdev,
-					     session->curr_op_freq);
+					     session->curr_op_freq, 0);
 	} else if ((session->opmode == QDF_SAP_MODE ||
 		    session->opmode == QDF_P2P_GO_MODE) &&
 		   (ch_width != session->ch_width) &&
@@ -8441,6 +8450,7 @@ void lim_set_he_caps(struct mac_context *mac, uint8_t *ie_start,
 
 	wlan_mlme_set_he_mcsset_for_nss(mac->mlme_cfg, &dot11_cap,
 					tx_nss, rx_nss);
+	wlan_mlme_sym_he_mcsset_for_nss(&dot11_cap, tx_nss, rx_nss);
 
 	lim_log_he_cap(mac, &dot11_cap);
 	ie = wlan_get_ext_ie_ptr_from_ext_id(HE_CAP_OUI_TYPE,
@@ -8655,7 +8665,7 @@ QDF_STATUS lim_send_he_caps_ie(struct mac_context *mac_ctx,
 	he_cap = (struct he_capability_info *) (&he_caps[2 + HE_CAP_OUI_SIZE]);
 
 	nan_beamforming_supported =
-		ucfg_nan_is_beamforming_supported(mac_ctx->psoc);
+		wlan_nan_is_beamforming_supported(mac_ctx->psoc);
 	if (device_mode == QDF_NDI_MODE && !nan_beamforming_supported) {
 		he_cap->su_beamformee = 0;
 		he_cap->su_beamformer = 0;
@@ -9910,7 +9920,10 @@ void lim_update_passthru_config(struct mac_context *mac,
 		return;
 	}
 	add_sta_params->eht_capable = 0;
-	add_sta_params->he_capable = 0;
+	add_sta_params->he_capable = sta_ds->mlmStaContext.he_capable;
+	if (add_sta_params->he_capable)
+		qdf_mem_copy(&add_sta_params->he_config, &sta_ds->he_config,
+			     sizeof(add_sta_params->he_config));
 	add_sta_params->ht_caps = (*(uint16_t *)&session_entry->ht_config);
 	add_sta_params->vht_caps = session_entry->vht_config.caps;
 	pe_debug("passthru eht_capable: %d", add_sta_params->eht_capable);
@@ -10068,7 +10081,9 @@ void lim_set_eht_caps(struct mac_context *mac,
 	}
 
 	populate_dot11f_eht_caps_by_band(mac, is_band_2g, &dot11_cap, NULL);
-	wlan_mlme_set_eht_mcsset_for_nss(&dot11_cap, tx_nss, rx_nss);
+	wlan_mlme_set_eht_mcsset_for_nss(&dot11_cap,
+					 QDF_MAX(tx_nss, rx_nss),
+					 QDF_MAX(tx_nss, rx_nss));
 	lim_revise_eht_caps_per_band(mac, band, &dot11_cap);
 	populate_dot11f_he_caps_by_band(mac, is_band_2g, &dot11_he_cap,
 					vdev_id);
@@ -13009,9 +13024,19 @@ QDF_STATUS lim_get_6g_power_type_with_bw(
 	struct mac_context *mac,
 	struct pe_session *session,
 	qdf_freq_t chan_freq,
-	enum reg_6g_ap_type *power_type_6g)
+	enum reg_6g_ap_type *power_type_6g,
+	bool bw_update_allowed)
 {
+	static const enum phy_ch_width downgrade_bws[] = {
+		CH_WIDTH_160MHZ,
+		CH_WIDTH_80MHZ,
+		CH_WIDTH_40MHZ,
+		CH_WIDTH_20MHZ,
+	};
 	qdf_freq_t center_320 = 0;
+	QDF_STATUS status;
+	uint16_t orig_bw_mhz;
+	int i;
 
 	if (session->ch_center_freq_seg1 &&
 	    session->ch_width == CH_WIDTH_320MHZ)
@@ -13019,13 +13044,51 @@ QDF_STATUS lim_get_6g_power_type_with_bw(
 			mac->pdev, session->ch_center_freq_seg1,
 			BIT(REG_BAND_6G));
 
-	return wlan_reg_get_best_6g_power_type_for_bw(
+	status = wlan_reg_get_best_6g_power_type_for_bw(
 		mac->psoc, mac->pdev,
 		power_type_6g,
 		session->ap_defined_power_type_6g,
 		chan_freq,
 		center_320,
 		session->ch_width);
+	if (QDF_IS_STATUS_SUCCESS(status))
+		return status;
+
+	if (!bw_update_allowed)
+		return status; /* caller does not permit BW change */
+
+	/* Not all bonded channels support the required power type at the
+	 * negotiated bandwidth. Try progressively narrower bandwidths so
+	 * the connection can succeed instead of being rejected.
+	 */
+	orig_bw_mhz = wlan_reg_get_bw_value(session->ch_width);
+	if (!orig_bw_mhz) {
+		pe_err("invalid channel width %d", session->ch_width);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	for (i = 0; i < QDF_ARRAY_SIZE(downgrade_bws); i++) {
+		if (wlan_reg_get_bw_value(downgrade_bws[i]) >= orig_bw_mhz)
+			continue;
+
+		status = wlan_reg_get_best_6g_power_type_for_bw(
+			mac->psoc, mac->pdev,
+			power_type_6g,
+			session->ap_defined_power_type_6g,
+			chan_freq,
+			0,
+			downgrade_bws[i]);
+		if (QDF_IS_STATUS_SUCCESS(status)) {
+			pe_debug("BW downgraded %d -> %d MHz",
+				 orig_bw_mhz,
+				 wlan_reg_get_bw_value(downgrade_bws[i]));
+			session->ch_width = downgrade_bws[i];
+			session->ch_center_freq_seg1 = 0;
+			return status;
+		}
+	}
+
+	return QDF_STATUS_E_INVAL;
 }
 
 void
@@ -13056,7 +13119,8 @@ lim_update_tx_pwr_on_ctry_change_cb(uint8_t vdev_id)
 					mac_ctx,
 					session,
 					session->curr_op_freq,
-					&power_type_6g);
+					&power_type_6g,
+					false);
 	if ((QDF_IS_STATUS_ERROR(status))) {
 		if (lim_is_sb_disconnect_allowed(session)) {
 			pe_err("No power type found for connection frequency, trigger DISCONNECT");
@@ -13114,7 +13178,8 @@ lim_recompute_sta_cli_tpc(struct mac_context *mac,
 					mac,
 					session,
 					session->curr_op_freq,
-					&power_type_6g);
+					&power_type_6g,
+					false);
 	if (QDF_IS_STATUS_ERROR(status))
 		return;
 

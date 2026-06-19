@@ -1590,7 +1590,8 @@ enum phy_ch_width wlan_mlme_get_max_bw(void)
 enum phy_ch_width wlan_get_bw_for_mcs_set(enum phy_ch_width ch_width,
 					  enum mlme_dot11_mode dot11_mode,
 					  struct wlan_objmgr_pdev *pdev,
-					  uint32_t freq)
+					  uint32_t freq,
+					  uint16_t punct_bitmap)
 {
 	enum phy_ch_width mcs_bw, max_ch_width;
 	enum phy_ch_width dot_11_bw = CH_WIDTH_20MHZ;
@@ -1625,6 +1626,13 @@ enum phy_ch_width wlan_get_bw_for_mcs_set(enum phy_ch_width ch_width,
 		ch_width = mcs_bw;
 
 	ch_params.ch_width = ch_width;
+	/*
+	 * Pass the operating puncture bitmap so the regulatory channel width
+	 * derivation treats statically-punctured subchannels as intentionally
+	 * punctured (not disabled), preventing incorrect bandwidth downgrade
+	 * for EHT SAP peers operating with a non-zero puncture pattern.
+	 */
+	wlan_reg_set_input_punc_bitmap(&ch_params, punct_bitmap);
 	wlan_reg_set_channel_params_for_pwrmode(pdev, freq,
 						0, &ch_params,
 						REG_CURRENT_PWR_MODE);
@@ -4645,6 +4653,16 @@ wlan_mlme_is_dual_sap_sta_enabled(struct wlan_objmgr_psoc *psoc)
 	return mlme_obj->cfg.sap_cfg.is_dual_sap_sta_enable;
 }
 
+bool wlan_mlme_get_mlo_sap_mcst_ie_support(struct wlan_objmgr_psoc *psoc)
+{
+	struct wlan_mlme_psoc_ext_obj *mlme_obj;
+
+	mlme_obj = mlme_get_psoc_ext_obj(psoc);
+	if (!mlme_obj)
+		return false;
+
+	return mlme_obj->cfg.sap_cfg.mlo_sap_mcst_ie_support;
+}
 #endif
 
 QDF_STATUS
@@ -8091,8 +8109,6 @@ wlan_mlme_get_ch_width_from_phymode(enum wlan_phymode phy_mode)
 	else
 		ch_width = CH_WIDTH_20MHZ;
 
-	mlme_legacy_debug("phymode: %d, ch_width: %d ", phy_mode, ch_width);
-
 	return ch_width;
 }
 
@@ -8561,7 +8577,11 @@ static QDF_STATUS wlan_mlme_update_ch_width(struct wlan_objmgr_vdev *vdev,
 						sec_2g_freq, &ch_params,
 						REG_CURRENT_PWR_MODE);
 
-	des_chan->ch_width = ch_width;
+	if (ch_width != ch_params.ch_width)
+		mlme_warn("vdev %d: ch_width %d->%d freq %d sec %d",
+			  vdev_id, ch_width, ch_params.ch_width,
+			  curr_op_freq, sec_2g_freq);
+	des_chan->ch_width = ch_params.ch_width;
 	des_chan->ch_freq_seg1 = ch_params.center_freq_seg0;
 	des_chan->ch_freq_seg2 = ch_params.center_freq_seg1;
 	des_chan->ch_cfreq1 = ch_params.mhz_freq_seg0;
@@ -8880,7 +8900,8 @@ wlan_mlme_send_ch_width_update_with_notify(struct wlan_objmgr_psoc *psoc,
 		return status;
 	}
 
-	wmi_chan_width = target_if_phy_ch_width_to_wmi_chan_width(ch_width);
+	wmi_chan_width = target_if_phy_ch_width_to_wmi_chan_width(
+						des_chan->ch_width);
 
 	/* update ch width to fw */
 	status = wlan_mlme_update_vdev_chwidth_with_notify(psoc, vdev, vdev_id,

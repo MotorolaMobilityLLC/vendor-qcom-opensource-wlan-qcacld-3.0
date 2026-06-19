@@ -539,7 +539,7 @@ hdd_update_standard_for_connect(struct hdd_context *hdd_ctx,
 				struct cfg80211_connect_params *req,
 				struct wlan_objmgr_vdev *vdev)
 {
-	WMI_HOST_WIFI_STANDARD std = WMI_HOST_WIFI_STANDARD_7;
+	WMI_HOST_WIFI_STANDARD std = WMI_HOST_WIFI_STANDARD_8;
 	uint8_t vdev_id;
 	int ret;
 
@@ -1970,7 +1970,15 @@ hdd_cm_connect_success_pre_user_update(struct wlan_objmgr_vdev *vdev,
 			adapter->device_mode);
 	}
 
-	if (ucfg_ipa_is_enabled() && !is_auth_required) {
+	/*
+	 * For MLO STA, only fire WLAN_IPA_STA_CONNECT on the assoc link.
+	 * Non-assoc (partner) links share the same net_device and would
+	 * trigger a spurious WLAN_STA_DISCONNECT + WAN teardown in IPACM.
+	 * Exception: link switch repurpose (is_vdev_repurpose) must always
+	 * fire so IPACM can update WAN rules for the new assoc link vdev.
+	 */
+	if (ucfg_ipa_is_enabled() && !is_auth_required &&
+	    (!wlan_vdev_mlme_is_mlo_link_vdev(vdev) || is_vdev_repurpose)) {
 		status = hdd_ipa_get_tx_pipe(hdd_ctx, link_info, &alt_pipe);
 		if (!QDF_IS_STATUS_SUCCESS(status)) {
 			hdd_debug("Failed to get alternate pipe for vdev %d",
@@ -2250,6 +2258,37 @@ QDF_STATUS hdd_cm_send_vdev_keys(struct wlan_objmgr_vdev *vdev,
 				 enum wlan_crypto_cipher_type cipher_type)
 {
 	return wlan_hdd_send_key_vdev(vdev, key_index, pairwise, cipher_type);
+}
+
+QDF_STATUS hdd_cm_mgmt_tx_status(struct wlan_objmgr_vdev *vdev, u64 cookie,
+				 const u8 *buf, uint32_t len, bool ack)
+{
+	struct vdev_osif_priv *osif_priv;
+	struct wireless_dev *wdev;
+	gfp_t gfp = cds_get_gfp_flags();
+
+	if (!cookie || !buf || !len) {
+		hdd_debug("invalid params: cookie:%llu buf:%pK len:%u",
+			  cookie, buf, len);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	osif_priv = wlan_vdev_get_ospriv(vdev);
+	if (!osif_priv) {
+		hdd_err("Invalid vdev osif priv");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	wdev = osif_priv->wdev;
+	if (!wdev) {
+		hdd_err("wdev is null");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	hdd_debug("indicate TX auth status, cookie:0x%llx", cookie);
+	wlan_hdd_cfg80211_mgmt_tx_status(wdev, cookie, buf, len, ack, gfp);
+
+	return QDF_STATUS_SUCCESS;
 }
 
 #ifdef WLAN_VENDOR_HANDOFF_CONTROL

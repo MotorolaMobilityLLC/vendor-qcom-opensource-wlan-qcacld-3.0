@@ -62,6 +62,7 @@
 #include "wlan_twt_ucfg_api.h"
 #include "wlan_p2p_api.h"
 #include "wlan_hdd_wifi_pos_pasn.h"
+#include "wlan_hdd_wmm.h"
 
 /* Ms to Time Unit Micro Sec */
 #define MS_TO_TU_MUS(x)   ((x) * 1024)
@@ -463,9 +464,10 @@ static int __wlan_hdd_mgmt_tx(struct wiphy *wiphy, struct wireless_dev *wdev,
 			   TRACE_CODE_HDD_SEND_MGMT_TX,
 			   link_info->vdev_id, 0);
 
+		qdf_get_random_bytes(cookie, sizeof(*cookie));
 		qdf_status = sme_send_mgmt_tx(hdd_ctx->mac_handle,
 					      link_info->vdev_id,
-					      buf, len);
+					      buf, len, *cookie);
 
 		if (QDF_IS_STATUS_SUCCESS(qdf_status))
 			return qdf_status_to_os_return(qdf_status);
@@ -1832,11 +1834,14 @@ check_adapter:
 
 		/* Channel indicated may be wrong. TODO */
 		/* Indicate an action frame. */
-		if (hdd_is_qos_action_frame(pb_frames, frm_len))
-			sme_update_dsc_pto_up_mapping(
+		if (hdd_is_qos_action_frame(pb_frames, frm_len)) {
+			if (QDF_IS_STATUS_SUCCESS(
+				sme_update_dsc_pto_up_mapping(
 						hdd_ctx->mac_handle,
 						adapter->dscp_to_up_map,
-						adapter->deflink->vdev_id);
+						adapter->deflink->vdev_id)))
+				hdd_send_dscp_up_map_to_fw(adapter);
+		}
 
 		assoc_adapter = adapter;
 		ucfg_psoc_mlme_get_11be_capab(hdd_ctx->psoc, &eht_capab);

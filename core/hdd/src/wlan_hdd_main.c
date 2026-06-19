@@ -2707,11 +2707,21 @@ static void hdd_update_tgt_vht_cap(struct hdd_context *hdd_ctx,
 	if (QDF_IS_STATUS_ERROR(status))
 		hdd_err("could not update vht capabilities");
 
+	/* Determine channel width for data rate selection:
+	 * CH_WIDTH_160MHZ (3) if 160MHz or 80+80MHz is supported,
+	 * CH_WIDTH_80MHZ (2) otherwise (default 80MHz)
+	 */
+	ch_width = (vht_cfg->supp_chan_width &
+		    ((1 << CH_WIDTH_160MHZ) | (1 << CH_WIDTH_80P80MHZ))) ?
+		    CH_WIDTH_160MHZ : CH_WIDTH_80MHZ;
+
 	tx_highest_data_rate =
-			VHT_GET_DATARATE_FOR_NSS_AND_GI(cfg->max_tx_chains,
+			VHT_GET_DATARATE_FOR_NSS_AND_GI(ch_width,
+							cfg->max_tx_chains,
 							true);
 	rx_highest_data_rate =
-			VHT_GET_DATARATE_FOR_NSS_AND_GI(cfg->max_rx_chains,
+			VHT_GET_DATARATE_FOR_NSS_AND_GI(ch_width,
+							cfg->max_rx_chains,
 							true);
 
 	status = ucfg_mlme_cfg_set_vht_rx_supp_data_rate(hdd_ctx->psoc,
@@ -2726,11 +2736,16 @@ static void hdd_update_tgt_vht_cap(struct hdd_context *hdd_ctx,
 
 	/* Update the real highest data rate to wiphy */
 	if (vht_cfg->vht_short_gi_80 & WMI_VHT_CAP_SGI_80MHZ) {
+		if (ch_width > CH_WIDTH_80MHZ)
+			ch_width = CH_WIDTH_80MHZ;
+
 		tx_highest_data_rate =
-			VHT_GET_DATARATE_FOR_NSS_AND_GI(cfg->max_tx_chains,
+			VHT_GET_DATARATE_FOR_NSS_AND_GI(ch_width,
+							cfg->max_tx_chains,
 							false);
 		rx_highest_data_rate =
-			VHT_GET_DATARATE_FOR_NSS_AND_GI(cfg->max_rx_chains,
+			VHT_GET_DATARATE_FOR_NSS_AND_GI(ch_width,
+							cfg->max_rx_chains,
 							false);
 	}
 
@@ -8369,6 +8384,41 @@ int hdd_vdev_destroy(struct wlan_hdd_link_info *link_info)
 	return ret;
 }
 
+static void
+hdd_restore_vdev_nss_chains_and_ies(struct wlan_objmgr_vdev *vdev, void *arg)
+{
+	struct hdd_context *hdd_ctx = arg;
+	enum QDF_OPMODE opmode = wlan_vdev_mlme_get_opmode(vdev);
+	uint8_t vdev_id = wlan_vdev_get_id(vdev);
+
+	hdd_store_nss_chains_cfg_in_vdev(vdev);
+	sme_set_vdev_ies_per_band(hdd_ctx->mac_handle, vdev_id, opmode);
+}
+
+void hdd_cm_connect_start_notify(uint8_t vdev_id)
+{
+	struct hdd_context *hdd_ctx;
+	struct wlan_hdd_link_info *link_info;
+	struct wlan_objmgr_vdev *vdev;
+
+	hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
+	if (!hdd_ctx)
+		return;
+
+	link_info = hdd_get_link_info_by_vdev(hdd_ctx, vdev_id);
+	if (!link_info)
+		return;
+
+	vdev = hdd_objmgr_get_vdev_by_user(link_info, WLAN_OSIF_ID);
+	if (!vdev)
+		return;
+
+	mlo_iterate_ml_vdev_list(vdev,
+				 hdd_restore_vdev_nss_chains_and_ies,
+				 hdd_ctx, true);
+	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_ID);
+}
+
 void hdd_store_nss_chains_cfg_in_vdev(struct wlan_objmgr_vdev *vdev)
 {
 	struct wlan_hdd_link_info *link_info;
@@ -8376,6 +8426,8 @@ void hdd_store_nss_chains_cfg_in_vdev(struct wlan_objmgr_vdev *vdev)
 	struct wlan_mlme_nss_chains vdev_ini_cfg;
 	struct hdd_context *hdd_ctx;
 	enum QDF_OPMODE opmode = wlan_vdev_mlme_get_opmode(vdev);
+	enum action_oui_id active_id;
+	enum wlan_mlme_cfg_nss_src cfg_src;
 
 	link_info = wlan_hdd_get_link_info_from_objmgr(vdev);
 	if (!link_info)
@@ -8386,15 +8438,20 @@ void hdd_store_nss_chains_cfg_in_vdev(struct wlan_objmgr_vdev *vdev)
 	if (adapter->user_nss_ctx) {
 		vdev_ini_cfg =
 			*(struct wlan_mlme_nss_chains *)adapter->user_nss_ctx;
-	} else {
-		wlan_mlme_fetch_psoc_nss_chain_params_for_mode(
-						hdd_ctx->psoc,
-						&vdev_ini_cfg,
-						opmode,
-						hdd_ctx->num_rf_chains,
-						WLAN_MLME_CFG_SRC_STARTUP);
+		goto update_vdev;
 	}
 
+	active_id = ucfg_action_oui_get_active_action_id(hdd_ctx->psoc,
+							 ACTION_OUI_ARBITRATOR_TYPE_NSS);
+	cfg_src = (active_id != ACTION_OUI_MAXIMUM_ID) ?
+		  WLAN_MLME_CFG_SRC_GLOBAL : WLAN_MLME_CFG_SRC_STARTUP;
+
+	wlan_mlme_fetch_psoc_nss_chain_params_for_mode(hdd_ctx->psoc,
+						       &vdev_ini_cfg, opmode,
+						       hdd_ctx->num_rf_chains,
+						       cfg_src);
+
+update_vdev:
 	/* Store the nss chain config into the vdev */
 	sme_store_nss_chains_cfg_in_vdev(vdev, &vdev_ini_cfg);
 }

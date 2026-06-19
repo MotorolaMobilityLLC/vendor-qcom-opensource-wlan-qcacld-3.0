@@ -1336,11 +1336,13 @@ QDF_STATUS lim_populate_vht_mcs_set(struct mac_context *mac_ctx,
 	/* Fill the supported Tx/Rx data rate based on current NSS */
 	if (peer_vht_caps->rxHighSupDataRate)
 		rates->vhtTxHighestDataRate =
-			QDF_MIN(VHT_GET_DATARATE_FOR_NSS_AND_GI(tx_nss, true),
+			QDF_MIN(VHT_GET_DATARATE_FOR_NSS_AND_GI(ch_width,
+								tx_nss, true),
 				peer_vht_caps->rxHighSupDataRate);
 	if (peer_vht_caps->txSupDataRate)
 		rates->vhtRxHighestDataRate =
-			QDF_MIN(VHT_GET_DATARATE_FOR_NSS_AND_GI(rx_nss, true),
+			QDF_MIN(VHT_GET_DATARATE_FOR_NSS_AND_GI(ch_width,
+								rx_nss, true),
 				peer_vht_caps->txSupDataRate);
 
 	pe_debug("RxMCSMap %x TxMCSMap %x", rates->vhtRxMCSMap,
@@ -1683,9 +1685,13 @@ QDF_STATUS lim_populate_peer_rate_set(struct mac_context *mac,
 				   pRates->llbRates[bRateIndex - 1])) {
 				pe_debug("Duplicate 11b rate: %d",
 					 tempRateSet.rate[min]);
-			} else if (!pe_session->is_oui_auth_assoc_6mbps_2ghz_enable) {
+			} else if (!pe_session->is_oui_auth_assoc_6mbps_2ghz_enable ||
+				   pe_session->dot11mode == MLME_DOT11_MODE_11B) {
 				pRates->llbRates[bRateIndex++] =
 						tempRateSet.rate[min];
+			} else {
+				pe_debug("Drop 11b rate %d",
+					 tempRateSet.rate[min]);
 			}
 		} else {
 			pe_debug("%d is neither 11a nor 11b rate",
@@ -3888,19 +3894,13 @@ static void lim_update_vht_oper_assoc_resp(struct mac_context *mac_ctx,
 	ch_width = wlan_peer_get_op_ch_width(peer);
 
 	/* Step 1: VHT Operation ch_width is authoritative */
+	/* Step 2: CCFS1 validation for > 80 MHz */
 	if (pe_session->ch_width &&
 	    vht_oper->chanWidth == WNI_CFG_VHT_CHANNEL_WIDTH_80MHZ)
 		ch_width = lim_get_vht_ch_width(vht_caps, vht_oper,
 						&assoc_rsp->HTInfo,
 						&assoc_rsp->HTCaps,
 						&assoc_rsp->OperatingMode);
-	/* Step 2: CCFS1 validation for > 80 MHz */
-	if ((ch_width == CH_WIDTH_160MHZ || ch_width == CH_WIDTH_80P80MHZ) &&
-	    !vht_oper->chan_center_freq_seg1) {
-		pe_debug("vdev %d: VHT BW downgrade %d -> %d: seg1 missing for 160/80+80",
-			 pe_session->vdev_id, ch_width, CH_WIDTH_80MHZ);
-		ch_width = CH_WIDTH_80MHZ;
-	}
 
 	/* Step 3: Cap by AP max capability */
 	ap_max_ch_width = wlan_peer_get_ap_max_ch_width(peer);

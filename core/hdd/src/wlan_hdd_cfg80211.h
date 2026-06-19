@@ -712,6 +712,28 @@ int wlan_hdd_change_hw_mode_for_given_chnl(struct hdd_adapter *adapter,
 					   uint32_t chan_freq,
 					   enum policy_mgr_conn_update_reason reason);
 
+#if defined(WLAN_FEATURE_11BI_SECURITY) && \
+	defined(CFG80211_80211BI_AUTH_SUPPORT)
+/**
+ * wlan_hdd_external_auth_callback() - Callback to initiate external
+ * authentication
+ * @link_info: Link Info pointer
+ * @params: External authentication parameters pointer
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+wlan_hdd_external_auth_callback(struct wlan_hdd_link_info *link_info,
+				struct wlan_external_auth_params *params);
+#else
+static inline QDF_STATUS
+wlan_hdd_external_auth_callback(struct wlan_hdd_link_info *link_info,
+				struct wlan_external_auth_params *params)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+#endif /* WLAN_FEATURE_11BI_SECURITY */
+
 /**
  * enum hdd_rate_info_bw: an HDD internal rate bandwidth representation
  * @HDD_RATE_BW_5: 5MHz
@@ -1145,6 +1167,21 @@ bool wlan_hdd_cfg80211_rx_control_port(struct net_device *dev,
 				       u8 *ta_addr,
 				       struct sk_buff *skb,
 				       bool unencrypted);
+
+/**
+ * wlan_hdd_cfg80211_mgmt_tx_status() - mgmt tx status
+ * @wdev: Wireless device structure pointer
+ * @cookie: Cookie
+ * @buf: Buffer
+ * @len: Length
+ * @ack: Ack
+ * @gfp: GFP flags
+ *
+ * Return: None
+ */
+void wlan_hdd_cfg80211_mgmt_tx_status(struct wireless_dev *wdev, u64 cookie,
+				      const u8 *buf, size_t len, bool ack,
+				      gfp_t gfp);
 
 #ifdef WLAN_FEATURE_DBAM_CONFIG
 /**

@@ -1026,6 +1026,9 @@ populate_dot11f_country(struct mac_context *mac, tDot11fIECountry *ctry_ie,
 	/* advertise global operating class */
 	ctry_ie->country[REG_ALPHA2_LEN] = 0x04;
 
+	/* Pass 1: 2.4/5 GHz subband triplets — grouped by adjacency and
+	 * tx_power
+	 */
 	start = NULL;
 	prev = NULL;
 	for (chan_enum = 0; chan_enum < chan_num; chan_enum++) {
@@ -1034,21 +1037,11 @@ populate_dot11f_country(struct mac_context *mac, tDot11fIECountry *ctry_ie,
 		if (cur_chan->chan_flags & REGULATORY_CHAN_DISABLED)
 			continue;
 
-		if (wlan_reg_is_6ghz_chan_freq(cur_chan->center_freq) &&
-		    !six_gig_started) {
-			if (num_triplets > 80) {
-				pe_err("Triplets number exceed max size");
-				status = QDF_STATUS_E_FAILURE;
-				goto out;
-			}
-			buffer_triplets[num_triplets][0] = OP_CLASS_ID_201;
-			buffer_triplets[num_triplets][1] = OP_CLASS_131;
-			num_triplets++;
-			six_gig_started = true;
-		}
+		if (wlan_reg_is_6ghz_chan_freq(cur_chan->center_freq))
+			continue;
 
-		/* Continue only if band is not same, tx power is different
-		 * or channel is not the last channel.
+		/* Continue if channels are adjacent, in the same
+		 * band, and have the same tx_power.
 		 */
 		if ((start && prev &&
 		     adjacent_same_band(prev, cur_chan, chan_spacing_for_2ghz,
@@ -1060,7 +1053,7 @@ populate_dot11f_country(struct mac_context *mac, tDot11fIECountry *ctry_ie,
 			continue;
 		} else {
 			/* Different band or not adjacent or tx power changed */
-			pe_debug("new triplet (band change or non-adjacent or tx power mismatch or last chan)");
+			pe_debug("new triplet (band change or non-adjacent or tx power mismatch)");
 		}
 
 		if (start && prev) {
@@ -1076,51 +1069,9 @@ populate_dot11f_country(struct mac_context *mac, tDot11fIECountry *ctry_ie,
 			buffer_triplets[num_triplets][2] = start->tx_power;
 			start = NULL;
 			cur_triplet_num_chans = 0;
-
 			num_triplets++;
 		}
 
-		if (six_gig_started) {
-			/* Ensure space for 3 triplets (indices num_triplets,
-			 * num_triplets+1, num_triplets+2). triplet for 320 MHz
-			 * is optional, so different check for one triplet space
-			 * is for that.
-			 */
-			if (num_triplets > 78) {
-				pe_err("Triplets number exceed max size for 3 entries");
-				status = QDF_STATUS_E_FAILURE;
-				goto out;
-			}
-			buffer_triplets[num_triplets][0] = OP_CLASS_ID_201;
-			buffer_triplets[num_triplets][1] = OP_CLASS_132;
-			num_triplets++;
-
-			buffer_triplets[num_triplets][0] = OP_CLASS_ID_201;
-			buffer_triplets[num_triplets][1] = OP_CLASS_133;
-			num_triplets++;
-
-			buffer_triplets[num_triplets][0] = OP_CLASS_ID_201;
-			buffer_triplets[num_triplets][1] = OP_CLASS_134;
-			num_triplets++;
-			/* Add OP_CLASS_137 when 6 GHz is present and operating BW is 320 MHz */
-			if (pe_session && (pe_session->ch_width == CH_WIDTH_320MHZ)) {
-				/* Ensure space for 1 triplet
-				 * (indices num_triplets)
-				 */
-				if (num_triplets > 80) {
-					pe_err("Triplets number exceed max size");
-					status = QDF_STATUS_E_FAILURE;
-					goto out;
-				}
-				buffer_triplets[num_triplets][0] =
-							OP_CLASS_ID_202;
-				buffer_triplets[num_triplets][1] =
-							OP_CLASS_137;
-				num_triplets++;
-			}
-		}
-
-		/* Start new group */
 		start = cur_chan;
 		prev = cur_chan;
 	}
@@ -1135,6 +1086,116 @@ populate_dot11f_country(struct mac_context *mac, tDot11fIECountry *ctry_ie,
 		buffer_triplets[num_triplets][1] = cur_triplet_num_chans + 1;
 		buffer_triplets[num_triplets][2] = start->tx_power;
 		num_triplets++;
+	}
+
+	/*
+	 * Pass 2: 6 GHz Operating/Subband Sequences per IEEE 802.11ax 9.4.2.8.
+	 *
+	 * {201, 131, 0} is followed by subband triplets for 20 MHz channels
+	 * grouped by adjacency only. Power field is reserved (0) per spec
+	 * NOTE 4 — actual power is conveyed via the TPE IE. Operating
+	 * triplets for >=40 MHz classes have zero subband triplets following
+	 * them.
+	 */
+	start = NULL;
+	prev = NULL;
+	cur_triplet_num_chans = 0;
+	six_gig_started = false;
+
+	for (chan_enum = 0; chan_enum < chan_num; chan_enum++) {
+		cur_chan = &sec_cur_chan_list[chan_enum];
+
+		if (!wlan_reg_is_6ghz_chan_freq(cur_chan->center_freq))
+			continue;
+
+		if (cur_chan->chan_flags & REGULATORY_CHAN_DISABLED)
+			continue;
+
+		if (!six_gig_started) {
+			if (num_triplets > 80) {
+				pe_err("Triplets number exceed max size");
+				status = QDF_STATUS_E_FAILURE;
+				goto out;
+			}
+			buffer_triplets[num_triplets][0] = OP_CLASS_ID_201;
+			buffer_triplets[num_triplets][1] = OP_CLASS_131;
+			buffer_triplets[num_triplets][2] = 0;
+			num_triplets++;
+			six_gig_started = true;
+		}
+
+		if (start && prev &&
+		    adjacent_same_band(prev, cur_chan, chan_spacing_for_2ghz,
+				       chan_spacing_for_5ghz_6ghz)) {
+			prev = cur_chan;
+			cur_triplet_num_chans++;
+			continue;
+		}
+
+		if (start && prev) {
+			if (num_triplets > 80) {
+				pe_err("Triplets number exceed max size");
+				status = QDF_STATUS_E_FAILURE;
+				goto out;
+			}
+			buffer_triplets[num_triplets][0] = start->chan_num;
+			buffer_triplets[num_triplets][1] =
+					cur_triplet_num_chans + 1;
+			buffer_triplets[num_triplets][2] = 0;
+			start = NULL;
+			cur_triplet_num_chans = 0;
+			num_triplets++;
+		}
+
+		start = cur_chan;
+		prev = cur_chan;
+	}
+
+	if (start) {
+		if (num_triplets > 80) {
+			pe_err("Triplets number exceed max size");
+			status = QDF_STATUS_E_FAILURE;
+			goto out;
+		}
+		buffer_triplets[num_triplets][0] = start->chan_num;
+		buffer_triplets[num_triplets][1] = cur_triplet_num_chans + 1;
+		buffer_triplets[num_triplets][2] = 0;
+		num_triplets++;
+	}
+
+	if (six_gig_started) {
+		/* >=40 MHz classes require zero subband triplets per spec */
+		if (num_triplets > 78) {
+			pe_err("Triplets number exceed max size");
+			status = QDF_STATUS_E_FAILURE;
+			goto out;
+		}
+		buffer_triplets[num_triplets][0] = OP_CLASS_ID_201;
+		buffer_triplets[num_triplets][1] = OP_CLASS_132;
+		buffer_triplets[num_triplets][2] = 0;
+		num_triplets++;
+
+		buffer_triplets[num_triplets][0] = OP_CLASS_ID_201;
+		buffer_triplets[num_triplets][1] = OP_CLASS_133;
+		buffer_triplets[num_triplets][2] = 0;
+		num_triplets++;
+
+		buffer_triplets[num_triplets][0] = OP_CLASS_ID_201;
+		buffer_triplets[num_triplets][1] = OP_CLASS_134;
+		buffer_triplets[num_triplets][2] = 0;
+		num_triplets++;
+
+		if (pe_session && (pe_session->ch_width == CH_WIDTH_320MHZ)) {
+			if (num_triplets > 80) {
+				pe_err("Triplets number exceed max size");
+				status = QDF_STATUS_E_FAILURE;
+				goto out;
+			}
+			buffer_triplets[num_triplets][0] = OP_CLASS_ID_202;
+			buffer_triplets[num_triplets][1] = OP_CLASS_137;
+			buffer_triplets[num_triplets][2] = 0;
+			num_triplets++;
+		}
 	}
 
 	if (!num_triplets) {
@@ -1765,11 +1826,30 @@ void lim_extract_ht_caps_txrx_nss(uint8_t *mcs_set, uint8_t *tx_nss,
 void lim_update_dot11f_vht_caps_for_nss(tDot11fIEVHTCaps *vht_cap,
 					uint8_t tx_nss, uint8_t rx_nss)
 {
+	enum phy_ch_width ch_width;
+
 	vht_cap->txMCSMap |= VHT_DISABLE_MCS_OVER_NSS(tx_nss);
 	vht_cap->rxMCSMap |= VHT_DISABLE_MCS_OVER_NSS(rx_nss);
-	vht_cap->txSupDataRate = VHT_GET_DATARATE_FOR_NSS_AND_GI(tx_nss, true);
-	vht_cap->rxHighSupDataRate =
-				VHT_GET_DATARATE_FOR_NSS_AND_GI(rx_nss, true);
+	ch_width = (vht_cap->supportedChannelWidthSet >= VHT_CAP_160_SUPP) ?
+			CH_WIDTH_160MHZ : CH_WIDTH_80MHZ;
+	pe_debug("ch_width %d", ch_width);
+	vht_cap->txSupDataRate = VHT_GET_DATARATE_FOR_NSS_AND_GI(ch_width, tx_nss, true);
+	vht_cap->rxHighSupDataRate = VHT_GET_DATARATE_FOR_NSS_AND_GI(ch_width, rx_nss, true);
+}
+
+void lim_sym_dot11f_vht_mcs_nss(tDot11fIEVHTCaps *vht_cap,
+				uint8_t tx_nss, uint8_t rx_nss)
+{
+	if (!vht_cap->present || tx_nss == rx_nss)
+		return;
+
+	if (tx_nss < rx_nss) {
+		vht_cap->txMCSMap = vht_cap->rxMCSMap;
+		vht_cap->txSupDataRate = vht_cap->rxHighSupDataRate;
+	} else {
+		vht_cap->rxMCSMap = vht_cap->txMCSMap;
+		vht_cap->rxHighSupDataRate = vht_cap->txSupDataRate;
+	}
 }
 
 void lim_extract_vht_caps_txrx_nss(tDot11fIEVHTCaps *vht_caps, uint8_t *tx_nss,
@@ -4136,6 +4216,257 @@ sir_convert_assoc_req_frame2_mlo_struct(uint8_t *pFrame,
 	return QDF_STATUS_SUCCESS;
 }
 #endif
+#ifdef WLAN_FEATURE_11BN_SMD
+/**
+ * find_smd_ie() - Find SMD Information Element in frame
+ * @buf: Frame buffer
+ * @buf_len: Frame buffer length
+ * @smd_ie: Output pointer to SMD IE (if found)
+ * @ielen: Output IE length
+ *
+ * Searches for SMD Information Element (Element ID 255, Extension ID 154)
+ * in the provided frame buffer.
+ *
+ * Pattern: Same as find_uhr_op_ie()
+ *
+ * Return: QDF_STATUS_SUCCESS if found, error otherwise
+ */
+static QDF_STATUS find_smd_ie(uint8_t *buf, qdf_size_t buf_len,
+			      uint8_t **smd_ie, qdf_size_t *ielen)
+{
+	uint8_t *p;
+	qdf_size_t len = buf_len;
+	uint8_t ext_id;
+
+	if (!buf || !smd_ie || !ielen) {
+		pe_err("Invalid parameters");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	*smd_ie = NULL;
+	*ielen = 0;
+
+	p = buf;
+	while (len > WLAN_SMD_INFO_IE_MIN_LEN) {
+		uint8_t elem_id = p[0];
+		uint8_t elem_len = p[1];
+
+		if (elem_len > (len - MIN_IE_LEN)) {
+			pe_debug("Invalid IE length: %d, remaining: %zu",
+				 elem_len, len);
+			return QDF_STATUS_E_INVAL;
+		}
+
+		if (elem_id == WLAN_ELEMID_EXTN_ELEM && elem_len >= 1) {
+			ext_id = p[PAYLOAD_START_POS];
+			if (ext_id == WLAN_EXTN_ELEMID_SMD_INFO) {
+				*smd_ie = p;
+				*ielen = MIN_IE_LEN + elem_len;
+				pe_debug("Found SMD IE: len=%zu", *ielen);
+				return QDF_STATUS_SUCCESS;
+			}
+		}
+
+		/* Move to next IE */
+		len -= (MIN_IE_LEN + elem_len);
+		p += (MIN_IE_LEN + elem_len);
+	}
+
+	pe_debug("SMD IE not found in frame");
+	return QDF_STATUS_SUCCESS;
+}
+
+/**
+ * lim_unpack_ieee80211_smd_payload() - Unpack SMD IE payload
+ * @smd_ie: Pointer to SMD IE
+ * @ie_len: IE length
+ * @smd: Output structure for parsed SMD IE
+ *
+ * Parses SMD Information Element payload and extracts:
+ * - SMD Identifier (6 bytes)
+ * - SMD Capabilities (1 byte)
+ * - SMD Timeout (2 bytes, little-endian)
+ *
+ * SMD IE Format (11 bytes total):
+ *   Byte 0:    Element ID = 255
+ *   Byte 1:    Length = 9
+ *   Byte 2:    Extension ID = 154
+ *   Bytes 3-8: SMD Identifier (6 bytes)
+ *   Byte 9:    SMD Capabilities (1 byte)
+ *   Bytes 10: SMD Timeout (1 byte, little-endian)
+ *
+ * Pattern: Same as lim_unpack_ieee80211_uhr_op_payload()
+ *
+ * Return: QDF_STATUS_SUCCESS on success, error code on failure
+ */
+#define WLAN_SMD_IE_TOTAL_LEN 11
+#define WLAN_SMD_IE_MIN_LEN 9
+static QDF_STATUS lim_unpack_ieee80211_smd_payload(uint8_t *smd_ie,
+						   qdf_size_t ie_len,
+						   struct wlan_smd_ie *smd)
+{
+	uint8_t cap_byte;
+
+	if (!smd_ie || !smd) {
+		pe_err("Invalid parameters: smd_ie=%pK smd=%pK",
+		       smd_ie, smd);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	if (ie_len < WLAN_SMD_IE_TOTAL_LEN) {
+		pe_err("SMD IE too short: %zu bytes (min %d)",
+		       ie_len, WLAN_SMD_IE_TOTAL_LEN);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	if (smd_ie[0] != WLAN_ELEMID_EXTN_ELEM ||
+	    smd_ie[1] != WLAN_SMD_IE_MIN_LEN ||
+	    smd_ie[2] != WLAN_EXTN_ELEMID_SMD_INFO) {
+		pe_err("Invalid SMD IE header: %02x %02x %02x",
+		       smd_ie[0],
+		       smd_ie[1],
+		       smd_ie[2]);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	qdf_mem_zero(smd, sizeof(*smd));
+	qdf_mem_copy(smd->smd_identifier,
+		     &smd_ie[2 + 1],
+		     QDF_MAC_ADDR_SIZE);
+
+	cap_byte = smd_ie[PAYLOAD_START_POS + 1 + 6];
+	smd->smd_cap.dl_data_forwarding =
+		SMD_CAP_GET_DL_DATA_FWD(cap_byte);
+	smd->smd_cap.max_num_prepared_target_ap_mlds =
+		SMD_CAP_GET_MAX_TARGET(cap_byte);
+	smd->smd_cap.smd_type =
+		SMD_CAP_GET_TYPE(cap_byte);
+	smd->smd_cap.ptk_mode =
+		SMD_CAP_GET_PTK_MODE(cap_byte);
+	smd->smd_cap.neigh_ap_probe =
+		SMD_CAP_GET_NEIGH_AP_PROBE(cap_byte);
+	smd->smd_cap.reserved =
+		SMD_CAP_GET_RESERVED(cap_byte);
+
+	smd->smd_timeout = smd_ie[PAYLOAD_START_POS + 1 + 6 + 1];
+
+	smd->present = true;
+	pe_debug("Parsed SMD IE:");
+	pe_debug("  SMD ID: " QDF_MAC_ADDR_FMT,
+		 QDF_MAC_ADDR_REF(smd->smd_identifier));
+	pe_debug("  Timeout: %u TUs (%u ms)",
+		 smd->smd_timeout,
+		 (smd->smd_timeout * 1024) / 1000);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+/**
+ * sir_convert_assoc_req_frame2_smd_struct() - Parse SMD IE from assoc request
+ * @frame: Frame buffer
+ * @frame_len: Frame length
+ * @ar: Parsed association request structure
+ * @p_assoc_req: Output structure to store parsed SMD IE
+ *
+ * Extracts and parses SMD Information Element from association request frame.
+ *
+ * Return: void
+ */
+static void
+sir_convert_assoc_req_frame2_smd_struct(uint8_t *frame,
+					uint32_t frame_len,
+					tDot11fAssocRequest *ar,
+					tpSirAssocReq p_assoc_req)
+{
+	uint8_t *smd_ie;
+	qdf_size_t smd_ie_len;
+	QDF_STATUS status;
+
+	if (frame_len <= WLAN_ASSOC_REQ_IES_OFFSET)
+		return;
+
+	status = find_smd_ie(frame + WLAN_ASSOC_REQ_IES_OFFSET,
+			     frame_len - WLAN_ASSOC_REQ_IES_OFFSET,
+			     &smd_ie, &smd_ie_len);
+	if (QDF_IS_STATUS_ERROR(status))
+		return;
+
+	if (!smd_ie)
+		return;
+
+	status = lim_unpack_ieee80211_smd_payload(smd_ie, smd_ie_len,
+						  &p_assoc_req->smd_ie);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		pe_debug("SMD IE parse failed: %d", status);
+		return;
+	}
+
+	pe_debug("SMD IE: id=" QDF_MAC_ADDR_FMT " timeout=%u",
+		 QDF_MAC_ADDR_REF(p_assoc_req->smd_ie.smd_identifier),
+		 p_assoc_req->smd_ie.smd_timeout);
+}
+
+/**
+ * sir_convert_assoc_resp_frame2_smd_struct() - Parse SMD IE from assoc response
+ * @frame: Frame buffer
+ * @frame_len: Frame length
+ * @ar: Parsed association response structure
+ * @p_assoc_rsp: Output structure to store parsed SMD IE
+ *
+ * Extracts and parses SMD Information Element from association response frame.
+ *
+ * Return: void
+ */
+static void
+sir_convert_assoc_resp_frame2_smd_struct(uint8_t *frame,
+					 uint32_t frame_len,
+					 tDot11fAssocResponse *ar,
+					 tpSirAssocRsp p_assoc_rsp)
+{
+	uint8_t *smd_ie;
+	qdf_size_t smd_ie_len;
+	QDF_STATUS status;
+
+	if (frame_len <= WLAN_ASSOC_RSP_IES_OFFSET)
+		return;
+
+	status = find_smd_ie(frame + WLAN_ASSOC_RSP_IES_OFFSET,
+			frame_len - WLAN_ASSOC_RSP_IES_OFFSET,
+			&smd_ie, &smd_ie_len);
+	if (QDF_IS_STATUS_ERROR(status))
+		return;
+
+	if (!smd_ie)
+		return;
+
+	status = lim_unpack_ieee80211_smd_payload(smd_ie, smd_ie_len,
+			&p_assoc_rsp->smd_ie);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		pe_debug("SMD IE parse failed: %d", status);
+		return;
+	}
+
+	pe_debug("SMD IE: id=" QDF_MAC_ADDR_FMT " timeout=%u",
+		 QDF_MAC_ADDR_REF(p_assoc_rsp->smd_ie.smd_identifier),
+		 p_assoc_rsp->smd_ie.smd_timeout);
+}
+#else
+static inline void
+sir_convert_assoc_req_frame2_smd_struct(uint8_t *frame,
+					uint32_t frame_len,
+					tDot11fAssocRequest *ar,
+					tpSirAssocReq p_assoc_req)
+{
+}
+
+static void
+sir_convert_assoc_resp_frame2_smd_struct(uint8_t *frame,
+					 uint32_t frame_len,
+					 tDot11fAssocResponse *ar,
+					 tpSirAssocRsp p_assoc_rsp)
+{
+}
+#endif /* WLAN_FEATURE_11BN_SMD */
 
 enum wlan_status_code
 sir_convert_assoc_req_frame2_struct(struct mac_context *mac,
@@ -4356,6 +4687,8 @@ sir_convert_assoc_req_frame2_struct(struct mac_context *mac,
 	if (ar->uhr_cap.present)
 		sir_convert_assoc_req_frame2_uhr_cap_struct(pFrame, nFrame,
 							    pAssocReq);
+	sir_convert_assoc_req_frame2_smd_struct(pFrame, nFrame,
+						ar, pAssocReq);
 
 	pe_debug("ht %d vht %d opmode %d vendor vht %d he %d he 6ghband %d eht %d",
 		 ar->HTCaps.present, ar->VHTCaps.present,
@@ -5197,6 +5530,9 @@ sir_convert_assoc_resp_frame2_struct(struct mac_context *mac,
 	if (ar->uhr_cap.present)
 		sir_convert_assoc_resp_frame2_uhr_cap_struct(frame, frame_len,
 							     pAssocRsp);
+	sir_convert_assoc_resp_frame2_smd_struct(frame,
+						 frame_len,
+						 ar, pAssocRsp);
 	pe_debug("ht %d vht %d vendor vht: cap %d op %d, he %d he 6ghband %d eht %d eht320 %d, max idle: present %d val %d, he mu edca %d wmm %d qos %d mlo %d",
 		 ar->HTCaps.present, ar->VHTCaps.present,
 		 ar->vendor_vht_ie.VHTCaps.present,
@@ -8682,7 +9018,7 @@ QDF_STATUS populate_dot11f_he_caps(struct mac_context *mac_ctx,
 			ch_width = wlan_get_bw_for_mcs_set(ch_width,
 							MLME_DOT11_MODE_11AX,
 							mac_ctx->pdev,
-							freq);
+							freq, 0);
 		}
 	}
 
@@ -15027,8 +15363,10 @@ no_ext_mld_cap:
 		}
 
 		lim_update_dot11f_vht_caps_for_nss(&vht_caps,
-						   ml_link_info->cnx_tx_nss,
-						   ml_link_info->cnx_rx_nss);
+						   QDF_MAX(ml_link_info->cnx_tx_nss,
+							   ml_link_info->cnx_rx_nss),
+						   QDF_MAX(ml_link_info->cnx_tx_nss,
+							   ml_link_info->cnx_rx_nss));
 		if ((vht_caps.present && frm->VHTCaps.present &&
 		     qdf_mem_cmp(&vht_caps, &frm->VHTCaps, sizeof(vht_caps))) ||
 		     (vht_caps.present && !frm->VHTCaps.present)) {
@@ -15062,6 +15400,9 @@ no_ext_mld_cap:
 			he_caps.ppet.ppe_threshold.num_ppe_th = 0;
 		}
 		wlan_mlme_set_he_mcsset_for_nss(mac_ctx->mlme_cfg, &he_caps,
+						ml_link_info->cnx_tx_nss,
+						ml_link_info->cnx_rx_nss);
+		wlan_mlme_sym_he_mcsset_for_nss(&he_caps,
 						ml_link_info->cnx_tx_nss,
 						ml_link_info->cnx_rx_nss);
 		if ((he_caps.present && frm->he_cap.present &&
@@ -15109,8 +15450,10 @@ no_ext_mld_cap:
 			eht_caps.num_sounding_dim_320mhz = 0;
 
 		wlan_mlme_set_eht_mcsset_for_nss(&eht_caps,
-						 ml_link_info->cnx_tx_nss,
-						 ml_link_info->cnx_rx_nss);
+						 QDF_MAX(ml_link_info->cnx_tx_nss,
+							 ml_link_info->cnx_rx_nss),
+						 QDF_MAX(ml_link_info->cnx_tx_nss,
+							 ml_link_info->cnx_rx_nss));
 		if ((eht_caps.present && frm->eht_cap.present &&
 		     qdf_mem_cmp(&eht_caps, &frm->eht_cap, sizeof(eht_caps))) ||
 		     (eht_caps.present && !frm->eht_cap.present) ||
@@ -17243,7 +17586,7 @@ sir_convert_assoc_req_frame2_uhr_cap_struct(uint8_t *pframe,
 	qdf_size_t uhr_ie_len;
 	QDF_STATUS status;
 
-	if (nframe <= WLAN_ASSOC_RSP_IES_OFFSET)
+	if (nframe <= WLAN_ASSOC_REQ_IES_OFFSET)
 		return;
 
 	status = find_uhr_cap_ie(pframe + WLAN_ASSOC_REQ_IES_OFFSET,

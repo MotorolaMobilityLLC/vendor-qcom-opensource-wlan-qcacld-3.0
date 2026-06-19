@@ -3388,6 +3388,14 @@ QDF_STATUS
 wlan_mlme_update_mlo_recfg_info(struct wlan_objmgr_psoc *psoc,
 				uint8_t vdev_id,
 				struct wlan_link_recfg_info *recfg_info);
+
+/**
+ * wlan_mlme_get_mlo_sap_mcst_ie_support() - Get MLO SAP MCST IE INI config
+ * @psoc: pointer to psoc object
+ *
+ * Return: true if MLO SAP MCST IE support is enabled via INI
+ */
+bool wlan_mlme_get_mlo_sap_mcst_ie_support(struct wlan_objmgr_psoc *psoc);
 #else
 static inline bool
 wlan_mlme_is_link_recfg_support(struct wlan_objmgr_psoc *psoc)
@@ -3476,6 +3484,12 @@ wlan_mlme_get_mlo_prefer_percentage(
 				struct wlan_objmgr_psoc *psoc,
 				int8_t *mlo_prefer_percentage)
 {}
+
+static inline bool
+wlan_mlme_get_mlo_sap_mcst_ie_support(struct wlan_objmgr_psoc *psoc)
+{
+	return false;
+}
 #endif
 
 /**
@@ -4095,7 +4109,21 @@ wlan_mlme_get_idle_roam_band(struct wlan_objmgr_psoc *psoc, uint32_t *val);
 QDF_STATUS
 wlan_mlme_get_self_bss_roam(struct wlan_objmgr_psoc *psoc,
 			    uint8_t *enable_self_bss_roam);
+
+/**
+ * wlan_mlme_init_roam_high_rssi_delta() - Initialize roam_high_rssi_delta
+ * to sentinel value indicating it has not been configured via vendor command
+ * @psoc: pointer to psoc object
+ *
+ * Return: None
+ */
+void wlan_mlme_init_roam_high_rssi_delta(struct wlan_objmgr_psoc *psoc);
 #else
+static inline void
+wlan_mlme_init_roam_high_rssi_delta(struct wlan_objmgr_psoc *psoc)
+{
+}
+
 static inline QDF_STATUS
 wlan_mlme_get_roam_reason_vsie_status(struct wlan_objmgr_psoc *psoc,
 				      uint8_t *roam_reason_vsie_enable)
@@ -5576,18 +5604,24 @@ enum phy_ch_width wlan_mlme_get_max_bw(void);
  * @dot11_mode: 802.11 mode (HT/VHT/HE/EHT)
  * @pdev: pdev pointer
  * @freq: channel frequency
+ * @punct_bitmap: puncture bitmap of the operating channel (0 if none)
  *
  * This API determines the appropriate bandwidth for MCS rate configuration
  * by considering the current channel width, maximum supported bandwidth,
  * and the 802.11 mode. It ensures firmware is populated with the highest
  * possible MCS rates for potential bandwidth upgrades.
  *
+ * The punct_bitmap must be passed for EHT peers so the regulatory channel
+ * width derivation does not treat statically-punctured subchannels as
+ * disabled and incorrectly downgrade the reported bandwidth.
+ *
  * Return: Channel width to use for MCS rate configuration
  */
 enum phy_ch_width wlan_get_bw_for_mcs_set(enum phy_ch_width ch_width,
 					  enum mlme_dot11_mode dot11_mode,
 					  struct wlan_objmgr_pdev *pdev,
-					  uint32_t freq);
+					  uint32_t freq,
+					  uint16_t punct_bitmap);
 
 /**
  * wlan_mlme_get_sta_ch_width() - Get current operating
@@ -5664,6 +5698,25 @@ void wlan_mlme_set_he_mcsset_for_nss(struct wlan_mlme_cfg *mlme_cfg,
 				     uint8_t tx_nss, uint8_t rx_nss)
 {
 	mlme_set_he_mcsset_for_nss(mlme_cfg, dst_he_cap, tx_nss, rx_nss);
+}
+
+/**
+ * wlan_mlme_sym_he_mcsset_for_nss() - Wrapper to symmetrize HE MCS-NSS
+ * @he_cap: Pointer to HE capability IE struct to update in-place
+ * @tx_nss: Tx value of NSS
+ * @rx_nss: Rx value of NSS
+ *
+ * Copies the MCS maps of the higher-NSS direction onto the lower-NSS
+ * direction so the advertised Tx and Rx are symmetric at max(tx_nss,
+ * rx_nss). Does not reference base_he_cap from mlme_cfg.
+ *
+ * Return: void
+ */
+static inline
+void wlan_mlme_sym_he_mcsset_for_nss(tDot11fIEhe_cap *he_cap,
+				     uint8_t tx_nss, uint8_t rx_nss)
+{
+	mlme_sym_he_mcsset_for_nss(he_cap, tx_nss, rx_nss);
 }
 
 /**

@@ -2009,7 +2009,12 @@ QDF_STATUS wlan_cm_rso_config_init(struct wlan_objmgr_vdev *vdev,
 
 	ucfg_reg_get_band(wlan_vdev_get_pdev(vdev), &current_band);
 	rso_cfg->roam_band_bitmask = current_band;
-	rso_cfg->is_disable_btm = false;
+	/*
+	 * Restore is_disable_btm from the psoc-level cache so that the flag
+	 * set by userspace via vendor command survives vdev delete/create
+	 * cycles caused by MAC address randomization.
+	 */
+	rso_cfg->is_disable_btm = mlme_obj->cfg.lfr.disable_btm_cfg;
 	rso_cfg->roam_scan_scheme = ROAM_SCAN_FREQ_SCHEME_NONE;
 
 	return status;
@@ -3044,6 +3049,16 @@ QDF_STATUS wlan_cm_set_btm_config(struct wlan_objmgr_psoc *psoc,
 				  uint8_t vdev_id, bool is_disable_btm)
 {
 	struct cm_roam_values_copy src_config = {};
+	struct wlan_mlme_psoc_ext_obj *mlme_obj;
+
+	/*
+	 * Persist the flag at psoc level so it survives vdev delete/create
+	 * cycles (e.g. MAC address randomization before connection).
+	 * wlan_cm_rso_config_init() will restore it into the new rso_cfg.
+	 */
+	mlme_obj = mlme_get_psoc_ext_obj(psoc);
+	if (mlme_obj)
+		mlme_obj->cfg.lfr.disable_btm_cfg = is_disable_btm;
 
 	src_config.bool_value = is_disable_btm;
 	return wlan_cm_roam_cfg_set_value(psoc, vdev_id, IS_DISABLE_BTM,
@@ -5957,7 +5972,7 @@ wlan_cm_get_roam_scan_high_rssi_offset(struct wlan_objmgr_psoc *psoc)
 
 	mlme_obj = mlme_get_psoc_ext_obj(psoc);
 	if (!mlme_obj)
-		return 0;
+		return ROAM_HIGH_RSSI_OFFSET_INVALID;
 
 	return mlme_obj->cfg.lfr.roam_high_rssi_delta;
 }

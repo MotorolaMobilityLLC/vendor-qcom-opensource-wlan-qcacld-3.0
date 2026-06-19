@@ -1528,6 +1528,24 @@ static inline void lim_update_session_he_config_nss(struct mac_context *mac,
 }
 
 /**
+ * lim_sym_assoc_req_he_mcs_nss() - Symmetrize HE MCS-NSS in assoc req frame
+ * @he_cap: Pointer to HE capability IE in the frame to update in-place
+ * @tx_nss: Transmit NSS
+ * @rx_nss: Receive NSS
+ *
+ * Copies the MCS maps of the higher-NSS direction onto the lower-NSS
+ * direction so the assoc request IE advertises max(tx_nss, rx_nss) for
+ * both Tx and Rx across all bandwidths.
+ *
+ * Return: None
+ */
+static inline void lim_sym_assoc_req_he_mcs_nss(tDot11fIEhe_cap *he_cap,
+						uint8_t tx_nss, uint8_t rx_nss)
+{
+	wlan_mlme_sym_he_mcsset_for_nss(he_cap, tx_nss, rx_nss);
+}
+
+/**
  * lim_log_he_op() - Print HE Operation
  * @mac: pointer to MAC context
  * @he_op: pointer to HE Operation
@@ -1946,6 +1964,11 @@ static inline void lim_update_session_he_config_nss(struct mac_context *mac,
 						    struct pe_session *session,
 						    uint8_t tx_nss,
 						    uint8_t rx_nss)
+{
+}
+
+static inline void lim_sym_assoc_req_he_mcs_nss(tDot11fIEhe_cap *he_cap,
+						uint8_t tx_nss, uint8_t rx_nss)
 {
 }
 
@@ -2470,6 +2493,25 @@ static inline void lim_update_session_eht_config_nss(struct pe_session *session,
 }
 
 /**
+ * lim_sym_assoc_req_eht_mcs_nss() - Symmetrize EHT MCS-NSS in assoc req frame
+ * @eht_cap: Pointer to EHT capability IE in the frame to update in-place
+ * @tx_nss: Transmit NSS
+ * @rx_nss: Receive NSS
+ *
+ * Sets both Tx and Rx NSS fields to max(tx_nss, rx_nss) using the existing
+ * mlme helper which performs direct assignment.
+ *
+ * Return: None
+ */
+static inline void lim_sym_assoc_req_eht_mcs_nss(tDot11fIEeht_cap *eht_cap,
+						 uint8_t tx_nss, uint8_t rx_nss)
+{
+	uint8_t nss = QDF_MAX(tx_nss, rx_nss);
+
+	wlan_mlme_set_eht_mcsset_for_nss(eht_cap, nss, nss);
+}
+
+/**
  * lim_log_eht_op() - Print EHT Operation
  * @mac: pointer to MAC context
  * @eht_op: pointer to EHT Operation
@@ -2687,6 +2729,11 @@ lim_update_bss_eht_capable(struct mac_context *mac,
 static inline void lim_update_session_eht_config_nss(struct pe_session *session,
 						     uint8_t tx_nss,
 						     uint8_t rx_nss)
+{
+}
+
+static inline void lim_sym_assoc_req_eht_mcs_nss(tDot11fIEeht_cap *eht_cap,
+						 uint8_t tx_nss, uint8_t rx_nss)
 {
 }
 
@@ -3775,12 +3822,15 @@ lim_skip_tpc_update_for_sta(struct mac_context *mac,
  * @session: Pointer to PE session
  * @chan_freq: Channel frequency in MHz
  * @power_type_6g: Pointer to store the best 6 GHz power type
+ * @bw_update_allowed: Allow to update bandwidth of pe session
  *
  * This function determines the best 6 GHz power type (LPI/SP/VLP) based on
  * the session's channel width and center frequency. For 320 MHz bandwidth,
  * it uses the center frequency from ch_center_freq_seg1. The function calls
  * the regulatory module to get the best power type considering the AP's
  * defined power type and current bandwidth.
+ * Retry with progressively narrower bandwidths (160/80/40/20 MHz) when the
+ * full BW check fails and update pe session BW if bw_update_allowed is true.
  *
  * Return: QDF_STATUS_SUCCESS on success, error code otherwise
  */
@@ -3788,7 +3838,8 @@ QDF_STATUS lim_get_6g_power_type_with_bw(
 	struct mac_context *mac,
 	struct pe_session *session,
 	qdf_freq_t chan_freq,
-	enum reg_6g_ap_type *power_type_6g);
+	enum reg_6g_ap_type *power_type_6g,
+	bool bw_update_allowed);
 
 #ifdef FEATURE_WLAN_GC_SKIP_JOIN
 static inline bool

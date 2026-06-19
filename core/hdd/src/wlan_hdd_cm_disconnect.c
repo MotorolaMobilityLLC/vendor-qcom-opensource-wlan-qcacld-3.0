@@ -134,7 +134,8 @@ static void hdd_cm_print_bss_info(struct hdd_station_ctx *hdd_sta_ctx)
  * @link_info: Link info pointer in HDD adapter
  * @sta_ctx: pointer to struct hdd_station_ctx
  * @mac_addr: pointer to AP mld addr if MLO deflink. Otherwise pointer to
- *	      AP BSSID.
+ *	      AP BSSID. Also fires for link switch to update IPA WAN rules
+ *	      for the old assoc link even after deflink has been updated.
  *
  * This function handles STA MLO connection and only deflink information
  * is registered to IPA component for STA_DISCONNECT event.
@@ -146,10 +147,12 @@ static bool hdd_handle_ipa_sta_mlo_disconn(struct wlan_hdd_link_info *link_info,
 					   struct hdd_station_ctx *sta_ctx,
 					   uint8_t **mac_addr)
 {
+	struct wlan_objmgr_vdev *vdev = link_info->vdev;
 	struct qdf_mac_addr mac = {0};
 
-	if (wlan_vdev_mlme_is_mlo_vdev(link_info->vdev)) {
-		if (WLAN_HDD_IS_DEFLINK(link_info)) {
+	if (wlan_vdev_mlme_is_mlo_vdev(vdev)) {
+		if (WLAN_HDD_IS_DEFLINK(link_info) ||
+		    wlan_vdev_mlme_is_mlo_link_switch_in_progress(vdev)) {
 			qdf_mem_copy(&mac, &sta_ctx->conn_info.mld_addr,
 				     QDF_MAC_ADDR_SIZE);
 			*mac_addr = sta_ctx->conn_info.mld_addr.bytes;
@@ -306,9 +309,11 @@ __hdd_cm_disconnect_handler_post_user_update(struct wlan_hdd_link_info *link_inf
 	ucfg_p2p_status_disconnect(vdev);
 	hdd_cfr_disconnect(vdev);
 
-	ucfg_cm_ft_reset(vdev);
-	ucfg_cm_reset_key(hdd_ctx->pdev, link_info->vdev_id);
-	hdd_clear_roam_profile_ie(adapter);
+	if (!is_link_switch) {
+		ucfg_cm_ft_reset(vdev);
+		ucfg_cm_reset_key(hdd_ctx->pdev, link_info->vdev_id);
+		hdd_clear_roam_profile_ie(adapter);
+	}
 	wlan_hdd_reset_bcn_rssi_history_stats(link_info);
 
 	if (adapter->device_mode == QDF_STA_MODE)

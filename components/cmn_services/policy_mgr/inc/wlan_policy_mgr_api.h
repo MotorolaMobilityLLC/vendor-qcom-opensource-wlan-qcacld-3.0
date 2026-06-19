@@ -548,15 +548,20 @@ QDF_STATUS policy_mgr_get_sap_mandt_chnl(struct wlan_objmgr_psoc *psoc,
  * force 20Mhz is enabled and country code is ID
  * @psoc: pointer to psoc
  * @freq: freq
+ * @vdev: vdev object pointer to check device mode
  *
  * This API is used to find out whether SAP's force 20Mhz support
- * is enabled
+ * is enabled. Returns true only when all three conditions are met:
+ * 1. Device mode is SAP (verified via vdev opmode)
+ * 2. Frequency is in 5GHz UNII-3 band
+ * 3. Country code is Indonesia ("ID") and INI gForceSAP20Mhz_cc_id is enabled
  *
  * Return: bool
  */
 bool
 policy_mgr_get_sap_force_20mhz_for_country_id(
 					struct wlan_objmgr_psoc *psoc,
+					struct wlan_objmgr_vdev *vdev,
 					qdf_freq_t freq);
 /**
  * policy_mgr_get_indoor_chnl_marking() - to get if indoor channel can be
@@ -1283,16 +1288,6 @@ QDF_STATUS policy_mgr_set_pcl(struct wlan_objmgr_psoc *psoc,
 			      struct policy_mgr_pcl_list *msg,
 			      uint8_t vdev_id,
 			      bool clear_vdev_pcl);
-
-/**
- * policy_mgr_check_and_disconnect_gc_on_last_dfs_freq()
- * @psoc: PSOC object information
- *
- * This function is used to issue disconnect for P2P client on STA connected DFS
- * channel when STA moves out of DFS channel.
- */
-void
-policy_mgr_check_and_disconnect_gc_on_last_dfs_freq(struct wlan_objmgr_psoc *psoc);
 
 /**
  * policy_mgr_incr_active_session() - increments the number of active sessions
@@ -5615,6 +5610,24 @@ void policy_mgr_handle_link_removal_on_vdev(struct wlan_objmgr_vdev *vdev);
 QDF_STATUS
 policy_mgr_handle_link_removal_on_standby(struct wlan_objmgr_vdev *vdev,
 					  struct ml_rv_info *reconfig_info);
+
+/**
+ * policy_mgr_handle_link_removal_on_standby_host() - Handle host-initiated
+ * link removal for MLO STA standby links
+ * @vdev: assoc vdev (mlo_vdev)
+ * @removal_link_bitmap: bitmask of IEEE link IDs to force-inactive
+ *
+ * Handle link removal for ML STA standby links triggered by host
+ * (e.g. regulatory band/country change). Guards against double-removal
+ * via LS_F_AP_REMOVAL_BIT and sends force link command to target.
+ * Caller is responsible for notifying cfg80211 after this call.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+policy_mgr_handle_link_removal_on_standby_host(
+				struct wlan_objmgr_vdev *vdev,
+				uint32_t removal_link_bitmap);
 
 /**
  * policy_mgr_is_mlo_sap_concurrency_allowed() - Check for mlo sap allowed

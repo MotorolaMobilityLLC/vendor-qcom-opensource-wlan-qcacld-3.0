@@ -393,7 +393,7 @@ static void wlan_hdd_sae_callback(struct wlan_hdd_link_info *link_info,
 	struct hdd_adapter *adapter = link_info->adapter;
 	struct hdd_context *hdd_ctx = adapter->hdd_ctx;
 	int flags;
-	struct sir_sae_info *sae_info = roam_info->sae_info;
+	struct external_auth_info *sae_info = roam_info->sae_info;
 	struct cfg80211_external_auth_params params = {0};
 	QDF_STATUS status;
 
@@ -2725,7 +2725,8 @@ hdd_change_sta_state_authenticated(struct wlan_hdd_link_info *link_info,
 	    adapter->device_mode == QDF_STA_MODE &&
 	    sta_ctx->conn_info.auth_type != eCSR_AUTH_TYPE_NONE &&
 	    sta_ctx->conn_info.auth_type != eCSR_AUTH_TYPE_OPEN_SYSTEM &&
-	    sta_ctx->conn_info.auth_type != eCSR_AUTH_TYPE_SHARED_KEY) {
+	    sta_ctx->conn_info.auth_type != eCSR_AUTH_TYPE_SHARED_KEY &&
+	    !wlan_vdev_mlme_is_mlo_link_vdev(link_info->vdev)) {
 
 		if (!hdd_handle_ipa_sta_mlo_conn(link_info, sta_ctx, &mac_addr))
 			goto set_peer_auth;
@@ -3608,6 +3609,13 @@ QDF_STATUS hdd_sme_roam_callback(void *context,
 		if (roam_info)
 			wlan_hdd_sae_callback(link_info, roam_info);
 		break;
+	case eCSR_ROAM_EXTERNAL_AUTH_REQUEST:
+		if (roam_info)
+			wlan_hdd_external_auth_callback(link_info,
+							&roam_info->ext_auth_info);
+		else
+			hdd_err("roam info is null");
+		break;
 	default:
 		break;
 	}
@@ -3985,6 +3993,7 @@ void hdd_cm_roam_connect_complete(struct wlan_objmgr_vdev *vdev)
 
 struct osif_cm_ops osif_ops = {
 	.connect_active_notify_cb = hdd_cm_connect_active_notify,
+	.connect_start_notify_cb  = hdd_cm_connect_start_notify,
 	.connect_complete_cb = hdd_cm_connect_complete,
 	.disconnect_complete_cb = hdd_cm_disconnect_complete,
 	.netif_queue_control_cb = hdd_cm_netif_queue_control,
@@ -4009,6 +4018,7 @@ struct osif_cm_ops osif_ops = {
 #endif
 	.send_vdev_keys_cb = hdd_cm_send_vdev_keys,
 	.get_scan_ie_params_cb = hdd_cm_get_scan_ie_params,
+	.mgmt_tx_status_cb = hdd_cm_mgmt_tx_status,
 #ifdef WLAN_BOOST_CPU_FREQ_IN_ROAM
 	.perfd_set_cpufreq_cb = hdd_cm_perfd_set_cpufreq,
 #endif

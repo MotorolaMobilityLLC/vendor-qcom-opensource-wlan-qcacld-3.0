@@ -2763,6 +2763,8 @@ static inline void mlme_init_sap_mlo_cfg(struct wlan_objmgr_psoc *psoc,
 {
 	sap_cfg->mlo_sap_support_link_num =
 		cfg_get(psoc, CFG_MLO_SAP_SUPPORT_LINK_NUM);
+	sap_cfg->mlo_sap_mcst_ie_support =
+		cfg_get(psoc, CFG_MLO_SAP_MCST_IE_SUPPORT);
 }
 #else
 static inline void mlme_init_sap_mlo_cfg(struct wlan_objmgr_psoc *psoc,
@@ -3509,6 +3511,17 @@ wlan_mlme_is_pmk_set_deferred(struct wlan_objmgr_psoc *psoc,
 
 	return set_pmk_pending;
 }
+
+void wlan_mlme_init_roam_high_rssi_delta(struct wlan_objmgr_psoc *psoc)
+{
+	struct wlan_mlme_psoc_ext_obj *mlme_obj;
+
+	mlme_obj = mlme_get_psoc_ext_obj(psoc);
+	if (!mlme_obj)
+		return;
+
+	mlme_obj->cfg.lfr.roam_high_rssi_delta = ROAM_HIGH_RSSI_OFFSET_INVALID;
+}
 #else
 static void mlme_init_roam_offload_cfg(struct wlan_objmgr_psoc *psoc,
 				       struct wlan_mlme_lfr_cfg *lfr)
@@ -3821,6 +3834,7 @@ static void mlme_init_lfr_cfg(struct wlan_objmgr_psoc *psoc,
 		cfg_get(psoc, CFG_LFR_ROAM_SCAN_HI_RSSI_MAXCOUNT);
 	lfr->roam_scan_hi_rssi_delta =
 		cfg_get(psoc, CFG_LFR_ROAM_SCAN_HI_RSSI_DELTA);
+	wlan_mlme_init_roam_high_rssi_delta(psoc);
 	lfr->roam_scan_hi_rssi_delay =
 		cfg_get(psoc, CFG_LFR_ROAM_SCAN_HI_RSSI_DELAY);
 	lfr->roam_scan_hi_rssi_ub =
@@ -6942,6 +6956,27 @@ void mlme_set_he_mcsset_for_nss(struct wlan_mlme_cfg *mlme_cfg,
 		dst_he_cap->tx_he_mcs_map_lt_80 = dst_tx_mcs;
 		*(uint16_t *)dst_he_cap->tx_he_mcs_map_160 = dst_tx_mcs;
 		*(uint16_t *)dst_he_cap->tx_he_mcs_map_80_80 = dst_tx_mcs;
+	}
+}
+
+void mlme_sym_he_mcsset_for_nss(tDot11fIEhe_cap *he_cap,
+				uint8_t tx_nss, uint8_t rx_nss)
+{
+	if (!he_cap->present || tx_nss == rx_nss)
+		return;
+
+	if (tx_nss < rx_nss) {
+		he_cap->tx_he_mcs_map_lt_80 = he_cap->rx_he_mcs_map_lt_80;
+		*(uint16_t *)he_cap->tx_he_mcs_map_160 =
+				*(uint16_t *)he_cap->rx_he_mcs_map_160;
+		*(uint16_t *)he_cap->tx_he_mcs_map_80_80 =
+				*(uint16_t *)he_cap->rx_he_mcs_map_80_80;
+	} else {
+		he_cap->rx_he_mcs_map_lt_80 = he_cap->tx_he_mcs_map_lt_80;
+		*(uint16_t *)he_cap->rx_he_mcs_map_160 =
+				*(uint16_t *)he_cap->tx_he_mcs_map_160;
+		*(uint16_t *)he_cap->rx_he_mcs_map_80_80 =
+				*(uint16_t *)he_cap->tx_he_mcs_map_80_80;
 	}
 }
 #endif

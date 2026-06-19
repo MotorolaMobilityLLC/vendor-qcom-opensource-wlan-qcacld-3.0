@@ -350,12 +350,14 @@ wma_get_concurrency_support(struct wlan_objmgr_psoc *psoc)
  * Version 9 - MHS power save feature support updated
  * Version 10- Collaborative Cluster Merging and 11KV enhancement
  * Version 11- 11KV enhancement
+ * Version 12 - 11KV roaming enhancement
+ * Version 13 - Advanced NAN cluster and Pairing support updated
  *
  * Return: None
  */
 static void wma_update_set_feature_version(struct target_feature_set *fs)
 {
-	fs->feature_set_version = 11;
+	fs->feature_set_version = 13;
 }
 
 /**
@@ -757,6 +759,9 @@ static void wma_set_default_tgt_config(tp_wma_handle wma_handle,
 	tgt_cfg->num_ocb_schedules = CFG_TGT_NUM_OCB_SCHEDULES;
 	tgt_cfg->twt_ap_sta_count = CFG_TGT_DEFAULT_TWT_AP_STA_COUNT;
 	tgt_cfg->enable_pci_gen = cfg_get(wma_handle->psoc, CFG_ENABLE_PCI_GEN);
+
+	tgt_cfg->iot_temporal_mode_enabled =
+		cfg_get(wma_handle->psoc, CFG_IOT_TEMPORAL_MODE_ENABLED);
 
 	tgt_cfg->mgmt_comp_evt_bundle_support = true;
 	tgt_cfg->tx_msdu_new_partition_id_support = true;

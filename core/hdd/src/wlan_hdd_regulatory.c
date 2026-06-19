@@ -42,6 +42,11 @@
 #include "wlan_mlo_mgr_public_api.h"
 #include <wlan_cfg80211.h>
 #include <nan_ucfg_api.h>
+#include "wlan_policy_mgr_api.h"
+#include "wlan_mlme_cmn.h"
+#include "osif_link_reconfig.h"
+#include "wlan_mlo_mgr_sta.h"
+#include "wlan_hdd_object_manager.h"
 
 #define REG_RULE_2412_2462    REG_RULE(2412-10, 2462+10, 40, 0, 20, 0)
 
@@ -1738,8 +1743,341 @@ hdd_is_phy_mode_changed(struct wlan_objmgr_psoc *psoc,
 	return true;
 }
 
+#ifdef WLAN_FEATURE_11BE_MLO
 /**
- * hdd_country_change_update_sta() - handle country code change for STA
+ * hdd_get_sta_link_count() - count active MLO links
+ * @adapter: HDD adapter pointer
+ *
+ * Return: number of active MLO links
+ */
+static uint8_t hdd_get_sta_link_count(struct hdd_adapter *adapter)
+{
+	struct wlan_hdd_link_info *link_info;
+	struct hdd_station_ctx *sta_ctx;
+	uint8_t num_links = 0;
+
+	hdd_adapter_for_each_active_link_info(adapter, link_info) {
+		sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(link_info);
+		if (sta_ctx &&
+		    sta_ctx->conn_info.ieee_link_id != WLAN_INVALID_LINK_ID)
+			num_links++;
+	}
+
+	return num_links;
+}
+
+/**
+ * hdd_mlo_link_disabled_on_reg_change() - handle standby MLO link freq disabled
+ * @link_info: link info for the standby link whose operating freq was disabled
+ * @def_vdev: deflink vdev already held by the caller (WLAN_OSIF_ID)
+ *
+ * Sends a force-inactive command via the deflink vdev and notifies cfg80211.
+ * Only called for standby links (link_info->vdev is NULL).
+ * Caller must hold a reference to @def_vdev for the duration of this call.
+ *
+ * Return: none
+ */
+static void
+hdd_mlo_link_disabled_on_reg_change(struct wlan_hdd_link_info *link_info,
+				    struct wlan_objmgr_vdev *def_vdev)
+{
+	struct hdd_station_ctx *sta_ctx;
+	uint8_t link_id;
+
+	sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(link_info);
+	if (!sta_ctx) {
+		hdd_debug("NULL sta_ctx");
+		return;
+	}
+	link_id = sta_ctx->conn_info.ieee_link_id;
+
+	if (!hdd_is_vdev_in_conn_state(link_info->adapter->deflink)) {
+		hdd_debug("deflink not connected, skip standby link %d",
+			  link_id);
+		return;
+	}
+
+	hdd_debug("MLO standby link_id %d freq disabled, force inactive",
+		  link_id);
+
+	policy_mgr_handle_link_removal_on_standby_host(def_vdev, BIT(link_id));
+	osif_standby_link_reconfig_notify(def_vdev, link_id);
+}
+
+/**
+ * hdd_country_change_handle_standby_link() - handle country change for a
+ * standby MLO link
+ * @hdd_ctx: Global HDD context
+ * @adapter: HDD adapter
+ * @link_info: link info for the standby link (vdev_id == WLAN_INVALID_VDEV_ID)
+ *
+ * A standby link has no active vdev so hdd_get_link_info_home_channel()
+ * returns 0.  Retrieves the channel via mlo_mgr_get_per_link_chan_info().
+ * If the frequency is disabled, calls hdd_mlo_link_disabled_on_reg_change().
+ *
+ * Return: true if the link's operating frequency is not disabled (standby can
+ *         be promoted); false if disabled, invalid, or channel info unavailable
+ */
+static bool
+hdd_country_change_handle_standby_link(struct hdd_context *hdd_ctx,
+				       struct hdd_adapter *adapter,
+				       struct wlan_hdd_link_info *link_info)
+{
+	struct hdd_station_ctx *sta_ctx;
+	struct wlan_objmgr_vdev *def_vdev;
+	struct wlan_channel standby_chan = {0};
+	qdf_freq_t oper_freq;
+	uint8_t link_id;
+	bool standby_link_active = false;
+
+	sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(link_info);
+	if (!sta_ctx) {
+		hdd_debug("NULL sta_ctx");
+		return false;
+	}
+
+	link_id = sta_ctx->conn_info.ieee_link_id;
+	if (link_id == WLAN_INVALID_LINK_ID)
+		return false;
+
+	def_vdev = hdd_objmgr_get_vdev_by_user(adapter->deflink, WLAN_OSIF_ID);
+	if (!def_vdev) {
+		hdd_debug("vdev NULL for standby link %d", link_id);
+		return false;
+	}
+
+	if (mlo_mgr_get_per_link_chan_info(def_vdev, link_id, &standby_chan)) {
+		hdd_debug("failed to get chan info for link %d", link_id);
+		goto release_vdev;
+	}
+
+	oper_freq = standby_chan.ch_freq;
+	if (!oper_freq)
+		goto release_vdev;
+	if (!wlan_reg_is_disable_for_pwrmode(hdd_ctx->pdev, oper_freq,
+					     REG_CURRENT_PWR_MODE)) {
+		standby_link_active = true;
+		goto release_vdev;
+	}
+	hdd_debug("standby link %d freq %d disabled", link_id, oper_freq);
+	hdd_mlo_link_disabled_on_reg_change(link_info, def_vdev);
+
+release_vdev:
+	hdd_objmgr_put_vdev_by_user(def_vdev, WLAN_OSIF_ID);
+
+	return standby_link_active;
+}
+
+/**
+ * hdd_sta_link_is_mlo() - check if a link_info belongs to an MLO connection
+ * @link_info: link info pointer
+ *
+ * Return: true if the link carries a valid IEEE link ID (MLO), false otherwise
+ */
+static bool hdd_sta_link_is_mlo(struct wlan_hdd_link_info *link_info)
+{
+	struct hdd_station_ctx *sta_ctx =
+			WLAN_HDD_GET_STATION_CTX_PTR(link_info);
+
+	if (!sta_ctx) {
+		hdd_debug("NULL sta_ctx");
+		return false;
+	}
+
+	return sta_ctx->conn_info.ieee_link_id != WLAN_INVALID_LINK_ID;
+}
+
+/**
+ * hdd_mlo_remove_link_on_vdev() - trigger policy manager link removal for vdev
+ * @link_info: link info for the active link being removed
+ *
+ * Return: none
+ */
+static void hdd_mlo_remove_link_on_vdev(struct wlan_hdd_link_info *link_info)
+{
+	struct wlan_objmgr_vdev *vdev;
+
+	vdev = hdd_objmgr_get_vdev_by_user(link_info, WLAN_OSIF_ID);
+	if (!vdev)
+		return;
+
+	policy_mgr_handle_link_removal_on_vdev(vdev);
+	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_ID);
+}
+
+/**
+ * hdd_mlo_notify_link_reconfig() - notify kernel that an MLO link is removed
+ * @link_info: link info for the removed link
+ *
+ * Return: none
+ */
+static void hdd_mlo_notify_link_reconfig(struct wlan_hdd_link_info *link_info)
+{
+	struct wlan_objmgr_vdev *vdev;
+
+	vdev = hdd_objmgr_get_vdev_by_user(link_info, WLAN_OSIF_ID);
+	if (!vdev)
+		return;
+
+	mlme_cm_osif_link_reconfig_notify(vdev);
+	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_ID);
+}
+
+#else /* WLAN_FEATURE_11BE_MLO */
+
+static inline uint8_t
+hdd_get_sta_link_count(struct hdd_adapter *adapter)
+{
+	return 0;
+}
+
+static inline bool
+hdd_country_change_handle_standby_link(struct hdd_context *hdd_ctx,
+				       struct hdd_adapter *adapter,
+				       struct wlan_hdd_link_info *link_info)
+{
+	return false;
+}
+
+static inline bool
+hdd_sta_link_is_mlo(struct wlan_hdd_link_info *link_info)
+{
+	return false;
+}
+
+static inline void
+hdd_mlo_remove_link_on_vdev(struct wlan_hdd_link_info *link_info)
+{
+}
+
+static inline void
+hdd_mlo_notify_link_reconfig(struct wlan_hdd_link_info *link_info)
+{
+}
+
+#endif /* WLAN_FEATURE_11BE_MLO */
+
+/**
+ * hdd_country_change_process_sta_link() - process country change for one
+ * STA/P2P_CLIENT active link
+ * @hdd_ctx: Global HDD context
+ * @adapter: HDD adapter
+ * @link_info: active link info to process (vdev_id is valid)
+ * @num_links: total active MLO link count for this adapter
+ * @num_disable_links: running count of disabled active links (updated in place)
+ * @has_enabled_standby: true if a standby link on an enabled freq was found
+ *
+ * Handles frequency, PHY mode, and bandwidth change detection for a single
+ * active MLO link.  When the link is disabled and a partner active link remains
+ * or @has_enabled_standby is true, notifies the kernel and calls
+ * policy_mgr_handle_link_removal_on_vdev() to send the FW command and activate
+ * a standby link if available.  Falls through to full disconnect only when all
+ * active links are disabled and no usable standby was found.
+ *
+ * Return: none
+ */
+static void
+hdd_country_change_process_sta_link(struct hdd_context *hdd_ctx,
+				    struct hdd_adapter *adapter,
+				    struct wlan_hdd_link_info *link_info,
+				    uint8_t num_links,
+				    uint8_t *num_disable_links,
+				    bool has_enabled_standby)
+{
+	struct hdd_station_ctx *sta_ctx;
+	struct wlan_objmgr_pdev *pdev;
+	struct wlan_objmgr_vdev *vdev;
+	uint32_t new_phy_mode;
+	bool freq_changed, phy_changed, width_changed;
+	bool sync_sta_disconnect;
+	qdf_freq_t oper_freq;
+	QDF_STATUS status;
+	enum qca_wlan_vendor_phy_mode vendor_phy_mode =
+						QCA_WLAN_VENDOR_PHY_MODE_AUTO;
+
+	pdev = hdd_ctx->pdev;
+
+	oper_freq = hdd_get_link_info_home_channel(link_info);
+	freq_changed = oper_freq ?
+		wlan_reg_is_disable_for_pwrmode(pdev, oper_freq,
+						REG_CURRENT_PWR_MODE) : false;
+
+	hdd_debug("Update vdev %d CAP IE", link_info->vdev_id);
+	sme_set_vdev_ies_per_band(hdd_ctx->mac_handle, link_info->vdev_id,
+				  QDF_STA_MODE);
+
+	sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(link_info);
+	if (!sta_ctx) {
+		hdd_debug("NULL sta_ctx");
+		return;
+	}
+	new_phy_mode = wlan_reg_get_max_phymode(pdev, REG_PHYMODE_MAX,
+						oper_freq);
+	width_changed = hdd_country_change_bw_check(link_info, oper_freq);
+
+	if (!hdd_is_vdev_in_conn_state(link_info)) {
+		hdd_set_vdev_phy_mode(adapter, vendor_phy_mode);
+		return;
+	}
+
+	phy_changed = hdd_is_phy_mode_changed(hdd_ctx->psoc, sta_ctx,
+					      new_phy_mode);
+	sync_sta_disconnect = false;
+	if (freq_changed &&
+	    !policy_mgr_is_hw_dbs_capable(hdd_ctx->psoc) &&
+	    policy_mgr_is_sta_sap_scc(hdd_ctx->psoc, oper_freq, false)) {
+		hdd_debug("disconnect STA synchronously");
+		sync_sta_disconnect = true;
+	}
+
+	if (!(phy_changed || freq_changed || width_changed)) {
+		hdd_debug("Remain on current channel but update tx power");
+		wlan_reg_update_tx_power_on_ctry_change(pdev,
+							link_info->vdev_id);
+		return;
+	}
+
+	hdd_debug("changed: phy %d, freq %d, width %d",
+		  phy_changed, freq_changed, width_changed);
+
+	if (hdd_sta_link_is_mlo(link_info)) {
+		(*num_disable_links)++;
+		hdd_debug("MLO links %d disable %d",
+			  num_links, *num_disable_links);
+		if (num_links > *num_disable_links || has_enabled_standby) {
+			/*
+			 * A partner active link (or a promotable standby) is
+			 * still available.  Notify the kernel and let
+			 * policy_mgr_handle_link_removal_on_vdev() send the FW
+			 * command and activate the standby if possible.
+			 */
+			hdd_mlo_notify_link_reconfig(link_info);
+			hdd_mlo_remove_link_on_vdev(link_info);
+			hdd_set_vdev_phy_mode(adapter, vendor_phy_mode);
+			sta_ctx->reg_phymode = new_phy_mode;
+			return;
+		}
+		/* All active links disabled, no usable standby: disconnect */
+		hdd_debug("all %d links disabled, disconnect", num_links);
+	}
+
+	vdev = hdd_objmgr_get_vdev_by_user(link_info, WLAN_OSIF_ID);
+	if (!vdev)
+		return;
+
+	status = wlan_mlo_mgr_link_switch_defer_disconnect_req(
+			vdev, CM_OSIF_DISCONNECT,
+			REASON_UNSPEC_FAILURE);
+	if (status != QDF_STATUS_E_ALREADY && QDF_IS_STATUS_ERROR(status))
+		wlan_hdd_cm_issue_disconnect(link_info, REASON_UNSPEC_FAILURE,
+					     sync_sta_disconnect);
+	hdd_set_vdev_phy_mode(adapter, vendor_phy_mode);
+	sta_ctx->reg_phymode = new_phy_mode;
+	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_ID);
+}
+
+/**
+ * hdd_country_change_update_sta() - handle country code change for STA (MLO)
  * @hdd_ctx: Global HDD context
  *
  * This function handles the stop/start/restart of STA/P2P_CLI adapters when
@@ -1750,102 +2088,43 @@ hdd_is_phy_mode_changed(struct wlan_objmgr_psoc *psoc,
 static void hdd_country_change_update_sta(struct hdd_context *hdd_ctx)
 {
 	struct hdd_adapter *adapter = NULL, *next_adapter = NULL;
-	struct hdd_station_ctx *sta_ctx = NULL;
-	struct wlan_objmgr_pdev *pdev = NULL;
-	uint32_t new_phy_mode;
-	bool freq_changed, phy_changed, width_changed;
-	bool sync_sta_disconnect;
-	qdf_freq_t oper_freq;
 	wlan_net_dev_ref_dbgid dbgid = NET_DEV_HOLD_COUNTRY_CHANGE_UPDATE_STA;
 	struct wlan_hdd_link_info *link_info;
-	enum qca_wlan_vendor_phy_mode vendor_phy_mode =
-						QCA_WLAN_VENDOR_PHY_MODE_AUTO;
-	QDF_STATUS status;
-
-	pdev = hdd_ctx->pdev;
+	uint8_t num_links;
+	uint8_t num_disable_links;
+	bool has_enabled_standby;
 
 	hdd_for_each_adapter_dev_held_safe(hdd_ctx, adapter, next_adapter,
 					   dbgid) {
-		hdd_adapter_for_each_active_link_info(adapter, link_info) {
-			width_changed = false;
-			phy_changed = false;
-			oper_freq = hdd_get_link_info_home_channel(link_info);
-			if (oper_freq)
-				freq_changed = wlan_reg_is_disable_for_pwrmode(
-							pdev, oper_freq,
-							REG_CURRENT_PWR_MODE);
-			else
-				freq_changed = false;
+		if (adapter->device_mode != QDF_STA_MODE &&
+		    adapter->device_mode != QDF_P2P_CLIENT_MODE) {
+			hdd_adapter_dev_put_debug(adapter, dbgid);
+			continue;
+		}
 
-			switch (adapter->device_mode) {
-			case QDF_P2P_CLIENT_MODE:
-				/*
-				 * P2P client is the same as STA
-				 * continue to next statement
-				 */
-			case QDF_STA_MODE:
-				hdd_debug("Update vdev %d CAP IE", link_info->vdev_id);
-				sme_set_vdev_ies_per_band(hdd_ctx->mac_handle,
-							  link_info->vdev_id,
-							  QDF_STA_MODE);
+		num_links = hdd_get_sta_link_count(adapter);
+		num_disable_links = 0;
+		has_enabled_standby = false;
 
-				sta_ctx =
-					WLAN_HDD_GET_STATION_CTX_PTR(link_info);
-				new_phy_mode = wlan_reg_get_max_phymode(pdev,
-								REG_PHYMODE_MAX,
-								oper_freq);
-
-				width_changed =
-					hdd_country_change_bw_check(link_info,
-								    oper_freq);
-
-				if (!hdd_is_vdev_in_conn_state(link_info)) {
-					hdd_set_vdev_phy_mode(adapter,
-							      vendor_phy_mode);
-					continue;
-				}
-
-				if (hdd_is_phy_mode_changed(hdd_ctx->psoc,
-							    sta_ctx,
-							    new_phy_mode))
-					phy_changed = true;
-
-				sync_sta_disconnect = false;
-				if (freq_changed &&
-				    !policy_mgr_is_hw_dbs_capable(hdd_ctx->psoc) &&
-				    policy_mgr_is_sta_sap_scc(hdd_ctx->psoc, oper_freq, false)) {
-					hdd_debug("disconnect STA synchronously");
-					sync_sta_disconnect = true;
-				}
-
-				if (phy_changed || freq_changed ||
-				    width_changed) {
-					hdd_debug("changed: phy %d, freq %d, width %d",
-						  phy_changed, freq_changed,
-						  width_changed);
-					status = wlan_mlo_mgr_link_switch_defer_disconnect_req(
-							link_info->vdev,
-							CM_OSIF_DISCONNECT,
-							REASON_UNSPEC_FAILURE);
-					if (status != QDF_STATUS_E_ALREADY && QDF_IS_STATUS_ERROR(status))
-						wlan_hdd_cm_issue_disconnect(
-								link_info,
-								REASON_UNSPEC_FAILURE,
-								sync_sta_disconnect);
-					hdd_set_vdev_phy_mode(adapter,
-							      vendor_phy_mode);
-					sta_ctx->reg_phymode = new_phy_mode;
-				} else {
-					hdd_debug("Remain on current channel but update tx power");
-					wlan_reg_update_tx_power_on_ctry_change(
-							    pdev,
-							    link_info->vdev_id);
-				}
-				break;
-			default:
-				break;
+		/* Process standby links */
+		if (num_links > 1) {
+			hdd_adapter_for_each_link_info(adapter, link_info) {
+				if (link_info->vdev_id == WLAN_INVALID_VDEV_ID &&
+				    hdd_country_change_handle_standby_link(
+						hdd_ctx, adapter, link_info))
+					has_enabled_standby = true;
 			}
 		}
+
+		/* Process active links */
+		hdd_adapter_for_each_active_link_info(adapter, link_info)
+			hdd_country_change_process_sta_link(
+				hdd_ctx, adapter, link_info, num_links,
+				&num_disable_links, has_enabled_standby);
+
+		hdd_debug("links %d disable %d standby %d",
+			  num_links, num_disable_links, has_enabled_standby);
+
 		/* dev_put has to be done here */
 		hdd_adapter_dev_put_debug(adapter, dbgid);
 	}
@@ -1929,15 +2208,22 @@ static bool
 hdd_is_sap_with_new_chan_width_needed(struct wlan_objmgr_psoc *psoc,
 				      struct wlan_objmgr_pdev *pdev,
 				      struct sap_config *sap_config,
-				      qdf_freq_t oper_freq)
+				      qdf_freq_t oper_freq,
+				      struct wlan_hdd_link_info *link_info)
 {
 	enum phy_ch_width new_ch_width;
+	struct sap_context *sap_ctx;
 
 	new_ch_width = sap_config->ch_params.ch_width;
 
-	/* Force SAP to 20MHz if INI is enabled and country is Indonesia */
+	/* Force SAP to 20MHz if INI is enabled, country is Indonesia
+	 * and device mode is SAP
+	 */
+	sap_ctx = WLAN_HDD_GET_SAP_CTX_PTR(link_info);
 	if (sap_config->ch_params.ch_width != CH_WIDTH_20MHZ &&
-	    policy_mgr_get_sap_force_20mhz_for_country_id(psoc, oper_freq)) {
+	    sap_ctx && link_info->vdev &&
+	    policy_mgr_get_sap_force_20mhz_for_country_id(
+			psoc, link_info->vdev, oper_freq)) {
 		hdd_debug("Force SAP to 20MHz due to INI and country code ID");
 		new_ch_width = CH_WIDTH_20MHZ;
 	}
@@ -2003,7 +2289,8 @@ static void hdd_country_change_update_sap(struct hdd_context *hdd_ctx)
 							hdd_ctx->psoc,
 							pdev,
 							sap_config,
-							oper_freq);
+							oper_freq,
+							link_info);
 
 				hdd_debug("phy_changes: %d, chan_width_changed: %d",
 					  phy_changed, chan_width_changed);

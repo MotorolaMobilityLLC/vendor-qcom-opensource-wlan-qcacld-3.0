@@ -717,6 +717,16 @@ static QDF_STATUS lim_mgmt_tdls_tx_complete(void *context, qdf_nbuf_t buf,
 		     is_tdls_setup_response_frm ||
 		     is_tdls_setup_confirm_frm ||
 		     is_tdls_teardown_frm)) {
+			pe_debug("tdls_frm_session_id: %x tx_complete: %x peer:" QDF_MAC_ADDR_FMT " self:" QDF_MAC_ADDR_FMT " is_discovery:%d is_discovery_rsp:%d is_setup_req:%d is_setup_rsp:%d is_setup_cnf:%d is_teardown:%d",
+				 mac_ctx->lim.tdls_frm_session_id, tx_complete,
+				 QDF_MAC_ADDR_REF(peer_mac),
+				 QDF_MAC_ADDR_REF(src_mac),
+				 is_tdls_discvory_frm,
+				 is_tdls_discovery_response_frm,
+				 is_tdls_setup_request_frm,
+				 is_tdls_setup_response_frm,
+				 is_tdls_setup_confirm_frm,
+				 is_tdls_teardown_frm);
 			uint8_t type, subtype;
 			uint8_t stats_reason = TDLS_STATS_REASON_GENERAL;
 			bool tx_ok = (tx_complete ==
@@ -787,13 +797,9 @@ static QDF_STATUS lim_mgmt_tdls_tx_complete(void *context, qdf_nbuf_t buf,
 		mac_ctx->lim.tdls_frm_session_id = NO_SESSION;
 	}
 
-	pe_debug("tdls_frm_session_id: %x tx_complete: %x peer:" QDF_MAC_ADDR_FMT " self:" QDF_MAC_ADDR_FMT " is_discovery:%d is_discovery_rsp:%d is_setup_req:%d is_setup_rsp:%d is_setup_cnf:%d is_teardown:%d",
+	pe_debug("tdls_frm_session_id: %x tx_complete: %x is_discovery:%d",
 		 mac_ctx->lim.tdls_frm_session_id, tx_complete,
-		 QDF_MAC_ADDR_REF(peer_mac),
-		 QDF_MAC_ADDR_REF(src_mac),
-		 is_tdls_discvory_frm, is_tdls_discovery_response_frm,
-		 is_tdls_setup_request_frm, is_tdls_setup_response_frm,
-		 is_tdls_setup_confirm_frm, is_tdls_teardown_frm);
+		 is_tdls_discvory_frm);
 
 	if (buf)
 		qdf_nbuf_free(buf);
@@ -1061,6 +1067,7 @@ static void populate_dot11f_tdls_ht_vht_cap(struct mac_context *mac,
 	qdf_size_t val_len;
 	struct mlme_vht_capabilities_info *vht_cap_info;
 	bool is_wideband;
+	enum phy_ch_width ch_width;
 
 	is_wideband =
 		wlan_cfg80211_tdls_is_fw_wideband_capable(pe_session->vdev);
@@ -1150,12 +1157,20 @@ static void populate_dot11f_tdls_ht_vht_cap(struct mac_context *mac,
 				vht_cap_info->rx_supp_data_rate;
 			vhtCap->txMCSMap = vht_cap_info->tx_mcs_map;
 			vhtCap->txSupDataRate = vht_cap_info->tx_supp_data_rate;
+
+			ch_width = (vhtCap->supportedChannelWidthSet >= VHT_CAP_160_SUPP) ?
+					CH_WIDTH_160MHZ : CH_WIDTH_80MHZ;
+
 			vhtCap->txMCSMap |= VHT_DISABLE_MCS_OVER_NSS(nss);
 			vhtCap->rxMCSMap |= VHT_DISABLE_MCS_OVER_NSS(nss);
 			vhtCap->txSupDataRate =
-				VHT_GET_DATARATE_FOR_NSS_AND_GI(nss, true);
+				VHT_GET_DATARATE_FOR_NSS_AND_GI(ch_width,
+								nss,
+								true);
 			vhtCap->rxHighSupDataRate =
-				VHT_GET_DATARATE_FOR_NSS_AND_GI(nss, true);
+				VHT_GET_DATARATE_FOR_NSS_AND_GI(ch_width,
+								nss,
+								true);
 		} else {
 			vhtCap->present = 0;
 		}
@@ -4526,6 +4541,11 @@ static void lim_check_aid_and_delete_peer(struct mac_context *p_mac,
 	size_t aid_bitmap_size = sizeof(session_entry->peerAIDBitmap);
 	struct qdf_mac_addr mac_addr;
 	QDF_STATUS status;
+	struct tdls_soc_priv_obj *tdls_soc;
+
+	/* Get TDLS soc object for DP notification */
+	tdls_soc = wlan_vdev_get_tdls_soc_obj(session_entry->vdev);
+
 	/*
 	 * Check all the set bit in peerAIDBitmap and delete the peer
 	 * (with that aid) entry from the hash table and add the aid
@@ -4544,6 +4564,19 @@ static void lim_check_aid_and_delete_peer(struct mac_context *p_mac,
 
 			pe_err("Deleting "QDF_MAC_ADDR_FMT,
 			       QDF_MAC_ADDR_REF(stads->staAddr));
+
+			/*
+			 * Notify DP to decrement counter.
+			 * Link state is hardcoded as TEARING since this is
+			 * common deletion path for CSA, roaming, link switch.
+			 */
+			if (tdls_soc && tdls_soc->tdls_dp_vdev_update) {
+				tdls_soc->tdls_dp_vdev_update(
+					&tdls_soc->soc,
+					session_entry->smeSessionId,
+					tdls_soc->tdls_update_dp_vdev_flags,
+					false);
+			}
 
 			if (!wlan_cm_is_vdev_roam_sync_inprogress(session_entry->vdev))
 				lim_send_deauth_mgmt_frame(
