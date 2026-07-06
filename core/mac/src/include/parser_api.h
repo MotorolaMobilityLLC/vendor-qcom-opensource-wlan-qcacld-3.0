@@ -2361,4 +2361,56 @@ sir_convert_probe_frame2_uhr_cap_struct(uint8_t *pframe,
 {
 }
 #endif
+
+#ifdef WLAN_FEATURE_11BN_SMD
+/**
+ * populate_smd_bss_transition_params() - Populate SMD BSS Transition Params IE
+ * @session: PE session
+ * @req: Link reconfiguration request
+ * @ie_buf: Buffer to write IE
+ * @ie_len: Length of IE written
+ *
+ * This function populates the SMD BSS Transition Parameters element
+ * for ST Preparation Request (Type=0) as defined in IEEE 802.11bn
+ * Section 9.4.2.357
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+populate_smd_bss_transition_params(
+	struct pe_session *session,
+	struct mlo_link_recfg_state_req *req,
+	uint8_t *ie_buf,
+	uint16_t *ie_len);
+
+/**
+ * populate_rv_mlo_ie_smd() - populate Reconfig MLO IE for SMD roaming
+ * @vdev: Pointer to vdev
+ * @session: Pointer to pe session
+ * @req: Pointer to MLO Reconfig request
+ *
+ * Populate the Reconfig MLO IE for SMD roaming in UHR Link Reconfig
+ * ST Preparation Request frame (Type=0). This function builds the
+ * Reconfig Multi-Link element with SMD-specific parameters including
+ * BSS Transition Parameters.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS populate_rv_mlo_ie_smd(struct wlan_objmgr_vdev *vdev,
+				  struct pe_session *session,
+				  struct mlo_link_recfg_state_req *req);
+
+QDF_STATUS
+lim_unpack_ieee80211_uhr_link_reconfig_req_payload(
+	uint8_t *frame, uint32_t frame_len,
+	struct wlan_uhr_link_reconfig_req *req);
+#else
+static inline QDF_STATUS
+lim_unpack_ieee80211_uhr_link_reconfig_req_payload(
+	uint8_t *frame, uint32_t frame_len,
+	void *req)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+#endif /* WLAN_FEATURE_11BN_SMD */
 #endif /* __PARSE_H__ */

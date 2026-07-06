@@ -119,6 +119,9 @@
 #define WLAN_MAX_BTM_CANDIDATES      8
 
 #define FW_ROAM_SYNC_TIMEOUT 7000
+#ifdef WLAN_FEATURE_11BN_SMD
+#define FW_SMD_ROAM_SYNC_TIMEOUT 35000
+#endif /* WLAN_FEATURE_11BN_SMD */
 
 /* Default value of WTC reason code */
 #define DISABLE_VENDOR_BTM_CONFIG 2
@@ -247,6 +250,10 @@ enum roam_stats_scan_type {
  * @ROAM_FRAME_SUBTYPE_M4: EAPOL M4 Frame
  * @ROAM_FRAME_SUBTYPE_GTK_M1: GTK M1 Frame
  * @ROAM_FRAME_SUBTYPE_GTK_M2: GTK M2 Frame
+ * @ROAM_FRAME_SUBTYPE_ST_PREP_REQ: ST PREP request Frame
+ * @ROAM_FRAME_SUBTYPE_ST_PREP_RESP: ST PREP response Frame
+ * @ROAM_FRAME_SUBTYPE_ST_EXEC_REQ: ST EXEC request Frame
+ * @ROAM_FRAME_SUBTYPE_ST_EXEC_RESP: ST EXEC response Frame
  */
 enum wlan_roam_frame_subtype {
 	ROAM_FRAME_SUBTYPE_M1 = 1,
@@ -255,6 +262,10 @@ enum wlan_roam_frame_subtype {
 	ROAM_FRAME_SUBTYPE_M4,
 	ROAM_FRAME_SUBTYPE_GTK_M1,
 	ROAM_FRAME_SUBTYPE_GTK_M2,
+	ROAM_FRAME_SUBTYPE_ST_PREP_REQ,
+	ROAM_FRAME_SUBTYPE_ST_PREP_RESP,
+	ROAM_FRAME_SUBTYPE_ST_EXEC_REQ,
+	ROAM_FRAME_SUBTYPE_ST_EXEC_RESP,
 };
 
 /**
@@ -1109,6 +1120,7 @@ struct ap_profile {
  * @band_6g_weightage: 6 GHz band weight value in percentage used to
  * individually manage the calculated scores for candidates in 6 GHz band
  * @uhr_caps_weightage: UHR caps weightage out of total score in %
+ * @smd_weightage: SMD support weightage out of total score in %
  */
 struct scoring_param {
 	uint32_t disable_bitmap;
@@ -1148,6 +1160,9 @@ struct scoring_param {
 	uint32_t band_6g_weightage;
 #ifdef WLAN_FEATURE_11BN
 	uint8_t uhr_caps_weightage;
+#ifdef WLAN_FEATURE_11BN_SMD
+	uint32_t smd_weightage;
+#endif
 #endif
 };
 
@@ -1243,6 +1258,10 @@ enum roam_scan_dwell_type {
  * @WLAN_ROAM_STATS_FRAME_SUBTYPE_EAPOL_GTK_M2: EAPOL-Key GTK M2 frame
  * @WLAN_ROAM_STATS_FRAME_SUBTYPE_AUTH_REQ: Authentication req frame
  * @WLAN_ROAM_STATS_FRAME_SUBTYPE_REASSOC_REQ: Reassociation req frame
+ * @WLAN_ROAM_STATS_FRAME_SUBTYPE_ST_PREP_REQ: SMD ST prep req frame
+ * @WLAN_ROAM_STATS_FRAME_SUBTYPE_ST_PREP_RESP: SMD ST prep resp frame
+ * @WLAN_ROAM_STATS_FRAME_SUBTYPE_ST_EXEC_REQ: SMD ST exec req frame
+ * @WLAN_ROAM_STATS_FRAME_SUBTYPE_ST_EXEC_RESP: SMD ST exec resp frame
  */
 enum eroam_frame_subtype {
 	WLAN_ROAM_STATS_FRAME_SUBTYPE_INVALID = 0,
@@ -1256,6 +1275,10 @@ enum eroam_frame_subtype {
 	WLAN_ROAM_STATS_FRAME_SUBTYPE_EAPOL_GTK_M2 = 8,
 	WLAN_ROAM_STATS_FRAME_SUBTYPE_AUTH_REQ = 9,
 	WLAN_ROAM_STATS_FRAME_SUBTYPE_REASSOC_REQ = 10,
+	WLAN_ROAM_STATS_FRAME_SUBTYPE_ST_PREP_REQ = 11,
+	WLAN_ROAM_STATS_FRAME_SUBTYPE_ST_PREP_RESP = 12,
+	WLAN_ROAM_STATS_FRAME_SUBTYPE_ST_EXEC_REQ = 13,
+	WLAN_ROAM_STATS_FRAME_SUBTYPE_ST_EXEC_RESP = 14,
 };
 
 /**
@@ -1501,6 +1524,23 @@ struct wlan_roam_btm_config {
 	uint32_t btm_query_bitmask;
 	uint32_t btm_candidate_min_score;
 };
+
+#ifdef WLAN_FEATURE_11BN_SMD
+/**
+ * struct wlan_roam_smd_config - SMD config params
+ * @vdev_id: VDEV on which the parameters should be applied
+ * @prefer_mode: The mode used to control SMD transition (trade-off between
+ *	low latency and packet loss)
+ * @flags: Control flags for SMD configuration
+ * @manual_conf: Manual configuration options
+ */
+struct wlan_roam_smd_config {
+	uint8_t vdev_id;
+	uint32_t prefer_mode;
+	uint32_t flags;
+	uint32_t manual_conf;
+};
+#endif
 
 /**
  * struct wlan_roam_neighbor_report_params -neighbour report params
@@ -2622,6 +2662,10 @@ struct roam_invoke_req {
  *			   WMI_ROAM_REASON_HO_FAILED is event expected
  * @CM_ROAM_NOTIF_SCAN_END: indicate roam scan end, notif_params to be sent
  *			    as WMI_ROAM_TRIGGER_REASON_ID
+ * @CM_ROAM_NOTIF_ROAM_SMD_START: indicate that SMD (Simultaneous Multi-link
+ *				  Device) roaming has started. notif_params1
+ *				  contains the requested setup IEEE links
+ *				  bitmap for target AP MLD
  */
 enum cm_roam_notif {
 	CM_ROAM_NOTIF_INVALID = 0,
@@ -2637,6 +2681,7 @@ enum cm_roam_notif {
 	CM_ROAM_NOTIF_DISASSOC_RECV,
 	CM_ROAM_NOTIF_HO_FAIL,
 	CM_ROAM_NOTIF_SCAN_END,
+	CM_ROAM_NOTIF_ROAM_SMD_START,
 };
 
 /**
@@ -2767,11 +2812,17 @@ enum roam_dispatcher_events {
  * @notif: roam notification
  * @notif_params: Contains roam invoke fail reason from wmi_roam_invoke_error_t
  *		  if reason is WMI_ROAM_REASON_INVOKE_ROAM_FAIL.
- * @notif_params1: notif_params1 is exact frame length of deauth or disassoc if
- *		   reason is WMI_ROAM_REASON_DEAUTH.
+ * @notif_params1: Context-dependent:
+ *		   - For SMD (WMI_ROAM_NOTIF_ROAM_SMD_START/ABORT):
+ *		     Requested setup IEEE links bitmap for target AP MLD
+ *		   - For DEAUTH (WMI_ROAM_REASON_DEAUTH):
+ *		     Exact frame length of deauth/disassoc frame
  * @hw_mode_trans_ind: HW mode transition indication
  * @deauth_disassoc_frame: Deauth/disassoc frame received from AP
  * @rso_timer_stopped: RSO timer stopped
+ * @num_vdev_repurpose_req: Number of vdev repurpose TLVs (priority ordered)
+ * @vdev_repurpose_req: Array to handle up to 3 TLVs
+ * @smd_transition_ie: SMD Transition IE from FW
  */
 struct roam_offload_roam_event {
 	uint8_t vdev_id;
@@ -2784,6 +2835,11 @@ struct roam_offload_roam_event {
 	struct cm_hw_mode_trans_ind *hw_mode_trans_ind;
 	uint8_t *deauth_disassoc_frame;
 	bool rso_timer_stopped;
+#ifdef WLAN_FEATURE_11BN_SMD
+	uint8_t num_vdev_repurpose_req;
+	struct smd_vdev_repurpose_req vdev_repurpose_req[WLAN_MAX_ML_BSS_LINKS];
+	struct smd_transition_ie_info *smd_transition_ie;
+#endif
 };
 
 /**
@@ -2858,6 +2914,67 @@ struct roam_pmkid_req_event {
 };
 
 /**
+ * struct wlan_vdev_repurpose_resp - VDEV repurpose response
+ * @vdev_id: VDEV ID that was repurposed
+ * @status: Status of the repurpose operation (0 is success)
+ */
+struct wlan_vdev_repurpose_resp {
+	uint32_t vdev_id;
+	uint32_t status;
+};
+
+/**
+ * struct roam_smd_prep_resp_status - Per-link PREP response status
+ * @ieee_link_id: IEEE link ID
+ * @status: Status for this link
+ */
+struct roam_smd_prep_resp_status {
+	uint32_t ieee_link_id;
+	uint32_t status;
+};
+
+/**
+ * struct wlan_roam_smd_start_status_params - SMD start status command params
+ * @vdev_id: VDEV ID
+ * @status: Overall status (0=SUCCESS, 1=UNSPECIFIC_FAIL, 2=VDEV_REPURPOSE_FAIL,
+ *          3=PREP_REQ_TX_NO_ACK, 4=PREP_RESP_RX_TIMEOUT)
+ * @num_vdev_repurpose_resp: Number of vdev repurpose response entries
+ * @vdev_repurpose_resp: Array of per-vdev repurpose response params
+ * @smd_transition_ie_len: Length of SMD transition IE
+ * @smd_transition_ie: SMD transition IE buffer from AP
+ * @num_prep_status: Number of per-link PREP status entries
+ * @prep_status_list: Array of per-link PREP response status
+ * @kck_len: KCK length for per AP-MLD PTK mode
+ * @kck: KCK buffer
+ */
+struct wlan_roam_smd_start_status_params {
+	uint32_t vdev_id;
+	uint32_t status;
+	uint8_t num_vdev_repurpose_resp;
+	struct wlan_vdev_repurpose_resp
+			vdev_repurpose_resp[WLAN_MAX_ML_BSS_LINKS];
+	uint32_t smd_transition_ie_len;
+	uint8_t *smd_transition_ie;
+	uint32_t num_prep_status;
+	struct roam_smd_prep_resp_status prep_status_list[WLAN_MAX_ML_BSS_LINKS];
+	uint32_t kck_len;
+	uint8_t *kck;
+};
+
+/**
+ * struct wlan_roam_synch_complete_params - Roam sync complete command params
+ * @vdev_id: VDEV ID
+ * @num_vdev_repurpose_resp: Number of vdev repurpose response entries
+ * @vdev_repurpose_resp: Array of per-vdev repurpose response params
+ */
+struct wlan_roam_synch_complete_params {
+	uint8_t vdev_id;
+	uint8_t num_vdev_repurpose_resp;
+	struct wlan_vdev_repurpose_resp
+			vdev_repurpose_resp[WLAN_MAX_ML_BSS_LINKS];
+};
+
+/**
  * struct wlan_cm_roam_tx_ops  - structure of tx function pointers for
  * roaming related commands
  * @send_vdev_set_pcl_cmd: TX ops function pointer to send set vdev PCL
@@ -2891,6 +3008,7 @@ struct roam_pmkid_req_event {
  * @send_roam_disconnect_params: Send roam disconnect params to FW
  * @allow_pm_after_roam: Allow runtime PM suspernd after roam synch
  * is complete or after roam abort/ho-failure
+ * @send_smd_roam_start_status_cmd: Send SMD roam start status to FW
  */
 struct wlan_cm_roam_tx_ops {
 	QDF_STATUS (*send_vdev_set_pcl_cmd)(struct wlan_objmgr_vdev *vdev,
@@ -2917,7 +3035,9 @@ struct wlan_cm_roam_tx_ops {
 				struct roam_disable_cfg *req);
 	QDF_STATUS (*send_roam_invoke_cmd)(struct wlan_objmgr_vdev *vdev,
 					   struct roam_invoke_req *req);
-	QDF_STATUS (*send_roam_sync_complete_cmd)(struct wlan_objmgr_vdev *vdev);
+	QDF_STATUS (*send_roam_sync_complete_cmd)(
+				struct wlan_objmgr_vdev *vdev,
+				struct wlan_roam_synch_complete_params *params);
 #ifdef WLAN_FEATURE_ROAM_OFFLOAD
 	QDF_STATUS (*send_roam_rt_stats_config)(struct wlan_objmgr_vdev *vdev,
 						uint8_t vdev_id, uint8_t value);
@@ -2959,6 +3079,10 @@ struct wlan_cm_roam_tx_ops {
 						  uint8_t command,
 						  struct wlan_roam_disconnect_params *req);
 	void (*allow_pm_after_roam)(struct wlan_objmgr_psoc *psoc);
+#ifdef WLAN_FEATURE_11BN_SMD
+	QDF_STATUS (*send_smd_roam_start_status_cmd)(struct wlan_objmgr_psoc *psoc,
+					struct wlan_roam_smd_start_status_params *params);
+#endif
 };
 
 /**
@@ -3204,6 +3328,12 @@ struct roam_offload_synch_ind {
 	uint8_t num_ml_key_material;
 	struct ml_key_material_param ml_key[WLAN_MAX_ML_BSS_LINKS];
 #endif
+#ifdef WLAN_FEATURE_11BN_SMD
+	uint8_t num_vdev_repurpose_req;
+	struct smd_vdev_repurpose_req vdev_repurpose_req[WLAN_MAX_ML_BSS_LINKS];
+	uint32_t smd_kdk_len;
+	uint8_t smd_kdk[MAX_PMK_LEN];
+#endif /* WLAN_FEATURE_11BN_SMD */
 };
 
 /**

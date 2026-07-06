@@ -46,6 +46,7 @@
 #include "wlan_mlo_link_force.h"
 #endif
 #include "wlan_mlo_link_recfg.h"
+#include "wlan_smd_roam.h"
 #include <../../core/src/wlan_cm_roam_offload.h>
 #include "wlan_mlo_mgr_sta.h"
 #ifdef WLAN_STA_SEAMLESS_ROAMING
@@ -467,7 +468,7 @@ bool wlan_cm_is_linkspeed_roam_trigger_supported(struct wlan_objmgr_psoc *psoc)
 QDF_STATUS
 wlan_cm_fw_roam_abort_req(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id)
 {
-	return cm_fw_roam_abort_req(psoc, vdev_id);
+	return cm_fw_roam_abort_req(psoc, vdev_id, NULL);
 }
 
 uint32_t wlan_cm_get_roam_band_value(struct wlan_objmgr_psoc *psoc,
@@ -3461,7 +3462,7 @@ cm_handle_roam_offload_events(struct roam_offload_roam_event *roam_event)
 	}
 	break;
 	case ROAM_REASON_INVALID:
-		cm_invalid_roam_reason_handler(roam_event->vdev_id,
+		cm_invalid_roam_reason_handler(roam_event,
 					       roam_event->notif,
 					       roam_event->notif_params);
 		break;
@@ -5063,6 +5064,14 @@ wlan_cm_roam_frame_subtype(struct roam_frame_info *frame, uint8_t frame_type)
 		return WLAN_ROAM_STATS_FRAME_SUBTYPE_EAPOL_GTK_M1;
 	case ROAM_FRAME_SUBTYPE_GTK_M2:
 		return WLAN_ROAM_STATS_FRAME_SUBTYPE_EAPOL_GTK_M2;
+	case ROAM_FRAME_SUBTYPE_ST_PREP_REQ:
+		return WLAN_ROAM_STATS_FRAME_SUBTYPE_ST_PREP_REQ;
+	case ROAM_FRAME_SUBTYPE_ST_PREP_RESP:
+		return WLAN_ROAM_STATS_FRAME_SUBTYPE_ST_PREP_RESP;
+	case ROAM_FRAME_SUBTYPE_ST_EXEC_REQ:
+		return WLAN_ROAM_STATS_FRAME_SUBTYPE_ST_EXEC_REQ;
+	case ROAM_FRAME_SUBTYPE_ST_EXEC_RESP:
+		return WLAN_ROAM_STATS_FRAME_SUBTYPE_ST_EXEC_RESP;
 	default:
 		return WLAN_ROAM_STATS_FRAME_SUBTYPE_AUTH_REQ;
 	}
@@ -6784,3 +6793,8 @@ wlan_set_log_instance_id(struct wlan_objmgr_pdev *pdev, uint8_t vdev_id)
 	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
 }
 #endif
+
+uint32_t cm_get_roam_sync_timeout(struct wlan_objmgr_vdev *vdev)
+{
+	return smd_get_roam_sync_timeout(vdev);
+}

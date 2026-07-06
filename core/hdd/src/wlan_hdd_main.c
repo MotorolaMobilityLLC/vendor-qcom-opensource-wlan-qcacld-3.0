@@ -6908,14 +6908,16 @@ QDF_STATUS hdd_roam_vdev_mac_addr_update(struct wlan_objmgr_vdev *primary_vdev,
 
 	link_vdev = cur_link_info->vdev;
 	if (link_vdev) {
-		status = ucfg_dp_update_link_mac_addr(link_vdev, new_self_mac,
-						      true);
-		if (QDF_IS_STATUS_ERROR(status)) {
-			hdd_debug("Failed to update DP link mac for vdev %d",
-				  vdev_id);
-			return status;
+		if (!qdf_is_macaddr_equal(old_self_mac, new_self_mac)) {
+			status = ucfg_dp_update_link_mac_addr(link_vdev,
+							      new_self_mac,
+							      true);
+			if (QDF_IS_STATUS_ERROR(status)) {
+				hdd_debug("Failed to update DP link mac for vdev %d",
+					  vdev_id);
+				return status;
+			}
 		}
-
 		wlan_vdev_mlme_set_linkaddr(link_vdev, new_self_mac->bytes);
 		wlan_vdev_mlme_set_macaddr(link_vdev, new_self_mac->bytes);
 	}
@@ -8358,7 +8360,6 @@ int hdd_vdev_destroy(struct wlan_hdd_link_info *link_info)
 	ucfg_scan_vdev_set_disable(vdev, REASON_VDEV_DOWN);
 	wlan_hdd_scan_abort(link_info);
 	hdd_vdev_deinit_components(vdev);
-	mlme_vdev_release_wakelocks(vdev);
 	hdd_mlo_t2lm_unregister_callback(vdev);
 	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_ID);
 
@@ -8965,7 +8966,6 @@ int hdd_vdev_create(struct wlan_hdd_link_info *link_info)
 	}
 
 	hdd_store_vdev_info(link_info, vdev);
-	mlme_vdev_create_wakelocks(vdev);
 	osif_cm_osif_priv_init(vdev);
 
 	if (hdd_adapter_is_ml_adapter(adapter))
@@ -11362,7 +11362,9 @@ static void hdd_stop_sap_go_per_link(struct wlan_hdd_link_info *link_info)
 	 * Note to restart sap after SSR driver needs below information
 	 * and is not cleared/freed on purpose in case of SAP SSR
 	 */
-	if (!cds_is_driver_recovering() || cds_is_driver_unloading()) {
+
+	if (!cds_is_driver_recovering() || cds_is_driver_unloading() ||
+	    !HDD_IS_NETDEV_UP(adapter)) {
 		qdf_atomic_clear_bit(SOFTAP_INIT_DONE, link_info->link_flags);
 		qdf_mem_free(ap_ctx->beacon);
 		ap_ctx->beacon = NULL;

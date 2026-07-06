@@ -168,7 +168,7 @@ static int dp_intf_is_tx_allowed(qdf_nbuf_t nbuf,
 				       peer_info);
 	dp_get_bss_peer_on_active_tdls(soc, peer_mac, dp_link, peer_info);
 
-	dp_set_peer_txpt_idx(nbuf, peer_info);
+	dp_set_peer_search_idx(nbuf, peer_info);
 
 	peer_state = peer_info->state;
 
@@ -534,13 +534,9 @@ void dp_get_transmit_mac_addr(struct wlan_dp_link *dp_link,
 		}
 		break;
 	case QDF_STA_MODE:
+	case QDF_P2P_CLIENT_MODE:
 		dp_get_tdls_mac_addr_if_active(dp_link, nbuf,
 					       mac_addr_tx_allowed);
-		break;
-	case QDF_P2P_CLIENT_MODE:
-		if (wlan_cm_is_vdev_active(dp_link->vdev))
-			qdf_copy_macaddr(mac_addr_tx_allowed,
-					 &dp_link->conn_info.bssid);
 		break;
 	default:
 		break;
@@ -797,7 +793,6 @@ dp_start_xmit(struct wlan_dp_link *dp_link, qdf_nbuf_t nbuf)
 	}
 
 	dp_fix_broadcast_eapol(dp_link, nbuf);
-	QDF_NBUF_CB_TX_VDEV_CTX(nbuf) = dp_link->link_id;
 
 	if (dp_intf->txrx_ops.tx.tx(soc, dp_link->link_id, nbuf)) {
 		dp_debug_rl("Failed to send packet from adapter %u",
@@ -906,7 +901,9 @@ QDF_STATUS dp_start_xmit_passthru(struct wlan_dp_link *dp_link, qdf_nbuf_t nbuf)
 
 	cdp_peer_get_info_by_peer_addr(soc, dest_mac, dp_link->link_id,
 				       &peer_info);
-	dp_set_peer_txpt_idx(nbuf, &peer_info);
+
+	if (peer_info.is_peer_assoc_done)
+		dp_set_peer_search_idx(nbuf, &peer_info);
 
 	QDF_NBUF_CB_TX_VDEV_CTX(nbuf) = dp_link->link_id;
 
@@ -987,7 +984,7 @@ void dp_sta_notify_tx_comp_cb(qdf_nbuf_t nbuf, void *ctx, uint16_t flag)
 	struct wlan_dp_intf *dp_intf = dp_link->dp_intf;
 	enum qdf_proto_subtype subtype;
 	struct qdf_mac_addr *dest_mac_addr;
-	QDF_STATUS status;
+	struct wlan_objmgr_vdev *vdev;
 
 	if (is_dp_intf_valid(dp_intf))
 		return;
@@ -1027,10 +1024,10 @@ void dp_sta_notify_tx_comp_cb(qdf_nbuf_t nbuf, void *ctx, uint16_t flag)
 	}
 
 	/* Since it is TDLS call took TDLS vdev ref*/
-	status = wlan_objmgr_vdev_try_get_ref(dp_link->vdev, WLAN_TDLS_SB_ID);
-	if (QDF_IS_STATUS_SUCCESS(status)) {
-		wlan_tdls_update_tx_pkt_cnt(dp_link->vdev, dest_mac_addr);
-		wlan_objmgr_vdev_release_ref(dp_link->vdev, WLAN_TDLS_SB_ID);
+	vdev = dp_objmgr_get_vdev_by_user(dp_link, WLAN_TDLS_SB_ID);
+	if (vdev) {
+		wlan_tdls_update_tx_pkt_cnt(vdev, dest_mac_addr);
+		dp_objmgr_put_vdev_by_user(vdev, WLAN_TDLS_SB_ID);
 	}
 }
 
@@ -2047,7 +2044,7 @@ QDF_STATUS dp_rx_packet_cbk(void *dp_link_context,
 	bool is_eapol, send_over_nl;
 	bool is_dhcp, is_ip_mcast;
 	struct dp_tx_rx_stats *stats;
-	QDF_STATUS status;
+	struct wlan_objmgr_vdev *vdev;
 	uint8_t pkt_type;
 
 	/* Sanity check on inputs */
@@ -2162,13 +2159,11 @@ QDF_STATUS dp_rx_packet_cbk(void *dp_link_context,
 		mac_addr = (struct qdf_mac_addr *)(qdf_nbuf_data(nbuf) +
 						   QDF_NBUF_SRC_MAC_OFFSET);
 
-		status = wlan_objmgr_vdev_try_get_ref(dp_link->vdev,
-						      WLAN_TDLS_SB_ID);
-		if (QDF_IS_STATUS_SUCCESS(status)) {
-			wlan_tdls_update_rx_pkt_cnt(dp_link->vdev, mac_addr,
+		vdev = dp_objmgr_get_vdev_by_user(dp_link, WLAN_TDLS_SB_ID);
+		if (vdev) {
+			wlan_tdls_update_rx_pkt_cnt(vdev, mac_addr,
 						    dest_mac_addr);
-			wlan_objmgr_vdev_release_ref(dp_link->vdev,
-						     WLAN_TDLS_SB_ID);
+			dp_objmgr_put_vdev_by_user(vdev, WLAN_TDLS_SB_ID);
 		}
 
 		if (dp_rx_pkt_tracepoints_enabled())

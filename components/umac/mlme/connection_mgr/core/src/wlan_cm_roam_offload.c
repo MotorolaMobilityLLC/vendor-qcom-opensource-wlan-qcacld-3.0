@@ -55,6 +55,7 @@
 #include "wlan_cm_public_struct.h"
 #include "wlan_policy_mgr_i.h"
 #include <wlan_mlo_link_recfg.h>
+#include <wlan_smd_roam.h>
 
 #define MIN_FIRST_BMISS_CNT 2
 #define MIN_FINAL_BMISS_CNT 5
@@ -1664,6 +1665,23 @@ cm_update_mlo_score_params(struct scoring_param *req_score_params,
 }
 #endif
 
+#ifdef WLAN_FEATURE_11BN_SMD
+static void
+cm_update_smd_score_params(struct scoring_param *req_score_params,
+			   struct weight_cfg *weight_config)
+{
+	req_score_params->smd_weightage = weight_config->smd_weightage;
+	mlme_debug("smd score params: smd_weightage 0x%x",
+		   req_score_params->smd_weightage);
+}
+#else
+static void
+cm_update_smd_score_params(struct scoring_param *req_score_params,
+			   struct weight_cfg *weight_config)
+{
+}
+#endif
+
 void cm_update_owe_info(struct wlan_objmgr_vdev *vdev,
 			struct wlan_cm_connect_resp *rsp, uint8_t vdev_id)
 {
@@ -1877,6 +1895,7 @@ static void cm_update_score_params(struct wlan_objmgr_psoc *psoc,
 	req_score_params->band_2g_weightage = cfg_params->band_2g_weightage;
 	req_score_params->band_5g_weightage = cfg_params->band_5g_weightage;
 	req_score_params->band_6g_weightage = cfg_params->band_6g_weightage;
+	cm_update_smd_score_params(req_score_params, weight_config);
 }
 
 static uint32_t cm_crpto_cipher_wmi_cipher(int32_t cipherset)
@@ -4015,6 +4034,13 @@ cm_roam_stop_req(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 		return QDF_STATUS_SUCCESS;
 	}
 
+	if (smd_roam_skip_rso(vdev)) {
+		mlme_debug("vdev %d: skip RSO stop — SMD_ROAM_SYNC in progress",
+			   vdev_id);
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
+		return QDF_STATUS_E_FAILURE;
+	}
+
 	if (mlo_is_link_recfg_in_progress(vdev)) {
 		mlme_debug("skip RSO cmd for vdev %d due to link recfg is in progress",
 			   vdev_id);
@@ -5053,8 +5079,17 @@ cm_roam_switch_to_rso_enable(struct wlan_objmgr_pdev *pdev,
 		 * of roam invoke or if roaming was disabled due to
 		 * other reasons like SAP start/connect on other vdev,
 		 * the state should be transitioned to RSO STOPPED.
+		 *
+		 * Exception: when reason is ROAM_ABORT, control_bitmap may be
+		 * set by a concurrent SAP start that was deferred via
+		 * rso_pending_disable_req_bitmap while roaming was in progress.
+		 * Do not transition to RSO_STOPPED here — cm_roam_abort_event()
+		 * will flush the pending bitmap and send RSO_STOP cleanly after
+		 * FW completes the abort. Sending RSO_STOP now races with
+		 * in-flight FW scan IPC events and causes an ExIPC crash.
 		 */
-		if (sup_disabled_roaming || control_bitmap)
+		if (sup_disabled_roaming ||
+		    (control_bitmap && reason != REASON_ROAM_ABORT))
 			new_roam_state = WLAN_ROAM_RSO_STOPPED;
 		else
 			new_roam_state = WLAN_ROAM_RSO_ENABLED;
@@ -5103,7 +5138,7 @@ cm_roam_switch_to_rso_enable(struct wlan_objmgr_pdev *pdev,
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	if (control_bitmap) {
+	if (control_bitmap && reason != REASON_ROAM_ABORT) {
 		mlme_debug("ROAM: RSO Disabled internally: vdev[%d] bitmap[0x%x]",
 			   vdev_id, control_bitmap);
 		return QDF_STATUS_E_FAILURE;
@@ -5556,6 +5591,13 @@ cm_roam_state_change(struct wlan_objmgr_pdev *pdev,
 						    WLAN_MLME_NB_ID);
 	if (!vdev)
 		return status;
+
+	if (smd_roam_skip_rso(vdev)) {
+		mlme_debug("vdev %d: skip RSO state change — SMD_ROAM_SYNC in progress",
+			   vdev_id);
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_NB_ID);
+		return QDF_STATUS_E_INVAL;
+	}
 
 	if (wlan_vdev_mlme_is_mlo_link_switch_in_progress(vdev)) {
 		mlme_debug("link switch in progress. skip roam state change");
@@ -7864,11 +7906,64 @@ cm_roam_get_eapol_tag(enum wlan_roam_frame_subtype subtype)
 		return WLAN_GTK_M1;
 	case ROAM_FRAME_SUBTYPE_GTK_M2:
 		return WLAN_GTK_M2;
+	case ROAM_FRAME_SUBTYPE_ST_PREP_REQ:
+		return WLAN_ST_PREP_REQ;
+	case ROAM_FRAME_SUBTYPE_ST_PREP_RESP:
+		return WLAN_ST_PREP_RESP;
+	case ROAM_FRAME_SUBTYPE_ST_EXEC_REQ:
+		return WLAN_ST_EXEC_REQ;
+	case ROAM_FRAME_SUBTYPE_ST_EXEC_RESP:
+		return WLAN_ST_EXEC_RESP;
 	default:
 		break;
 	}
 
 	return WLAN_TAG_MAX;
+}
+#endif
+
+#if defined(CONNECTIVITY_DIAG_EVENT) && defined(WLAN_FEATURE_ROAM_OFFLOAD) && \
+    defined(WLAN_FEATURE_11BN_SMD)
+/**
+ * cm_roam_log_smd_st_prep_frame() - Log SMD ST Preparation frame for
+ *                                   connectivity diagnostics
+ * @vdev: vdev pointer
+ * @bssid: BSSID of the AP with which ST Prep frame is exchanged
+ * @is_req: true if ST_PREP_REQ (TX), false if ST_PREP_RESP (RX)
+ * @tx_status: TX status for request frame, 0 for response frame
+ * @status_code: Status code from ST_PREP_RESP, 0 for request frame
+ *
+ * Called by the host ST Preparation frame TX/RX path to log the frame
+ * via connectivity diagnostics. ST_PREP_REQ and ST_PREP_RESP are
+ * host-handled (not reported by FW via roam frame info event).
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+cm_roam_log_smd_st_prep_frame(struct wlan_objmgr_vdev *vdev,
+			      struct qdf_mac_addr *bssid,
+			      bool is_req, uint32_t tx_status,
+			      uint16_t status_code)
+{
+	struct roam_frame_info frame_data = {0};
+	struct wmi_roam_scan_data scan_data = {0};
+	struct wmi_roam_result result = {0};
+
+	if (!vdev || !bssid)
+		return QDF_STATUS_E_INVAL;
+
+	frame_data.present = true;
+	qdf_mem_copy(&frame_data.bssid, bssid, sizeof(*bssid));
+	frame_data.timestamp = (uint32_t)qdf_get_time_of_the_day_ms();
+	frame_data.type = ROAM_FRAME_INFO_FRAME_TYPE_EXT;
+	frame_data.subtype = is_req ? ROAM_FRAME_SUBTYPE_ST_PREP_REQ :
+				      ROAM_FRAME_SUBTYPE_ST_PREP_RESP;
+	frame_data.is_rsp = !is_req;
+	frame_data.tx_status = tx_status;
+	frame_data.status_code = status_code;
+
+	return cm_roam_mgmt_frame_event(vdev, &frame_data,
+					&scan_data, &result);
 }
 #endif
 

@@ -59,6 +59,7 @@
 #ifdef FEATURE_DAL_DP_SUPPORT
 #include "cdp_txrx_bus.h"
 #endif
+#include "wlan_dp_stc.h"
 
 #ifdef WLAN_FEATURE_11BE_MLO
 static inline
@@ -1549,7 +1550,7 @@ ucfg_dp_update_bss_peer_info_for_tdls_ctrl(struct wlan_objmgr_psoc *psoc,
 	qdf_copy_macaddr(&bss_mac_addr, &dp_link->conn_info.bssid);
 	cdp_peer_get_info_by_peer_addr(soc, bss_mac_addr.bytes,
 				       dp_link->link_id, &peer_info);
-	dp_set_peer_txpt_idx(nbuf, &peer_info);
+	dp_set_peer_search_idx(nbuf, &peer_info);
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -3664,4 +3665,21 @@ void ucfg_dp_spm_set_logmask(struct wlan_objmgr_psoc *psoc, uint32_t mask)
 
 	wlan_dp_spm_set_logmask(dp_ctx, mask);
 }
+
+#ifdef FEATURE_WLAN_PREDICTIVE_ROAMING
+bool
+ucfg_dp_stc_predictive_roaming_enabled(struct wlan_objmgr_psoc *psoc)
+{
+	struct wlan_dp_psoc_context *dp_ctx;
+
+	dp_ctx = dp_psoc_get_priv(psoc);
+	if (!dp_ctx) {
+		dp_err("DP context not found");
+		return false;
+	}
+
+	return wlan_dp_stc_is_predictive_roaming_enabled(dp_ctx);
+}
+#endif
+
 #endif

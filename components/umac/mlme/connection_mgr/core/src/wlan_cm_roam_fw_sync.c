@@ -46,6 +46,7 @@
 #include "connection_mgr/core/src/wlan_cm_sm.h"
 #include <wlan_mlo_mgr_sta.h>
 #include "wlan_mlo_mgr_roam.h"
+#include "wlan_smd_roam.h"
 #include "wlan_vdev_mgr_utils_api.h"
 #include "wlan_mlo_link_force.h"
 #include <wlan_psoc_mlme_api.h>
@@ -145,6 +146,9 @@ QDF_STATUS cm_fw_roam_sync_req(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 	status = cm_sm_deliver_event(vdev, WLAN_CM_SM_EV_ROAM_SYNC,
 				     event_data_len, event);
 
+	if (smd_handle_cm_roam_sync_pending(vdev, status))
+		goto done;
+
 	if (QDF_IS_STATUS_ERROR(status)) {
 		mlme_err("Roam sync was not handled");
 		wlan_cm_roam_state_change(wlan_vdev_get_pdev(vdev),
@@ -152,6 +156,7 @@ QDF_STATUS cm_fw_roam_sync_req(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 					  REASON_ROAM_SYNCH_FAILED);
 	}
 
+done:
 	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_SB_ID);
 
 	return status;
@@ -774,6 +779,24 @@ cm_fill_num_roam_links_info(struct wlan_roam_sync_info *roam_info,
 }
 #endif
 
+#ifdef WLAN_FEATURE_11BN_SMD
+static inline void
+cm_fill_roam_smd_kdk(struct wlan_roam_sync_info *roaming_info,
+		     struct roam_offload_synch_ind *roam_synch_data)
+{
+	roaming_info->smd_kdk_len = roam_synch_data->smd_kdk_len;
+	if (roaming_info->smd_kdk_len)
+		qdf_mem_copy(roaming_info->smd_kdk, roam_synch_data->smd_kdk,
+			     roaming_info->smd_kdk_len);
+}
+#else
+static inline void
+cm_fill_roam_smd_kdk(struct wlan_roam_sync_info *roaming_info,
+		     struct roam_offload_synch_ind *roam_synch_data)
+{
+}
+#endif /* WLAN_FEATURE_11BN_SMD */
+
 static QDF_STATUS
 cm_fill_roam_info(struct wlan_objmgr_vdev *vdev,
 		  struct roam_offload_synch_ind *roam_synch_data,
@@ -857,6 +880,7 @@ cm_fill_roam_info(struct wlan_objmgr_vdev *vdev,
 	roaming_info->update_erp_next_seq_num =
 			roam_synch_data->update_erp_next_seq_num;
 	roaming_info->next_erp_seq_num = roam_synch_data->next_erp_seq_num;
+	cm_fill_roam_smd_kdk(roaming_info, roam_synch_data);
 
 	cm_fils_update_erp_seq_num(vdev, roaming_info->next_erp_seq_num, cm_id);
 	cm_update_assoc_btm_cap(vdev, rsp);
@@ -1220,6 +1244,7 @@ cm_fw_roam_sync_propagation(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 	bool eht_capab = false;
 	struct pe_session *session;
 	struct mac_context *mac_ctx = cds_get_context(QDF_MODULE_ID_PE);
+	struct wlan_roam_synch_complete_params sync_params = {};
 
 	if (!mac_ctx)
 		return QDF_STATUS_E_FAILURE;
@@ -1312,7 +1337,10 @@ cm_fw_roam_sync_propagation(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 				   QDF_MAC_ADDR_REF(connect_rsp->bssid.bytes));
 			cm_roam_start_init_on_connect(pdev, vdev_id);
 		}
-		wlan_cm_tgt_send_roam_sync_complete_cmd(psoc, vdev_id);
+		sync_params.vdev_id = vdev_id;
+		wlan_cm_tgt_send_roam_sync_complete_cmd(psoc,
+							&sync_params);
+
 		mlo_roam_update_connected_links(vdev, connect_rsp);
 		mlo_set_single_link_ml_roaming(psoc, vdev_id,
 					       false);

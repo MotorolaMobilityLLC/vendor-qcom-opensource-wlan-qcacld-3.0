@@ -1107,13 +1107,14 @@ cm_akm_roam_allowed(struct wlan_objmgr_psoc *psoc,
 
 /**
  * cm_invalid_roam_reason_handler() - Handler for invalid roam reason
- * @vdev_id: vdev id
+ * @roam_event: roam offload event ptr
  * @notif: roam notification of type enum cm_roam_notif
  * @reason: Notif param value from the roam event that carries trigger reason
  *
  * Return: QDF_STATUS
  */
-void cm_invalid_roam_reason_handler(uint32_t vdev_id, enum cm_roam_notif notif,
+void cm_invalid_roam_reason_handler(struct roam_offload_roam_event *roam_event,
+				    enum cm_roam_notif notif,
 				    uint32_t reason);
 
 /**
@@ -2538,4 +2539,17 @@ static inline void
 wlan_set_log_instance_id(struct wlan_objmgr_pdev *pdev, uint8_t vdev_id)
 {}
 #endif
+
+/**
+ * cm_get_roam_sync_timeout() - Get serialization timeout for FW roam command
+ * @vdev: VDEV object
+ *
+ * Returns FW_SMD_ROAM_SYNC_TIMEOUT when WLAN_FEATURE_11BN_SMD is enabled
+ * and SMD roaming is in progress on the vdev, FW_ROAM_SYNC_TIMEOUT otherwise.
+ *
+ * Return: timeout in milliseconds
+ */
+uint32_t
+cm_get_roam_sync_timeout(struct wlan_objmgr_vdev *vdev);
+
 #endif  /* WLAN_CM_ROAM_API_H__ */

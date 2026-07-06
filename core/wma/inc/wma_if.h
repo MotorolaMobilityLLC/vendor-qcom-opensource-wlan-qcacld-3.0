@@ -283,6 +283,8 @@ typedef struct {
 	/* The return status of SIR_HAL_ADD_STA_REQ is reported here */
 	QDF_STATUS status;
 	uint8_t updateSta;
+	/* 1 = passthru NEW: WMI_PEER_CREATE only; skip WMI_PEER_ASSOC_CMDID */
+	uint8_t create_only;
 	uint8_t rmfEnabled;
 	uint32_t encryptType;
 	uint8_t sessionId;
@@ -356,6 +358,11 @@ typedef struct {
 	bool uhr_capable;
 	struct wlan_uhr_cap_info uhr_config;
 	struct wlan_uhr_op_ie uhr_op_ie;
+#endif
+#ifdef WLAN_FEATURE_11BN_SMD
+	bool roam_enabled;
+	bool dl_data_forwarding;
+	bool ul_data_forwarding;
 #endif
 } tAddStaParams, *tpAddStaParams;
 

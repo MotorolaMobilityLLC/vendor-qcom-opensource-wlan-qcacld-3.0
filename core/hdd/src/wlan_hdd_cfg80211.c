@@ -249,6 +249,7 @@
 #include "osif_twt_ext_req.h"
 #include "osif_twt_internal.h"
 #include "wlan_vdev_mgr_utils_api.h"
+#include "wlan_hdd_eht.h"
 
 /*
  * A value of 100 (milliseconds) can be sent to FW.
@@ -915,6 +916,24 @@ static const struct ieee80211_iface_limit
 
 };
 
+/*
+ * Monitor / Passthru with max_interfaces=2 so it is not filtered out on
+ * non-DBS and 1x1-DBS targets by the max_interfaces > 2 check in
+ * wlan_hdd_update_iface_combination(). Covers standalone monitor and
+ * STA + monitor concurrency on those targets.
+ */
+static const struct ieee80211_iface_limit
+	wlan_hdd_mon_sta_iface_limit[] = {
+	{
+		.max = 1,
+		.types = BIT(NL80211_IFTYPE_MONITOR),
+	},
+	{
+		.max = 1,
+		.types = BIT(NL80211_IFTYPE_STATION),
+	},
+};
+
 #if defined(WLAN_FEATURE_NAN) && \
 	   (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 9, 0))
 /* STA + SAP + NAN. NAN represents NAN disc+NDI support */
@@ -1139,6 +1158,13 @@ static struct ieee80211_iface_combination
 		.max_interfaces = 3,
 		.num_different_channels = 2,
 		.n_limits = ARRAY_SIZE(wlan_hdd_mon_iface_limit),
+	},
+	/* Monitor / Passthru (non-DBS and 1x1-DBS safe) */
+	{
+		.limits = wlan_hdd_mon_sta_iface_limit,
+		.max_interfaces = 2,
+		.num_different_channels = 2,
+		.n_limits = ARRAY_SIZE(wlan_hdd_mon_sta_iface_limit),
 	},
 #if defined(WLAN_FEATURE_NAN) && \
 	   (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 9, 0))
@@ -2260,14 +2286,40 @@ static const struct nl80211_vendor_cmd_info wlan_hdd_cfg80211_vendor_events[] = 
 		.subcmd = QCA_NL80211_VENDOR_SUBCMD_IDLE_SHUTDOWN,
 	},
 	FEATURE_TX_POWER_BOOST_EVENTS
+#if (defined(WLAN_FEATURE_11BI_SECURITY) && \
+		defined(CFG80211_80211BI_AUTH_SUPPORT)) || \
+		defined(WLAN_FEATURE_11BN_SMD)
+#define WLAN_EXTERNAL_AUTH_INDEX QCA_NL80211_VENDOR_SUBCMD_EXTERNAL_AUTH_INDEX
+#define FEATURE_EXTERNAL_AUTHENTICATION_EVENT                  \
+[QCA_NL80211_VENDOR_SUBCMD_EXTERNAL_AUTH_INDEX] = {            \
+	.vendor_id = QCA_NL80211_VENDOR_ID,                    \
+	.subcmd = QCA_NL80211_VENDOR_SUBCMD_EXTERNAL_AUTH,     \
+},
+#define FEATURE_EXTERNAL_AUTHENTICATION_COMMAND                         \
+{                                                                       \
+	.info.vendor_id = QCA_NL80211_VENDOR_ID,                        \
+	.info.subcmd = QCA_NL80211_VENDOR_SUBCMD_EXTERNAL_AUTH,         \
+	.flags = WIPHY_VENDOR_CMD_NEED_WDEV |                           \
+		WIPHY_VENDOR_CMD_NEED_NETDEV |                          \
+		WIPHY_VENDOR_CMD_NEED_RUNNING,                          \
+	.doit = wlan_hdd_cfg80211_external_auth_cmd,                    \
+	vendor_command_policy(wlan_external_auth_policy,                \
+			      QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_MAX)   \
+},
+#else
+#define WLAN_EXTERNAL_AUTH_INDEX 0
+#define FEATURE_EXTERNAL_AUTHENTICATION_EVENT
+#define FEATURE_EXTERNAL_AUTHENTICATION_COMMAND
+#endif
 #ifdef WLAN_FEATURE_11BE_MLO
 	[QCA_NL80211_VENDOR_SUBCMD_LINK_STATE_CHANGE_INDEX] = {
 		.vendor_id = QCA_NL80211_VENDOR_ID,
 		.subcmd = QCA_NL80211_VENDOR_SUBCMD_LINK_STATE_CHANGE,
 	},
 #endif
-#if defined(WLAN_FEATURE_11BI_SECURITY) && \
-		defined(CFG80211_80211BI_AUTH_SUPPORT)
+#if (defined(WLAN_FEATURE_11BI_SECURITY) && \
+		defined(CFG80211_80211BI_AUTH_SUPPORT)) || \
+		defined(WLAN_FEATURE_11BN_SMD)
 	FEATURE_EXTERNAL_AUTHENTICATION_EVENT
 #endif
 	FEATURE_TDLS_VENDOR_EVENTS
@@ -16152,10 +16204,14 @@ hdd_fill_vdev_up_nss_chains_limits(struct wlan_hdd_link_info *link_info,
 	iter_band = (def_band == NSS_CHAINS_BAND_2GHZ) ? NSS_CHAINS_BAND_5GHZ :
 		    NSS_CHAINS_BAND_2GHZ;
 
-	nss_chains_limits->tx_nss[def_band] = def_tx_cap_nss;
-	nss_chains_limits->rx_nss[def_band] = def_rx_cap_nss;
-	nss_chains_limits->tx_nss[iter_band] = def_tx_cap_nss;
-	nss_chains_limits->rx_nss[iter_band] = def_rx_cap_nss;
+	nss_chains_limits->tx_nss[def_band] =
+			QDF_MIN(def_tx_cap_nss, ini_limits->tx_nss[def_band]);
+	nss_chains_limits->rx_nss[def_band] =
+			QDF_MIN(def_rx_cap_nss, ini_limits->rx_nss[def_band]);
+	nss_chains_limits->tx_nss[iter_band] =
+			QDF_MIN(def_tx_cap_nss, ini_limits->tx_nss[iter_band]);
+	nss_chains_limits->rx_nss[iter_band] =
+			QDF_MIN(def_rx_cap_nss, ini_limits->rx_nss[iter_band]);
 
 	hdd_adapter_for_each_active_link_info(adapter, iter_info) {
 		if (WLAN_HDD_IS_DEFLINK(iter_info))
@@ -16920,11 +16976,16 @@ hdd_resolve_vdev_up_non_force_nss_chains_fields(struct wlan_hdd_link_info *link_
 		}
 
 		/* Chains Resolution, need to keep it after NSS resolution */
-		if (*tx_chains == 255 ||
-		    (*tx_chains == 0 &&
-		     dyn->chains_band_state[i] != BAND_REQ_FORCE)) {
-			*tx_chains = req->tx_nss[i];
-			*rx_chains = req->rx_nss[i];
+		if (*tx_chains == 0 &&
+		    req->nss_band_state[i] == BAND_REQ_FORCE) {
+			*tx_chains = *tx_nss;
+			*rx_chains = *rx_nss;
+			req->chains_band_state[i] = BAND_REQ_FORCE;
+		} else if (*tx_chains == 255 ||
+			   (*tx_chains == 0 &&
+			    dyn->chains_band_state[i] != BAND_REQ_FORCE)) {
+			*tx_chains = *tx_nss;
+			*rx_chains = *rx_nss;
 			req->chains_band_state[i] = BAND_REQ_NO_FORCE;
 		} else if (*tx_chains == 0 &&
 			   dyn->chains_band_state[i] == BAND_REQ_FORCE) {
@@ -17269,15 +17330,17 @@ hdd_resolve_non_force_nss_chains_fields(struct wlan_hdd_link_info *link_info,
 			req->rx_nss[i] = limits->rx_nss[i];
 
 		if (!req->num_tx_chains[i])
-			req->num_tx_chains[i] = limits->num_tx_chains[i];
-		else if (req->num_tx_chains[i] <= max_tx_chains &&
-			 req->num_tx_chains[i] > limits->num_tx_chains[i])
+			req->num_tx_chains[i] = req->tx_nss[i];
+
+		if (req->num_tx_chains[i] <= max_tx_chains &&
+		    req->num_tx_chains[i] > limits->num_tx_chains[i])
 			req->num_tx_chains[i] = limits->num_tx_chains[i];
 
 		if (!req->num_rx_chains[i])
-			req->num_rx_chains[i] = limits->num_rx_chains[i];
-		else if (req->num_rx_chains[i] <= max_rx_chains &&
-			 req->num_rx_chains[i] > limits->num_rx_chains[i])
+			req->num_rx_chains[i] = req->rx_nss[i];
+
+		if (req->num_rx_chains[i] <= max_rx_chains &&
+		    req->num_rx_chains[i] > limits->num_rx_chains[i])
 			req->num_rx_chains[i] = limits->num_rx_chains[i];
 	}
 
@@ -26785,15 +26848,212 @@ static int wlan_hdd_cfg80211_async_get_station(struct wiphy *wiphy,
 	return errno;
 }
 
-#if defined(WLAN_FEATURE_11BI_SECURITY) && \
-	defined(CFG80211_80211BI_AUTH_SUPPORT)
-#define FEATURE_EXTERNAL_AUTHENTICATION_EVENT                  \
-[QCA_NL80211_VENDOR_SUBCMD_EXTERNAL_AUTH_INDEX] = {            \
-	.vendor_id = QCA_NL80211_VENDOR_ID,                    \
-	.subcmd = QCA_NL80211_VENDOR_SUBCMD_EXTERNAL_AUTH,     \
-},
+#if (defined(WLAN_FEATURE_11BI_SECURITY) && \
+	defined(CFG80211_80211BI_AUTH_SUPPORT)) || \
+	defined(WLAN_FEATURE_11BN_SMD)
+#ifdef WLAN_FEATURE_11BN_SMD
+static inline uint16_t
+wlan_external_auth_smd_buf_len(const struct wlan_external_auth_params *params)
+{
+	if (params->smd_enabled)
+		return nla_total_size(QDF_MAC_ADDR_SIZE);
+	return 0;
+}
 
-#define WLAN_EXTERNAL_AUTH_INDEX QCA_NL80211_VENDOR_SUBCMD_EXTERNAL_AUTH_INDEX
+static inline int
+wlan_external_auth_put_smd_attr(struct sk_buff *skb,
+				const struct wlan_external_auth_params *params,
+				uint8_t vdev_id)
+{
+	if (params->smd_enabled &&
+	    nla_put(skb, QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_AP_SMD_ID,
+		    QDF_MAC_ADDR_SIZE, params->smd_identifier.bytes)) {
+		hdd_err("vdev:%d Failed to fill SMD ID", vdev_id);
+		return -EINVAL;
+	}
+	return 0;
+}
+
+static inline void
+wlan_external_auth_populate_smd_params(struct wlan_external_auth_params *params,
+				       struct wlan_hdd_link_info *link_info)
+{
+	struct wlan_mlo_dev_context *mlo_dev_ctx;
+	struct smd_context *smd_ctx;
+
+	if (!wlan_vdev_is_smd_enabled(link_info->vdev))
+		return;
+
+	mlo_dev_ctx = link_info->vdev->mlo_dev_ctx;
+	if (!mlo_dev_ctx || !mlo_dev_ctx->smd_ctx)
+		return;
+
+	smd_ctx = mlo_dev_ctx->smd_ctx;
+	qdf_mutex_acquire(&smd_ctx->smd_ctx_lock);
+	if (!qdf_is_macaddr_zero(&smd_ctx->smd_identifier)) {
+		params->smd_enabled = true;
+		qdf_copy_macaddr(&params->smd_identifier, &smd_ctx->smd_identifier);
+		hdd_debug("SMD auth: SMD ID " QDF_MAC_ADDR_FMT,
+			  QDF_MAC_ADDR_REF(params->smd_identifier.bytes));
+	}
+	qdf_mutex_release(&smd_ctx->smd_ctx_lock);
+}
+
+static inline int
+wlan_parse_external_auth_smd_attr(struct nlattr *attrs[],
+				  struct wlan_external_auth_params *ext_auth_info)
+{
+	uint16_t attribute = QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_AP_SMD_ID;
+
+	if (!attrs[attribute])
+		return 0;
+
+	if (nla_len(attrs[attribute]) != QDF_MAC_ADDR_SIZE) {
+		hdd_err("Invalid SMD ID length %u (expected %u)",
+			nla_len(attrs[attribute]), QDF_MAC_ADDR_SIZE);
+		return -EINVAL;
+	}
+
+	qdf_mem_copy(ext_auth_info->smd_identifier.bytes,
+		     nla_data(attrs[attribute]), QDF_MAC_ADDR_SIZE);
+	ext_auth_info->smd_enabled = true;
+	hdd_debug("vdev:%d SMD ID received: " QDF_MAC_ADDR_FMT,
+		  ext_auth_info->vdev_id,
+		  QDF_MAC_ADDR_REF(ext_auth_info->smd_identifier.bytes));
+	return 0;
+}
+
+static inline int
+wlan_validate_smd_auth_response(struct hdd_adapter *adapter,
+				const struct wlan_external_auth_params *ext_auth_info)
+{
+	struct wlan_objmgr_vdev *vdev = adapter->deflink->vdev;
+	struct wlan_mlo_dev_context *mlo_dev_ctx;
+	struct smd_context *smd_ctx;
+
+	if (!ext_auth_info->smd_enabled)
+		return 0;
+
+	if (!vdev) {
+		hdd_err("vdev is NULL for SMD auth response");
+		return -EINVAL;
+	}
+
+	mlo_dev_ctx = vdev->mlo_dev_ctx;
+	if (!mlo_dev_ctx || !mlo_dev_ctx->smd_ctx)
+		goto done;
+
+	smd_ctx = mlo_dev_ctx->smd_ctx;
+	qdf_mutex_acquire(&smd_ctx->smd_ctx_lock);
+	if (!qdf_is_macaddr_zero(&smd_ctx->smd_identifier) &&
+	    qdf_mem_cmp(smd_ctx->smd_identifier.bytes,
+			ext_auth_info->smd_identifier.bytes,
+			QDF_MAC_ADDR_SIZE) != 0) {
+		qdf_mutex_release(&smd_ctx->smd_ctx_lock);
+		hdd_err("SMD ID mismatch in external auth response");
+		return -EINVAL;
+	}
+	qdf_mutex_release(&smd_ctx->smd_ctx_lock);
+
+done:
+	hdd_debug("vdev:%d SMD external auth response validated",
+		  adapter->deflink->vdev_id);
+	return 0;
+}
+#else
+static inline uint16_t
+wlan_external_auth_smd_buf_len(const struct wlan_external_auth_params *params)
+{
+	return 0;
+}
+
+static inline int
+wlan_external_auth_put_smd_attr(struct sk_buff *skb,
+				const struct wlan_external_auth_params *params,
+				uint8_t vdev_id)
+{
+	return 0;
+}
+
+static inline void
+wlan_external_auth_populate_smd_params(struct wlan_external_auth_params *params,
+				       struct wlan_hdd_link_info *link_info)
+{
+}
+
+static inline int
+wlan_parse_external_auth_smd_attr(struct nlattr *attrs[],
+				  struct wlan_external_auth_params *ext_auth_info)
+{
+	return 0;
+}
+
+static inline int
+wlan_validate_smd_auth_response(struct hdd_adapter *adapter,
+				const struct wlan_external_auth_params *ext_auth_info)
+{
+	return 0;
+}
+#endif /* WLAN_FEATURE_11BN_SMD */
+
+static uint32_t
+wlan_crypto_get_cipher_from_bitmap(uint32_t cipher_bitmap)
+{
+	if (cipher_bitmap & (1 << WLAN_CRYPTO_CIPHER_AES_GCM_256))
+		return WLAN_CRYPTO_CIPHER_AES_GCM_256;
+	if (cipher_bitmap & (1 << WLAN_CRYPTO_CIPHER_AES_GCM))
+		return WLAN_CRYPTO_CIPHER_AES_GCM;
+	if (cipher_bitmap & (1 << WLAN_CRYPTO_CIPHER_AES_CCM_256))
+		return WLAN_CRYPTO_CIPHER_AES_CCM_256;
+	if (cipher_bitmap & (1 << WLAN_CRYPTO_CIPHER_AES_CCM))
+		return WLAN_CRYPTO_CIPHER_AES_CCM;
+	if (cipher_bitmap & (1 << WLAN_CRYPTO_CIPHER_AES_GMAC_256))
+		return WLAN_CRYPTO_CIPHER_AES_GMAC_256;
+	if (cipher_bitmap & (1 << WLAN_CRYPTO_CIPHER_AES_GMAC))
+		return WLAN_CRYPTO_CIPHER_AES_GMAC;
+	if (cipher_bitmap & (1 << WLAN_CRYPTO_CIPHER_AES_CMAC_256))
+		return WLAN_CRYPTO_CIPHER_AES_CMAC_256;
+	if (cipher_bitmap & (1 << WLAN_CRYPTO_CIPHER_AES_CMAC))
+		return WLAN_CRYPTO_CIPHER_AES_CMAC;
+	if (cipher_bitmap & (1 << WLAN_CRYPTO_CIPHER_TKIP))
+		return WLAN_CRYPTO_CIPHER_TKIP;
+	if (cipher_bitmap & (1 << WLAN_CRYPTO_CIPHER_WEP_104))
+		return WLAN_CRYPTO_CIPHER_WEP_104;
+	if (cipher_bitmap & (1 << WLAN_CRYPTO_CIPHER_WEP_40))
+		return WLAN_CRYPTO_CIPHER_WEP_40;
+	return WLAN_CRYPTO_CIPHER_NONE;
+}
+
+static uint32_t osif_crypto_cipher_to_nl_suites(uint32_t cipher_type)
+{
+	switch (cipher_type) {
+	case WLAN_CRYPTO_CIPHER_AES_CCM:
+		return WLAN_CIPHER_SUITE_CCMP;
+	case WLAN_CRYPTO_CIPHER_AES_CCM_256:
+		return WLAN_CIPHER_SUITE_CCMP_256;
+	case WLAN_CRYPTO_CIPHER_AES_GCM:
+		return WLAN_CIPHER_SUITE_GCMP;
+	case WLAN_CRYPTO_CIPHER_AES_GCM_256:
+		return WLAN_CIPHER_SUITE_GCMP_256;
+	case WLAN_CRYPTO_CIPHER_AES_CMAC:
+		return WLAN_CIPHER_SUITE_AES_CMAC;
+	case WLAN_CRYPTO_CIPHER_AES_CMAC_256:
+		return WLAN_CIPHER_SUITE_BIP_CMAC_256;
+	case WLAN_CRYPTO_CIPHER_AES_GMAC:
+		return WLAN_CIPHER_SUITE_BIP_GMAC_128;
+	case WLAN_CRYPTO_CIPHER_AES_GMAC_256:
+		return WLAN_CIPHER_SUITE_BIP_GMAC_256;
+	case WLAN_CRYPTO_CIPHER_TKIP:
+		return WLAN_CIPHER_SUITE_TKIP;
+	case WLAN_CRYPTO_CIPHER_WEP_40:
+		return WLAN_CIPHER_SUITE_WEP40;
+	case WLAN_CRYPTO_CIPHER_WEP_104:
+		return WLAN_CIPHER_SUITE_WEP104;
+	default:
+		return 0;
+	}
+}
+
 static int
 wlan_send_external_auth_start_event(struct wireless_dev *wdev,
 				    struct wlan_external_auth_params *params)
@@ -26819,7 +27079,10 @@ wlan_send_external_auth_start_event(struct wireless_dev *wdev,
 	 */
 	vendor_buffer_len += 5 * nla_total_size(sizeof(u32));
 
-	/* QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_MLD_ADDR */
+	/*
+	 * QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_BSSID
+	 * QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_AP_MLD_ADDR
+	 */
 	vendor_buffer_len += 2 * nla_total_size(ETH_ALEN);
 
 	/* QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_RSN_CAPAB */
@@ -26828,6 +27091,8 @@ wlan_send_external_auth_start_event(struct wireless_dev *wdev,
 	/* QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_RSNXE_DATA */
 	if (params->rsnxe_len)
 		vendor_buffer_len += nla_total_size(params->rsnxe_len);
+
+	vendor_buffer_len += wlan_external_auth_smd_buf_len(params);
 
 	skb = wlan_cfg80211_vendor_event_alloc(wdev->wiphy, wdev,
 					       vendor_buffer_len,
@@ -26854,6 +27119,8 @@ wlan_send_external_auth_start_event(struct wireless_dev *wdev,
 		auth_algo = NL80211_AUTHTYPE_IEEE8021X;
 	else if (params->auth_algo == eSIR_AUTH_TYPE_EPPKE)
 		auth_algo = NL80211_AUTHTYPE_EPPKE;
+	else if (params->auth_algo == eSIR_AUTH_TYPE_SAE)
+		auth_algo = NL80211_AUTHTYPE_SAE;
 
 	if (nla_put_u32(skb, QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_ALGO,
 			auth_algo)) {
@@ -26929,6 +27196,9 @@ wlan_send_external_auth_start_event(struct wireless_dev *wdev,
 				   params->rsnxe_data, params->rsnxe_len);
 	}
 
+	if (wlan_external_auth_put_smd_attr(skb, params, vdev_id))
+		goto free_skb;
+
 	hdd_debug("vdev:%d Initiate external auth to userspace (akm: 0x%x) auth_algo:%d pairwise:0x%x group:0x%x gp_mgmt:0x%x rsn_cap:0x%x",
 		  vdev_id, osif_crypto_to_nl_suites(akm),
 		  params->auth_algo,
@@ -26972,6 +27242,8 @@ wlan_hdd_external_auth_callback(struct wlan_hdd_link_info *link_info,
 	wdev = osif_priv->wdev;
 	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_ID);
 
+	wlan_external_auth_populate_smd_params(params, link_info);
+
 	ret = wlan_send_external_auth_start_event(wdev, params);
 	if (ret) {
 		hdd_err("Failed to initiate external auth eventt");
@@ -26992,21 +27264,11 @@ wlan_external_auth_policy[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_MAX + 1] = {
 	[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_PMKID] = {
 			.type = NLA_BINARY, .len = PMKID_LEN },
 	[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_STATUS_CODE] = { .type = NLA_U16 },
-	[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_MLD_ADDR] = {
+	[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_AP_MLD_ADDR] = {
 			.type = NLA_BINARY, .len = ETH_ALEN },
+	[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_AP_SMD_ID] = {
+			.type = NLA_BINARY, .len = QDF_MAC_ADDR_SIZE },
 };
-
-#define FEATURE_EXTERNAL_AUTHENTICATION_COMMAND                         \
-{                                                                       \
-	.info.vendor_id = QCA_NL80211_VENDOR_ID,                        \
-	.info.subcmd = QCA_NL80211_VENDOR_SUBCMD_EXTERNAL_AUTH,         \
-	.flags = WIPHY_VENDOR_CMD_NEED_WDEV |                           \
-		WIPHY_VENDOR_CMD_NEED_NETDEV |                          \
-		WIPHY_VENDOR_CMD_NEED_RUNNING,                          \
-	.doit = wlan_hdd_cfg80211_external_auth_cmd,                    \
-	vendor_command_policy(wlan_external_auth_policy,                \
-			      QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_MAX)   \
-},
 
 /**
  * wlan_parse_external_auth_vendor_cmd - Parse external authentication
@@ -27030,6 +27292,7 @@ wlan_parse_external_auth_vendor_cmd(struct nlattr *attrs[],
 				    uint8_t vdev_id)
 {
 	uint16_t attribute;
+	int ret;
 
 	if (!attrs || !ext_auth_info) {
 		hdd_err(" Invalid input (attrs or ext_auth_info is NULL)");
@@ -27082,7 +27345,7 @@ wlan_parse_external_auth_vendor_cmd(struct nlattr *attrs[],
 	if (attrs[attribute])
 		ext_auth_info->status_code = nla_get_u16(attrs[attribute]);
 
-	attribute = QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_MLD_ADDR;
+	attribute = QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_AP_MLD_ADDR;
 	if (attrs[attribute]) {
 		if (nla_len(attrs[attribute]) != ETH_ALEN) {
 			hdd_err("Invalid MLD address length %u (expected %u)\n",
@@ -27092,6 +27355,10 @@ wlan_parse_external_auth_vendor_cmd(struct nlattr *attrs[],
 		qdf_mem_copy(ext_auth_info->mld_addr.bytes,
 			     nla_data(attrs[attribute]), ETH_ALEN);
 	}
+
+	ret = wlan_parse_external_auth_smd_attr(attrs, ext_auth_info);
+	if (ret)
+		return ret;
 
 	hdd_debug("vdev:%d External authentication status:%d received MLD_ADDR: " QDF_MAC_ADDR_FMT " BSSID: " QDF_MAC_ADDR_FMT "SSID: " QDF_SSID_FMT,
 		  ext_auth_info->vdev_id, ext_auth_info->status_code,
@@ -27162,8 +27429,14 @@ __wlan_hdd_cfg80211_external_auth_cmd(struct wiphy *wiphy,
 		goto exit;
 	}
 
-	status = sme_process_external_authentication_status(mac_handle, vdev_id,
-							    ext_auth_info);
+	ret = wlan_validate_smd_auth_response(adapter, ext_auth_info);
+	if (ret)
+		goto exit;
+
+	status = sme_handle_sae_msg(mac_handle, vdev_id,
+				    ext_auth_info->status_code,
+				    ext_auth_info->bssid,
+				    ext_auth_info->pmkid);
 	if (QDF_IS_STATUS_ERROR(status))
 		ret = -EINVAL;
 
@@ -27190,9 +27463,7 @@ int wlan_hdd_cfg80211_external_auth_cmd(struct wiphy *wiphy,
 
 	return errno;
 }
-#else
-#define FEATURE_EXTERNAL_AUTHENTICATION_COMMAND
-#endif /* WLAN_FEATURE_11BI_SECURITY */
+#endif /* WLAN_FEATURE_11BI_SECURITY || WLAN_FEATURE_11BN_SMD */
 
 const struct nla_policy wlan_hdd_action_oui_cap_policy[
 		QCA_WLAN_VENDOR_ATTR_FEATURE_CONFIG_CAPABILITY_MAX + 1] = {
@@ -27890,12 +28161,15 @@ static int __wlan_hdd_cfg80211_get_power_stats(
 		hdd_debug("Firmware did not provide chip stats");
 	}
 
-	if (!priv->stats.power_stats_valid ||
-	    !priv->stats.tx_rate_stats_valid ||
-	    !priv->stats.rx_rate_stats_valid) {
+	if (!priv->stats.power_stats_valid) {
 		hdd_err("Firmware did not provide valid power stats");
 		ret = -EINVAL;
 		goto put_request;
+	}
+
+	if (!priv->stats.tx_rate_stats_valid ||
+	    !priv->stats.rx_rate_stats_valid) {
+		hdd_debug("Firmware did not provide valid tx and/or rx rate stats");
 	}
 
 	hdd_debug("Received power stats: num_cores=%d, num_tx_rates=%d, num_rx_rates=%d",
@@ -30666,6 +30940,7 @@ void wlan_hdd_update_wiphy(struct hdd_context *hdd_ctx)
 
 	wlan_wifi_pos_cfg80211_set_wiphy_ext_feature(wiphy, hdd_ctx->psoc);
 	wlan_hdd_set_mlo_wiphy_ext_feature(wiphy, hdd_ctx);
+	hdd_update_wiphy_mlo_sap_cap(hdd_ctx);
 	wlan_hdd_set_ext_kek_kck_support(wiphy);
 	wlan_hdd_set_32bytes_kck_support(wiphy);
 	wlan_hdd_set_nan_secure_mode(wiphy);
@@ -32856,6 +33131,27 @@ static int wlan_hdd_add_key_mlo_vdev(mac_handle_t mac_handle,
 		}
 	}
 
+	if (pairwise && adapter->device_mode == QDF_STA_MODE) {
+		struct wlan_objmgr_peer *peer;
+		enum wlan_peer_type peer_type;
+		struct qdf_mac_addr mac_address = {0};
+
+		qdf_mem_copy(mac_address.bytes, mac_addr, QDF_MAC_ADDR_SIZE);
+		peer = wlan_objmgr_get_peer_by_mac(adapter->hdd_ctx->psoc,
+						   mac_address.bytes,
+						   WLAN_OSIF_ID);
+		if (peer) {
+			peer_type = wlan_peer_get_peer_type(peer);
+			wlan_objmgr_peer_release_ref(peer, WLAN_OSIF_ID);
+			if (peer_type == WLAN_PEER_TDLS &&
+			    !ucfg_tdls_is_key_install_allowed(vdev,
+							      &mac_address)) {
+				hdd_debug("TDLS peer's key install disallowed");
+				return 0;
+			}
+		}
+	}
+
 	link_vdev = ucfg_tdls_get_tdls_link_vdev(vdev, WLAN_OSIF_TDLS_ID);
 	if (pairwise && link_id == -1 && !link_vdev)
 		return wlan_hdd_add_key_all_mlo_vdev(mac_handle, vdev,
@@ -34387,6 +34683,12 @@ static int __wlan_hdd_cfg80211_probe_peer(struct wiphy *wiphy,
 	if (!hdd_cm_is_vdev_associated(adapter->deflink)) {
 		hdd_err("STA/P2P_CLIENT not in connected state");
 		return -ENOTCONN;
+	}
+
+	if (hdd_cm_is_vdev_roaming(adapter->deflink)) {
+		hdd_err("Roaming in progress, reject probe peer request on vdev %d",
+			adapter->deflink->vdev_id);
+		return -EBUSY;
 	}
 
 	if (qdf_atomic_inc_return(&adapter->is_probe_peer_pending) != 1) {

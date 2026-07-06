@@ -1380,6 +1380,10 @@ void lim_update_caps_info_for_bss(struct mac_context *mac_ctx,
 			uint16_t *caps, uint16_t bss_caps);
 void lim_send_set_dtim_period(struct mac_context *mac_ctx, uint8_t dtim_period,
 			      struct pe_session *session);
+void lim_update_vdev_bss_param_dtim(struct pe_session *session,
+				    uint8_t dtim_period);
+void lim_update_vdev_bss_param_use_prot(struct pe_session *session,
+					bool use_prot);
 
 QDF_STATUS lim_strip_ie(struct mac_context *mac_ctx,
 		uint8_t *addn_ie, uint16_t *addn_ielen,
@@ -4413,6 +4417,14 @@ void lim_update_usr_uhr_cap(struct mac_context *mac_ctx,
 void lim_copy_join_req_uhr_cap(struct pe_session *session);
 
 /**
+ * lim_get_uhr_dps_support() - Check if both STA and AP support DPS
+ * @pe_session: pointer to PE session
+ *
+ * Return: true if STA dps_present and AP dps_assist_support are both set
+ */
+bool lim_get_uhr_dps_support(struct pe_session *pe_session);
+
+/**
  * lim_add_self_uhr_cap() - Copy UHR capability into add sta from PE session
  * @add_sta_params: pointer to add sta params
  * @session: pointer to PE Session
@@ -4450,10 +4462,10 @@ QDF_STATUS lim_fill_complete_uhr_cap_ie(struct pe_session *session,
  * @band: 2g or 5g band
  * @vdev_id: vdev id
  *
- * Return: None
+ * Return: number of MAC+PHY+DBE payload bytes written (0 on error)
  */
-void lim_set_uhr_caps(struct mac_context *mac, uint8_t *ie_start,
-		      uint32_t num_bytes, uint8_t band, uint8_t vdev_id);
+uint8_t lim_set_uhr_caps(struct mac_context *mac, uint8_t *ie_start,
+			 uint32_t num_bytes, uint8_t band, uint8_t vdev_id);
 
 /**
  * lim_send_uhr_caps_ie() - gets UHR capability and send to firmware via wma
@@ -4520,6 +4532,11 @@ static inline void lim_copy_join_req_uhr_cap(struct pe_session *session)
 {
 }
 
+static inline bool lim_get_uhr_dps_support(struct pe_session *pe_session)
+{
+	return false;
+}
+
 static inline void lim_add_self_uhr_cap(tpAddStaParams add_sta_params,
 					struct pe_session *session)
 {
@@ -4537,10 +4554,11 @@ lim_fill_complete_uhr_cap_ie(struct pe_session *session,
 	return QDF_STATUS_E_NOSUPPORT;
 }
 
-static inline void
+static inline uint8_t
 lim_set_uhr_caps(struct mac_context *mac, uint8_t *ie_start,
 		 uint32_t num_bytes, uint8_t band, uint8_t vdev_id)
 {
+	return 0;
 }
 
 static inline QDF_STATUS
