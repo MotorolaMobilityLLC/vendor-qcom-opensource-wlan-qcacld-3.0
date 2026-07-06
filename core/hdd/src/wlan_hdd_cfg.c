@@ -485,7 +485,7 @@ config_exit:
 /*
  * Get parameter value from bootconfig through device-tree chosen node
  */
-QDF_STATUS hdd_get_bootconfig_by_key(struct device_node *chosen_node,
+static QDF_STATUS hdd_get_bootconfig_by_key(struct device_node *chosen_node,
 									char const *key, char *value)
 {
 	const char *bootconfig = NULL;
