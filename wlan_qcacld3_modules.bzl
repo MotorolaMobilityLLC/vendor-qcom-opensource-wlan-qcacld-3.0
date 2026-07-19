@@ -76,6 +76,7 @@ _target_chipset_map = {
         "qca6490",
         "qca6490_cnss2",
         "kiwi-v2",
+        "kiwi-v2_cnss2",
     ],
     "hamoa": [
         "kiwi-v2",
@@ -99,6 +100,7 @@ _target_chipset_map["art16k"] = _target_chipset_map["art"]
 
 _chipset_hw_map = {
     "kiwi-v2": "BERYLLIUM",
+    "kiwi-v2_cnss2": "BERYLLIUM",
     "peach": "BERYLLIUM",
     "peach-v2": "BERYLLIUM",
     "qca6750": "MOSELLE",
@@ -135,6 +137,10 @@ _chipset_header_map = {
 	"cmn/hal/wifi3.0/fig",
     ],
     "kiwi-v2": [
+        "api/hw/kiwi/v2",
+        "cmn/hal/wifi3.0/kiwi",
+    ],
+    "kiwi-v2_cnss2": [
         "api/hw/kiwi/v2",
         "cmn/hal/wifi3.0/kiwi",
     ],
@@ -2776,10 +2782,15 @@ def _define_module_for_target_variant_chipset(target, variant, chipset):
             "file": "include/uapi/linux/nl80211.h",
             "flag": "NL80211_EXT_FEATURE_PROBE_AP_SUPPORT",
         },
-	{
+        {
             "pattern": "ieee80211_sta_uhr_cap",
             "file": "include/net/cfg80211.h",
             "flag": "CFG80211_FEATURE_11BN_SUPPORT",
+        },
+        {
+            "pattern": "mld_capa_and_ops: MLD capabilities and operations (for MLO)",
+            "file": "include/net/cfg80211.h",
+            "flag": "CFG80211_IFTYPE_EXT_CAPAB_MLO_CAPS",
         },
     ]
 

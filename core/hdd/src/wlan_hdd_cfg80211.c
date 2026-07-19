@@ -16998,7 +16998,7 @@ hdd_resolve_vdev_up_non_force_nss_chains_fields(struct wlan_hdd_link_info *link_
 	return QDF_STATUS_SUCCESS;
 }
 
-static QDF_STATUS
+QDF_STATUS
 hdd_update_vdev_nss_chains_config(struct wlan_hdd_link_info *link_info,
 				  bool set_ies)
 {
@@ -17260,7 +17260,7 @@ hdd_config_vendor_nss_chains_per_band(struct wlan_hdd_link_info *link_info,
 	return hdd_apply_nss_chains_vdev_up_req(link_info, &req, false);
 }
 
-static QDF_STATUS
+QDF_STATUS
 hdd_fill_vdev_init_nss_chains_limits(struct wlan_hdd_link_info *link_info,
 				     struct wlan_mlme_nss_chains *nss_chains_limits,
 				     enum wlan_mlme_cfg_nss_src src)
@@ -17276,7 +17276,7 @@ hdd_fill_vdev_init_nss_chains_limits(struct wlan_hdd_link_info *link_info,
 					src);
 }
 
-static QDF_STATUS
+QDF_STATUS
 hdd_resolve_non_force_nss_chains_fields(struct wlan_hdd_link_info *link_info,
 					struct wlan_mlme_nss_chains *req,
 					struct wlan_mlme_nss_chains *limits)
@@ -28696,6 +28696,7 @@ const struct wiphy_vendor_command hdd_wiphy_vendor_commands[] = {
 	FEATURE_DISA_VENDOR_COMMANDS
 	FEATURE_TDLS_VENDOR_COMMANDS
 	FEATURE_SAR_LIMITS_VENDOR_COMMANDS
+	FEATURE_TAS_VENDOR_COMMANDS
 	BCN_RECV_FEATURE_VENDOR_COMMANDS
 	FEATURE_VENDOR_SUBCMD_SET_TRACE_LEVEL
 	FEATURE_AP_ASSIST_P2P_DFS_GROUP
@@ -32573,6 +32574,18 @@ wlan_hdd_mlo_defer_set_keys(struct hdd_adapter *adapter,
 	if (!vdev || !vdev->mlo_dev_ctx)
 		return false;
 
+	/*
+	 * Skip deferral for an already-connected vdev, except for the
+	 * MLO link vdev roam-auth-connected case which still needs the
+	 * deferred key install handled below.
+	 */
+	if ((adapter->device_mode == QDF_STA_MODE) &&
+	    wlan_cm_is_vdev_connected(vdev) &&
+	    (!wlan_vdev_mlme_is_mlo_link_vdev(vdev) ||
+	     !mlo_roam_is_auth_status_connected(adapter->hdd_ctx->psoc,
+						 wlan_vdev_get_id(vdev))))
+		return false;
+
 	link_id = wlan_vdev_get_link_id(vdev);
 
 	if ((adapter->device_mode == QDF_STA_MODE) &&
@@ -32826,11 +32839,13 @@ done:
 
 		break;
 	case QDF_NAN_DISC_MODE:
-		status = ucfg_nan_send_pasn_peer_create_cmd(hdd_ctx->psoc, vdev,
-							    mac_address);
-		if (QDF_IS_STATUS_ERROR(status)) {
-			hdd_err("PASN peer creation fails %d", status);
-			return -EINVAL;
+		if (pairwise) {
+			status = ucfg_nan_send_pasn_peer_create_cmd(hdd_ctx->psoc, vdev,
+								    mac_address);
+			if (QDF_IS_STATUS_ERROR(status)) {
+				hdd_err("PASN peer creation fails %d", status);
+				return -EINVAL;
+			}
 		}
 		fallthrough;
 	case QDF_STA_MODE:
@@ -37743,17 +37758,279 @@ wlan_hdd_cfg80211_external_auth(struct wiphy *wiphy,
 
 #if defined(WLAN_FEATURE_NAN) && \
 	   (KERNEL_VERSION(4, 9, 0) <= LINUX_VERSION_CODE)
-static int
-wlan_hdd_cfg80211_start_nan(struct wiphy *wiphy, struct wireless_dev *wdev,
-			    struct cfg80211_nan_conf *conf)
+#if defined(WLAN_FEATURE_NAN) && defined(FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE)
+/**
+ * __wlan_hdd_cfg80211_stop_nan() - Stop NAN discovery (internal implementation)
+ * @wiphy: Pointer to wireless phy structure
+ * @wdev: Pointer to wireless device structure
+ *
+ * This is the internal implementation function that stops NAN discovery.
+ * It performs validation checks and calls the lower layer os_if_nan_stop()
+ * function to stop NAN on the specified vdev.
+ *
+ * Return: 0 on success, negative error code on failure
+ */
+static int __wlan_hdd_cfg80211_stop_nan(struct wiphy *wiphy,
+					struct wireless_dev *wdev)
 {
-	return -EOPNOTSUPP;
+	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
+	struct net_device *dev = hdd_wdev_get_netdev(wdev);
+	struct hdd_adapter *adapter;
+
+	if (!dev) {
+		hdd_err("Failed to get netdev from wdev");
+		return -EINVAL;
+	}
+
+	adapter = WLAN_HDD_GET_PRIV_PTR(dev);
+	if (!adapter) {
+		hdd_err("Failed to get adapter from netdev");
+		return -EINVAL;
+	}
+
+	hdd_enter_dev(dev);
+
+	if (wlan_hdd_validate_context(hdd_ctx))
+		return -EINVAL;
+
+	if (QDF_GLOBAL_FTM_MODE == hdd_get_conparam())
+		return -EPERM;
+
+	if (!wlan_hdd_nan_is_supported(hdd_ctx))
+		return -EPERM;
+
+	if (hdd_is_connection_in_progress(NULL, NULL))
+		return -EAGAIN;
+
+	return os_if_nan_stop(hdd_ctx->psoc, adapter->deflink->vdev_id);
 }
 
+/**
+ * wlan_hdd_cfg80211_stop_nan() - Stop NAN discovery (cfg80211 callback)
+ * @wiphy: Pointer to wireless phy structure
+ * @wdev: Pointer to wireless device structure
+ *
+ * This is the cfg80211 callback function for stopping NAN discovery.
+ * It provides synchronization protection using osif_vdev_sync operations
+ * and calls the internal __wlan_hdd_cfg80211_stop_nan() function to
+ * perform the actual stop operation.
+ *
+ * Return: None
+ */
+static void
+wlan_hdd_cfg80211_stop_nan(struct wiphy *wiphy, struct wireless_dev *wdev)
+{
+	struct osif_vdev_sync *vdev_sync;
+	int errno;
+	struct net_device *dev = hdd_wdev_get_netdev(wdev);
+
+	errno = osif_vdev_sync_op_start(dev, &vdev_sync);
+	if (errno)
+		return;
+
+	errno = __wlan_hdd_cfg80211_stop_nan(wiphy, wdev);
+	if (errno)
+		hdd_err("stop_nan failed with errno: %d", errno);
+	osif_vdev_sync_op_stop(vdev_sync);
+}
+
+/**
+ * __wlan_hdd_cfg80211_start_nan() - Start NAN discovery
+ * internal implementation
+ * @wiphy: Pointer to wireless phy structure
+ * @wdev: Pointer to wireless device structure
+ * @conf: Pointer to NAN configuration structure
+ *
+ * This is the internal implementation function that starts NAN discovery.
+ * It performs validation checks, creates vdev if needed, and calls the lower
+ * layer os_if_nan_start() function to start NAN on the specified vdev.
+ *
+ * Return: 0 on success, negative error code on failure
+ */
+static int __wlan_hdd_cfg80211_start_nan(struct wiphy *wiphy,
+					 struct wireless_dev *wdev,
+					 struct cfg80211_nan_conf *conf)
+{
+	int ret_val;
+	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
+	struct net_device *dev = hdd_wdev_get_netdev(wdev);
+	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(dev);
+
+	hdd_enter_dev(dev);
+
+	ret_val = wlan_hdd_validate_context(hdd_ctx);
+	if (ret_val)
+		return ret_val;
+
+	if (QDF_GLOBAL_FTM_MODE == hdd_get_conparam()) {
+		hdd_err_rl("Command not allowed in FTM mode");
+		return -EPERM;
+	}
+
+	if (!wlan_hdd_nan_is_supported(hdd_ctx)) {
+		hdd_debug_rl("NAN is not supported");
+		return -EPERM;
+	}
+
+	if (hdd_is_connection_in_progress(NULL, NULL)) {
+		hdd_err("Connection refused: conn in progress");
+		return -EAGAIN;
+	}
+	ret_val = hdd_vdev_create(adapter->deflink);
+	if (ret_val) {
+		hdd_err("failed to create vdev: %d", ret_val);
+		return ret_val;
+	}
+	return os_if_nan_start(hdd_ctx->psoc, hdd_ctx->pdev,
+			       adapter->deflink->vdev_id, conf);
+}
+
+/**
+ * wlan_hdd_cfg80211_start_nan() - Start NAN discovery (cfg80211 callback)
+ * @wiphy: Pointer to wireless phy structure
+ * @wdev: Pointer to wireless device structure
+ * @conf: Pointer to NAN configuration structure
+ *
+ * This is the cfg80211 callback function for starting NAN discovery.
+ * It provides synchronization protection using osif_vdev_sync operations
+ * and calls the internal __wlan_hdd_cfg80211_start_nan() function to
+ * perform the actual start operation.
+ *
+ * Return: 0 on success, negative error code on failure
+ */
+static int wlan_hdd_cfg80211_start_nan(struct wiphy *wiphy,
+				       struct wireless_dev *wdev,
+				       struct cfg80211_nan_conf *conf)
+{
+	struct osif_vdev_sync *vdev_sync;
+	int errno;
+	struct net_device *dev = hdd_wdev_get_netdev(wdev);
+
+	errno = osif_vdev_sync_op_start(dev, &vdev_sync);
+	if (errno)
+		return errno;
+
+	errno = __wlan_hdd_cfg80211_start_nan(wiphy, wdev, conf);
+	osif_vdev_sync_op_stop(vdev_sync);
+
+	return errno;
+}
+
+/**
+ * __wlan_hdd_cfg80211_nan_change_conf() - Change NAN configuration
+ * @wiphy: Pointer to wireless phy
+ * @wdev: Pointer to wireless device
+ * @conf: Pointer to NAN configuration
+ * @changes: Bitmap of changes to apply
+ *
+ * This function handles the NAN configuration change request from cfg80211.
+ * It validates the context, checks if NAN is supported, and forwards the
+ * configuration change request to the OS interface layer.
+ *
+ * Return: 0 on success, negative error code on failure
+ */
+static int __wlan_hdd_cfg80211_nan_change_conf(struct wiphy *wiphy,
+					       struct wireless_dev *wdev,
+					       struct cfg80211_nan_conf *conf,
+					       u32 changes)
+{
+	int ret_val;
+	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
+	struct net_device *dev = hdd_wdev_get_netdev(wdev);
+	struct hdd_adapter *adapter;
+
+	/* Validate hdd_ctx first */
+	ret_val = wlan_hdd_validate_context(hdd_ctx);
+	if (ret_val)
+		return ret_val;
+
+	/* Validate dev */
+	if (!dev) {
+		hdd_err("Invalid net device");
+		return -EINVAL;
+	}
+
+	hdd_enter_dev(dev);
+
+	/* Get and validate adapter */
+	adapter = WLAN_HDD_GET_PRIV_PTR(dev);
+	if (!adapter) {
+		hdd_err("Invalid adapter");
+		return -EINVAL;
+	}
+
+	if (QDF_GLOBAL_FTM_MODE == hdd_get_conparam()) {
+		hdd_err_rl("Command not allowed in FTM mode");
+		return -EPERM;
+	}
+
+	if (!wlan_hdd_nan_is_supported(hdd_ctx)) {
+		hdd_debug_rl("NAN is not supported");
+		return -EPERM;
+	}
+
+	if (hdd_is_connection_in_progress(NULL, NULL)) {
+		hdd_err("Connection refused: conn in progress");
+		return -EAGAIN;
+	}
+
+	return os_if_nan_change_conf(hdd_ctx->psoc,  hdd_ctx->pdev,
+				     adapter->deflink->vdev_id, conf, changes);
+}
+
+/**
+ * wlan_hdd_cfg80211_nan_change_conf() - Change NAN configuration wrapper
+ * @wiphy: Pointer to wireless phy
+ * @wdev: Pointer to wireless device
+ * @conf: Pointer to NAN configuration
+ * @changes: Bitmap of changes to apply
+ *
+ * This is a wrapper function that provides synchronization for the NAN
+ * configuration change operation. It ensures proper VDEV synchronization
+ * before calling the actual implementation function.
+ *
+ * Return: 0 on success, negative error code on failure
+ */
+static int wlan_hdd_cfg80211_nan_change_conf(struct wiphy *wiphy,
+					     struct wireless_dev *wdev,
+					     struct cfg80211_nan_conf *conf,
+					     u32 changes)
+{
+	struct net_device *dev = hdd_wdev_get_netdev(wdev);
+	struct osif_vdev_sync *vdev_sync;
+	int errno;
+
+	errno = osif_vdev_sync_op_start(dev, &vdev_sync);
+	if (errno)
+		return errno;
+
+	errno = __wlan_hdd_cfg80211_nan_change_conf(wiphy, wdev, conf, changes);
+	osif_vdev_sync_op_stop(vdev_sync);
+
+	return errno;
+}
+
+#else
 static void
 wlan_hdd_cfg80211_stop_nan(struct wiphy *wiphy, struct wireless_dev *wdev)
 {
 }
+
+static int wlan_hdd_cfg80211_start_nan(struct wiphy *wiphy,
+				       struct wireless_dev *wdev,
+				       struct cfg80211_nan_conf *conf)
+{
+	return -EOPNOTSUPP;
+}
+
+static int wlan_hdd_cfg80211_nan_change_conf(struct wiphy *wiphy,
+					     struct wireless_dev *wdev,
+					     struct cfg80211_nan_conf *conf,
+					     u32 changes)
+{
+	return -EOPNOTSUPP;
+}
+#endif
 
 static int wlan_hdd_cfg80211_add_nan_func(struct wiphy *wiphy,
 					  struct wireless_dev *wdev,
@@ -37766,14 +38043,6 @@ static void wlan_hdd_cfg80211_del_nan_func(struct wiphy *wiphy,
 					   struct wireless_dev *wdev,
 					   u64 cookie)
 {
-}
-
-static int wlan_hdd_cfg80211_nan_change_conf(struct wiphy *wiphy,
-					     struct wireless_dev *wdev,
-					     struct cfg80211_nan_conf *conf,
-					     u32 changes)
-{
-	return -EOPNOTSUPP;
 }
 #endif
 
@@ -37860,7 +38129,9 @@ static void wlan_hdd_fill_subband_scan_info(struct hdd_context *hdd_ctx,
 					    struct scan_chan_info *info,
 					    struct scan_chan_info *chan)
 {
-	uint8_t idx, info_index, freq_info_num;
+	uint8_t idx, freq_info_num;
+	int info_index;
+	bool ht40_minus = false;
 	enum phy_ch_width scanned_ch_width;
 	const struct bonded_channel_freq *range = NULL;
 	qdf_freq_t start_freq, end_freq, sec_2g_freq;
@@ -37953,7 +38224,17 @@ static void wlan_hdd_fill_subband_scan_info(struct hdd_context *hdd_ctx,
 	}
 
 	freq_info_num = info->subband_info.num_chan;
-	info_index = 0;
+
+	/*
+	 * FW fills cca_busy_subband_info[] primary-channel first. For HT40-
+	 * the loop walks sub-channels in ascending frequency order, meaning it
+	 * visits the secondary channel before the primary. Reverse the index
+	 * so that index 0 (primary CCA) maps to the primary sub-channel.
+	 */
+	ht40_minus = (wlan_reg_is_24ghz_ch_freq(info->freq) &&
+		      scanned_ch_width == CH_WIDTH_40MHZ &&
+		      start_freq != info->freq);
+	info_index = ht40_minus ? (freq_info_num - 1) : 0;
 
 	hdd_debug("vdev %d: freq :%d bw %d, range [%d-%d], num_freq:%d",
 		  vdev_id, info->freq, scanned_ch_width, start_freq,
@@ -37964,7 +38245,7 @@ static void wlan_hdd_fill_subband_scan_info(struct hdd_context *hdd_ctx,
 			continue;
 
 		if (start_freq > end_freq || info_index >= freq_info_num ||
-		    info_index >= MAX_WIDE_BAND_SCAN_CHAN)
+		    info_index >= MAX_WIDE_BAND_SCAN_CHAN || info_index < 0)
 			break;
 
 		if (chan[idx].freq == start_freq) {
@@ -37980,7 +38261,10 @@ static void wlan_hdd_fill_subband_scan_info(struct hdd_context *hdd_ctx,
 				  chan[idx].freq, chan[idx].rx_clear_count,
 				  idx);
 			start_freq += BW_20_MHZ;
-			info_index++;
+			if (ht40_minus)
+				info_index--;
+			else
+				info_index++;
 		}
 	}
 }

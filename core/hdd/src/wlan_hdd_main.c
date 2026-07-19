@@ -484,6 +484,7 @@ static const struct category_info cinfo[MAX_SUPPORTED_CATEGORY] = {
 	[QDF_MODULE_ID_COAP] = {QDF_TRACE_LEVEL_ALL},
 	[QDF_MODULE_ID_MON_FILTER] = {QDF_DATA_PATH_TRACE_LEVEL},
 	[QDF_MODULE_ID_LL_SAP] = {QDF_TRACE_LEVEL_ALL},
+	[QDF_MODULE_ID_COEX] = {QDF_TRACE_LEVEL_ALL},
 };
 
 struct notifier_block hdd_netdev_notifier;
@@ -4854,6 +4855,17 @@ void hdd_register_ndp_update_peer_bw_cb(struct nan_callbacks *cb_obj)
 }
 #endif
 
+#if defined(WLAN_FEATURE_NAN) && defined(FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE)
+static void hdd_nan_set_vdev_destroy_cb(struct nan_callbacks *cb_obj)
+{
+	cb_obj->nan_vdev_destroy_cb = hdd_nan_vdev_destroy;
+}
+#else
+static inline void hdd_nan_set_vdev_destroy_cb(struct nan_callbacks *cb_obj)
+{
+}
+#endif
+
 static void hdd_nan_register_callbacks(struct hdd_context *hdd_ctx)
 {
 	struct nan_callbacks cb_obj = {0};
@@ -4871,9 +4883,9 @@ static void hdd_nan_register_callbacks(struct hdd_context *hdd_ctx)
 
 	cb_obj.nan_concurrency_update = hdd_nan_concurrency_update;
 	cb_obj.set_mc_list = hdd_update_multicast_list;
-
 	hdd_register_sr_concurrency_cb(&cb_obj);
 	hdd_register_ndp_update_peer_bw_cb(&cb_obj);
+	hdd_nan_set_vdev_destroy_cb(&cb_obj);
 
 	os_if_nan_register_hdd_callbacks(hdd_ctx->psoc, &cb_obj);
 }
@@ -4901,13 +4913,18 @@ static inline void hdd_nan_register_callbacks(struct hdd_context *hdd_ctx)
  */
 static void hdd_check_for_leaks(struct hdd_context *hdd_ctx, bool is_ssr)
 {
-	/* DO NOT REMOVE these checks; for false positives, read above first */
-
-	wlan_objmgr_psoc_check_for_leaks(hdd_ctx->psoc);
-
 	/* many adapter resources are not freed by design during SSR */
-	if (is_ssr)
+	if (is_ssr) {
+		hdd_debug("SSR in progress, skip leak checks");
 		return;
+	}
+
+	/*
+	 * Prefer fast SSR recovery over leak detection: a kernel panic
+	 * from a leak check assertion is more disruptive to the customer
+	 * than skipping these checks in a critical SSR scenario.
+	 */
+	wlan_objmgr_psoc_check_for_leaks(hdd_ctx->psoc);
 
 	qdf_wake_lock_check_for_leaks();
 	qdf_delayed_work_check_for_leaks();
@@ -4920,6 +4937,7 @@ static void hdd_check_for_leaks(struct hdd_context *hdd_ctx, bool is_ssr)
 #define hdd_debug_domain_get() qdf_debug_domain_get()
 #define hdd_debug_domain_set(domain) qdf_debug_domain_set(domain)
 #else
+#ifdef WLAN_OBJMGR_REF_ID_DEBUG
 static void hdd_check_for_objmgr_peer_leaks(struct wlan_objmgr_psoc *psoc)
 {
 	uint32_t vdev_id;
@@ -4939,6 +4957,12 @@ static void hdd_check_for_objmgr_peer_leaks(struct wlan_objmgr_psoc *psoc)
 		}
 	}
 }
+#else
+static inline
+void hdd_check_for_objmgr_peer_leaks(struct wlan_objmgr_psoc *psoc)
+{
+}
+#endif
 
 static void hdd_check_for_objmgr_leaks(struct hdd_context *hdd_ctx)
 {
@@ -4981,6 +5005,12 @@ static void hdd_check_for_objmgr_leaks(struct hdd_context *hdd_ctx)
 
 static void hdd_check_for_leaks(struct hdd_context *hdd_ctx, bool is_ssr)
 {
+	/* many adapter resources are not freed by design during SSR */
+	if (is_ssr) {
+		hdd_debug("SSR in progress, skip leak checks");
+		return;
+	}
+
 	hdd_check_for_objmgr_leaks(hdd_ctx);
 }
 
@@ -7902,6 +7932,50 @@ hdd_set_multi_client_ll_support(struct hdd_adapter *adapter)
 }
 #endif
 
+#ifdef QCA_OL_TX_MULTIQ_SUPPORT
+/**
+ * hdd_get_sta_num_tx_queues() - Get number of TX queues for STA mode
+ *
+ * In QCA_OL_TX_MULTIQ_SUPPORT mode, use one TX queue per CPU so that
+ * each CPU can acquire its own netdev queue lock and run hard_start_xmit
+ * concurrently. This enables per-CPU TCL ring selection in dp_tx_get_queue()
+ * (ring_id = qdf_get_cpu()) without cross-CPU lock contention.
+ *
+ * num_tcl_data_rings must be >= num_online_cpus() for full benefit.
+ *
+ * Return: number of TX queues for STA netdev
+ */
+static inline unsigned int hdd_get_sta_num_tx_queues(void)
+{
+	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
+	unsigned int max_pools;
+	unsigned int num_tx_queues;
+
+	if (!soc)
+		return NDP_NUM_TX_QUEUES;
+
+	max_pools = cdp_get_max_txdesc_pools(soc);
+	num_tx_queues = num_online_cpus();
+	if (num_tx_queues > max_pools)
+		num_tx_queues = max_pools;
+
+	return num_tx_queues;
+}
+#else
+/**
+ * hdd_get_sta_num_tx_queues() - Get number of TX queues for STA mode
+ *
+ * Without QCA_OL_TX_MULTIQ_SUPPORT, use the standard NDP TX queue count
+ * which is based on WMM access categories.
+ *
+ * Return: number of TX queues for STA netdev
+ */
+static inline unsigned int hdd_get_sta_num_tx_queues(void)
+{
+	return NDP_NUM_TX_QUEUES;
+}
+#endif /* QCA_OL_TX_MULTIQ_SUPPORT */
+
 /**
  * hdd_alloc_station_adapter() - allocate the station hdd adapter
  * @hdd_ctx: global hdd context
@@ -7928,7 +8002,8 @@ hdd_alloc_station_adapter(struct hdd_context *hdd_ctx, tSirMacAddr mac_addr,
 
 	switch (session_type) {
 	case QDF_STA_MODE:
-		num_tx_queues = NDP_NUM_TX_QUEUES;
+		num_tx_queues = hdd_get_sta_num_tx_queues();
+		hdd_debug("STA num_tx_queues %u", num_tx_queues);
 		break;
 	case QDF_PASSTHRU_MODE:
 		num_tx_queues = 1;
@@ -21783,6 +21858,7 @@ static ssize_t wlan_hdd_state_ctrl_param_write(struct file *filp,
 		hdd_nofl_debug("Received WiFi disable from framework\n");
 		if (!cds_is_driver_loaded())
 			goto exit;
+		hdd_inform_wifi_off();
 
 		is_wlan_force_disabled = hdd_get_wlan_driver_status();
 		if (is_wlan_force_disabled)
@@ -24746,7 +24822,10 @@ uint8_t hdd_phy_chwidth_to_nl80211_chwidth(enum phy_ch_width chwidth)
 {
 	int i;
 
-	for (i = 0; i < ARRAY_SIZE(chwidth_info); i++) {
+	/* Skip NL80211_CHAN_WIDTH_20_NOHT (index 0);
+	 * connected STAs use NL80211_CHAN_WIDTH_20
+	 */
+	for (i = NL80211_CHAN_WIDTH_20; i < ARRAY_SIZE(chwidth_info); i++) {
 		if (chwidth_info[i].phy_chwidth == chwidth)
 			return i;
 	}

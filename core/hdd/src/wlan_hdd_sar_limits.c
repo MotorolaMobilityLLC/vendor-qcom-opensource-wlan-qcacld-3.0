@@ -33,6 +33,7 @@
 #include <linux/if_ether.h>
 #include <wlan_osif_request_manager.h>
 #include <wlan_hdd_sar_limits.h>
+#include <wlan_cp_stats_mc_ucfg_api.h>
 
 #define WLAN_WAIT_TIME_SAR 5000
 /**
@@ -1430,3 +1431,448 @@ void wlan_hdd_sar_timers_deinit(struct hdd_context *hdd_ctx)
 }
 #endif
 
+#ifdef WLAN_FEATURE_CTAS
+const struct nla_policy
+wlan_hdd_tas_policy[QCA_WLAN_VENDOR_ATTR_TAS_MAX + 1] = {
+	[QCA_WLAN_VENDOR_ATTR_TAS_OPERATION]          = {.type = NLA_U32},
+	[QCA_WLAN_VENDOR_ATTR_TAS_MODE_VALUE]         = {.type = NLA_U32},
+	[QCA_WLAN_VENDOR_ATTR_TAS_METRICS_TIME_WINDOW] = {.type = NLA_U32},
+	[QCA_WLAN_VENDOR_ATTR_TAS_BAND_ENTRIES]       = {.type = NLA_NESTED},
+	[QCA_WLAN_VENDOR_ATTR_TAS_PLIMIT_SCENARIO]    = {.type = NLA_U32},
+};
+
+#define HDD_TAS_NUM_BANDS 3
+
+static int hdd_tas_fill_band_entries(struct sk_buff *skb,
+				     const struct hdd_tas_chain_info *chains,
+				     uint32_t num_chains,
+				     uint32_t tx_info_attr,
+				     const char *tag)
+{
+	struct nlattr *band_list, *band_entry, *antenna_list, *antenna_entry;
+	struct nlattr *tx_info;
+	uint32_t band, chain_idx, ant_idx;
+
+	band_list = nla_nest_start(skb, QCA_WLAN_VENDOR_ATTR_TAS_BAND_ENTRIES);
+	if (!band_list)
+		return -EMSGSIZE;
+
+	for (band = 0; band < HDD_TAS_NUM_BANDS; band++) {
+		bool has_chains = false;
+
+		for (chain_idx = 0; chain_idx < num_chains; chain_idx++) {
+			if (chains[chain_idx].chain_operating_band == band) {
+				has_chains = true;
+				break;
+			}
+		}
+		if (!has_chains)
+			continue;
+
+		band_entry = nla_nest_start(skb, band);
+		if (!band_entry)
+			return -EMSGSIZE;
+
+		if (nla_put_u8(skb, QCA_WLAN_VENDOR_ATTR_TAS_BAND_INDEX,
+			       (uint8_t)band))
+			return -EMSGSIZE;
+
+		antenna_list = nla_nest_start(
+				skb,
+				QCA_WLAN_VENDOR_ATTR_TAS_BAND_ANTENNA_LIST);
+		if (!antenna_list)
+			return -EMSGSIZE;
+
+		ant_idx = 0;
+		for (chain_idx = 0; chain_idx < num_chains; chain_idx++) {
+			if (chains[chain_idx].chain_operating_band != band)
+				continue;
+
+			antenna_entry = nla_nest_start(skb, ant_idx++);
+			if (!antenna_entry)
+				return -EMSGSIZE;
+
+			if (nla_put_u32(skb,
+					QCA_WLAN_VENDOR_ATTR_TAS_ANTENNA_INDEX,
+					chains[chain_idx].chain_no))
+				return -EMSGSIZE;
+
+			hdd_debug("TAS %s: band=%u chain=%u tx_value=%u",
+				  tag, band, chains[chain_idx].chain_no,
+				  chains[chain_idx].tx_value);
+
+			tx_info = nla_nest_start(
+					skb,
+					QCA_WLAN_VENDOR_ATTR_TAS_ANTENNA_TX_POWER_LEVEL_INFO);
+			if (!tx_info)
+				return -EMSGSIZE;
+
+			if (nla_put_u32(skb, tx_info_attr,
+					chains[chain_idx].tx_value))
+				return -EMSGSIZE;
+
+			nla_nest_end(skb, tx_info);
+			nla_nest_end(skb, antenna_entry);
+		}
+		nla_nest_end(skb, antenna_list);
+		nla_nest_end(skb, band_entry);
+	}
+	nla_nest_end(skb, band_list);
+	return 0;
+}
+
+static void hdd_get_tas_metrics_cb(struct wlan_tas_metrics_event *ev,
+				   void *cookie)
+{
+	struct osif_request *request;
+	struct hdd_tas_metrics_priv *priv;
+	uint32_t i;
+
+	request = osif_request_get(cookie);
+	if (!request) {
+		hdd_err("Obsolete TAS metrics request");
+		return;
+	}
+
+	priv = osif_request_priv(request);
+	priv->fw_status = ev->fw_status;
+	priv->time_window_in_sec = ev->time_window_in_sec;
+	priv->num_chains = QDF_MIN(ev->num_chains, HDD_TAS_METRICS_MAX_CHAINS);
+	hdd_debug("TAS metrics cb: fw_status=%u time_window=%u num_chains=%u",
+		  priv->fw_status, priv->time_window_in_sec, priv->num_chains);
+	for (i = 0; i < priv->num_chains; i++) {
+		priv->chains[i].chain_no = ev->chains[i].chain_no;
+		priv->chains[i].chain_operating_band =
+			ev->chains[i].chain_operating_band;
+		priv->chains[i].chain_power_region =
+			ev->chains[i].chain_power_region;
+		hdd_debug("TAS metrics cb chain[%u]: chain_no=%u band=%u power_region=%u",
+			  i, priv->chains[i].chain_no,
+			  priv->chains[i].chain_operating_band,
+			  priv->chains[i].chain_power_region);
+	}
+
+	osif_request_complete(request);
+	osif_request_put(request);
+}
+
+static int hdd_handle_tas_get_metrics(struct hdd_context *hdd_ctx,
+				      struct sk_buff *reply_skb)
+{
+	struct hdd_tas_metrics_priv *priv;
+	struct osif_request *request;
+	struct request_info info = {0};
+	bool pending = false;
+	void *cookie;
+	QDF_STATUS status;
+	int errno;
+	uint32_t i;
+	struct hdd_tas_chain_info chains[HDD_TAS_METRICS_MAX_CHAINS];
+	static const struct osif_request_params params = {
+		.priv_size = sizeof(*priv),
+		.timeout_ms = 5000,
+	};
+
+	request = osif_request_alloc(&params);
+	if (!request) {
+		hdd_err("Failed to alloc osif request");
+		return -ENOMEM;
+	}
+
+	cookie = osif_request_cookie(request);
+	status = ucfg_mc_cp_stats_send_get_avg_tx_power(hdd_ctx->psoc, 0,
+							hdd_get_tas_metrics_cb,
+							cookie);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_err("Failed to send get avg tx power cmd");
+		errno = qdf_status_to_os_return(status);
+		goto put_request;
+	}
+
+	errno = osif_request_wait_for_response(request);
+	if (errno) {
+		hdd_err("TAS metrics wait timed out");
+		ucfg_mc_cp_stats_reset_pending_req(hdd_ctx->psoc,
+						   TYPE_TAS_METRICS,
+						   &info, &pending);
+		goto put_request;
+	}
+
+	priv = osif_request_priv(request);
+	if (priv->fw_status) {
+		hdd_err("FW returned failure for TAS metrics: %u",
+			priv->fw_status);
+		errno = -EINVAL;
+		goto put_request;
+	}
+
+	if (nla_put_u32(reply_skb,
+			QCA_WLAN_VENDOR_ATTR_TAS_METRICS_TIME_WINDOW,
+			priv->time_window_in_sec))
+		goto free_skb;
+
+	for (i = 0; i < priv->num_chains; i++) {
+		chains[i].chain_no = priv->chains[i].chain_no;
+		chains[i].chain_operating_band =
+			priv->chains[i].chain_operating_band;
+		chains[i].tx_value = priv->chains[i].chain_power_region;
+	}
+
+	errno = hdd_tas_fill_band_entries(
+			reply_skb, chains, priv->num_chains,
+			QCA_WLAN_VENDOR_ATTR_TAS_TX_POWER_LEVEL_INFO_LEVEL,
+			"GET_METRICS");
+	if (errno)
+		goto free_skb;
+
+	osif_request_put(request);
+	return 0;
+
+free_skb:
+	errno = -EMSGSIZE;
+put_request:
+	osif_request_put(request);
+	return errno;
+}
+
+static void hdd_get_tas_plimit_cb(struct wlan_tas_plimit_event *ev,
+				  void *cookie)
+{
+	struct osif_request *request;
+	struct hdd_tas_plimit_priv *priv;
+	uint32_t i;
+
+	request = osif_request_get(cookie);
+	if (!request) {
+		hdd_err("Obsolete TAS plimit request");
+		return;
+	}
+
+	priv = osif_request_priv(request);
+	priv->fw_status = ev->fw_status;
+	priv->num_chains = QDF_MIN(ev->num_chains, HDD_TAS_PLIMIT_MAX_CHAINS);
+	hdd_debug("TAS plimit cb: fw_status=%u num_chains=%u",
+		  priv->fw_status, priv->num_chains);
+
+	for (i = 0; i < priv->num_chains; i++) {
+		priv->chains[i].chain_no = ev->chains[i].chain_no;
+		priv->chains[i].chain_operating_band =
+			ev->chains[i].chain_operating_band;
+		priv->chains[i].power = ev->chains[i].power_limit_dbm;
+		hdd_debug("TAS plimit cb chain[%u]: chain_no=%u band=%u power=%d",
+			  i, priv->chains[i].chain_no,
+			  priv->chains[i].chain_operating_band,
+			  priv->chains[i].power);
+	}
+
+	osif_request_complete(request);
+	osif_request_put(request);
+}
+
+static int hdd_handle_tas_get_plimit(struct hdd_context *hdd_ctx,
+				     struct sk_buff *reply_skb,
+				     uint32_t scenario)
+{
+	struct hdd_tas_plimit_priv *priv;
+	struct osif_request *request;
+	struct request_info info = {0};
+	bool pending = false;
+	void *cookie;
+	QDF_STATUS status;
+	int errno;
+	uint32_t i;
+	struct hdd_tas_chain_info chains[HDD_TAS_PLIMIT_MAX_CHAINS];
+	static const struct osif_request_params params = {
+		.priv_size = sizeof(*priv),
+		.timeout_ms = 5000,
+	};
+
+	request = osif_request_alloc(&params);
+	if (!request) {
+		hdd_err("Failed to alloc osif request");
+		return -ENOMEM;
+	}
+
+	cookie = osif_request_cookie(request);
+	status = ucfg_mc_cp_stats_send_get_tx_power_calling(
+			hdd_ctx->psoc, scenario,
+			hdd_get_tas_plimit_cb, cookie);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_err("Failed to send get tx power calling cmd");
+		errno = qdf_status_to_os_return(status);
+		goto put_request;
+	}
+
+	errno = osif_request_wait_for_response(request);
+	if (errno) {
+		hdd_err("TAS plimit wait timed out");
+		ucfg_mc_cp_stats_reset_pending_req(hdd_ctx->psoc,
+						   TYPE_TAS_CURRENT_PLIMIT,
+						   &info, &pending);
+		goto put_request;
+	}
+
+	priv = osif_request_priv(request);
+	if (priv->fw_status) {
+		hdd_err("FW returned failure for TAS plimit: %u",
+			priv->fw_status);
+		errno = -EINVAL;
+		goto put_request;
+	}
+	hdd_debug("TAS GET_PLIMIT: FW response received, num_chains=%u",
+		  priv->num_chains);
+
+	for (i = 0; i < priv->num_chains; i++) {
+		chains[i].chain_no = priv->chains[i].chain_no;
+		chains[i].chain_operating_band =
+			priv->chains[i].chain_operating_band;
+		/*
+		 * power is A_INT32 in units of 0.25 dBm;
+		 * cast to uint32_t for NL
+		 */
+		chains[i].tx_value = (uint32_t)priv->chains[i].power;
+	}
+
+	errno = hdd_tas_fill_band_entries(
+			reply_skb, chains, priv->num_chains,
+			QCA_WLAN_VENDOR_ATTR_TAS_TX_POWER_LEVEL_INFO_LIMIT_DBM,
+			"GET_PLIMIT");
+	if (errno)
+		goto free_skb;
+
+	osif_request_put(request);
+	return 0;
+
+free_skb:
+	errno = -EMSGSIZE;
+put_request:
+	osif_request_put(request);
+	return errno;
+}
+
+static int __wlan_hdd_cfg80211_tas(struct wiphy *wiphy,
+				   struct wireless_dev *wdev,
+				   const void *data, int data_len)
+{
+	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
+	struct nlattr *tb[QCA_WLAN_VENDOR_ATTR_TAS_MAX + 1];
+	uint32_t operation, tas_mode;
+	enum host_tas_direction direction;
+	struct sk_buff *reply_skb;
+	QDF_STATUS status;
+	int errno;
+	uint32_t scenario;
+
+	if (hdd_get_conparam() == QDF_GLOBAL_FTM_MODE ||
+	    hdd_get_conparam() == QDF_GLOBAL_MONITOR_MODE) {
+		hdd_err("Command not allowed in FTM/MONITOR mode");
+		return -EPERM;
+	}
+
+	errno = wlan_hdd_validate_context(hdd_ctx);
+	if (errno)
+		return errno;
+
+	if (wlan_cfg80211_nla_parse(tb, QCA_WLAN_VENDOR_ATTR_TAS_MAX,
+				    data, data_len,
+				    wlan_hdd_tas_policy)) {
+		hdd_err("Invalid TAS attributes");
+		return -EINVAL;
+	}
+
+	if (!tb[QCA_WLAN_VENDOR_ATTR_TAS_OPERATION]) {
+		hdd_err("TAS operation not present");
+		return -EINVAL;
+	}
+
+	if (!ucfg_cp_stats_is_ctas_plim_indication_supported(hdd_ctx->psoc)) {
+		hdd_err("FW does not support CTAS PLIM indication");
+		return -EOPNOTSUPP;
+	}
+
+	operation = nla_get_u32(tb[QCA_WLAN_VENDOR_ATTR_TAS_OPERATION]);
+	switch (operation) {
+	case QCA_WLAN_TAS_OPERATION_SET_MODE:
+		if (!tb[QCA_WLAN_VENDOR_ATTR_TAS_MODE_VALUE]) {
+			hdd_err("TAS mode value not present");
+			return -EINVAL;
+		}
+		tas_mode = nla_get_u32(tb[QCA_WLAN_VENDOR_ATTR_TAS_MODE_VALUE]);
+		switch (tas_mode) {
+		case QCA_WLAN_TAS_MODE_NONE:
+			direction = HOST_TAS_DIRECTION_NONE;
+			break;
+		case QCA_WLAN_TAS_MODE_INCREASE:
+			direction = HOST_TAS_DIRECTION_INCREASE;
+			break;
+		case QCA_WLAN_TAS_MODE_DECREASE:
+			direction = HOST_TAS_DIRECTION_DECREASE;
+			break;
+		default:
+			hdd_err("Invalid TAS mode value: %u", tas_mode);
+			return -EINVAL;
+		}
+		hdd_debug("TAS SET_MODE: sending direction=%d to FW",
+			  direction);
+		status = ucfg_cp_stats_send_tas_mode(hdd_ctx->psoc, direction);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			hdd_err("Failed to send TAS mode, status: %d", status);
+			return qdf_status_to_os_return(status);
+		}
+		return 0;
+	case QCA_WLAN_TAS_OPERATION_GET_METRICS:
+		reply_skb = cfg80211_vendor_cmd_alloc_reply_skb(
+				wiphy, NLMSG_DEFAULT_SIZE);
+		if (!reply_skb)
+			return -ENOMEM;
+
+		errno = hdd_handle_tas_get_metrics(hdd_ctx, reply_skb);
+		if (errno) {
+			kfree_skb(reply_skb);
+			return errno;
+		}
+		hdd_debug("TAS GET_METRICS: reply sent successfully");
+		return cfg80211_vendor_cmd_reply(reply_skb);
+	case QCA_WLAN_TAS_OPERATION_GET_PLIMIT:
+		if (!tb[QCA_WLAN_VENDOR_ATTR_TAS_PLIMIT_SCENARIO]) {
+			hdd_err("TAS plimit scenario not present");
+			return -EINVAL;
+		}
+		scenario = nla_get_u32(
+				tb[QCA_WLAN_VENDOR_ATTR_TAS_PLIMIT_SCENARIO]);
+		reply_skb = cfg80211_vendor_cmd_alloc_reply_skb(
+					wiphy, NLMSG_DEFAULT_SIZE);
+		if (!reply_skb)
+			return -ENOMEM;
+
+		errno = hdd_handle_tas_get_plimit(hdd_ctx, reply_skb, scenario);
+		if (errno) {
+			kfree_skb(reply_skb);
+			return errno;
+		}
+		hdd_debug("TAS GET_PLIMIT: reply sent successfully");
+		return cfg80211_vendor_cmd_reply(reply_skb);
+	default:
+		hdd_err("Unsupported TAS operation: %u", operation);
+		return -EOPNOTSUPP;
+	}
+}
+
+int wlan_hdd_cfg80211_tas(struct wiphy *wiphy,
+			  struct wireless_dev *wdev,
+			  const void *data, int data_len)
+{
+	struct osif_psoc_sync *psoc_sync;
+	int errno;
+
+	errno = osif_psoc_sync_op_start(wiphy_dev(wiphy), &psoc_sync);
+	if (errno)
+		return errno;
+
+	errno = __wlan_hdd_cfg80211_tas(wiphy, wdev, data, data_len);
+
+	osif_psoc_sync_op_stop(psoc_sync);
+
+	return errno;
+}
+#endif /* WLAN_FEATURE_CTAS */

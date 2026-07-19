@@ -2100,6 +2100,7 @@ QDF_STATUS tgt_mc_cp_stats_inc_wake_lock_stats(struct wlan_objmgr_psoc *psoc,
 	return QDF_STATUS_SUCCESS;
 }
 
+#ifdef WLAN_FEATURE_CTAS
 bool
 tgt_cp_stats_is_ctas_plim_indication_supported(struct wlan_objmgr_psoc *psoc)
 {
@@ -2111,6 +2112,46 @@ tgt_cp_stats_is_ctas_plim_indication_supported(struct wlan_objmgr_psoc *psoc)
 
 	return tx_ops->is_ctas_plim_indication_supported(psoc);
 }
+
+QDF_STATUS
+tgt_cp_stats_send_tas_mode(struct wlan_objmgr_psoc *psoc,
+			   enum host_tas_direction direction)
+{
+	struct wlan_lmac_if_cp_stats_tx_ops *tx_ops;
+
+	tx_ops = target_if_cp_stats_get_tx_ops(psoc);
+	if (!tx_ops || !tx_ops->send_tas_mode)
+		return QDF_STATUS_E_NULL_VALUE;
+
+	return tx_ops->send_tas_mode(psoc, direction);
+}
+
+QDF_STATUS
+tgt_cp_stats_send_get_avg_tx_power(struct wlan_objmgr_psoc *psoc,
+				   uint32_t dsi_id)
+{
+	struct wlan_lmac_if_cp_stats_tx_ops *tx_ops;
+
+	tx_ops = target_if_cp_stats_get_tx_ops(psoc);
+	if (!tx_ops || !tx_ops->send_get_avg_tx_power)
+		return QDF_STATUS_E_NULL_VALUE;
+
+	return tx_ops->send_get_avg_tx_power(psoc, dsi_id);
+}
+
+QDF_STATUS
+tgt_cp_stats_send_get_tx_power_calling(struct wlan_objmgr_psoc *psoc,
+				       uint32_t dsi_id)
+{
+	struct wlan_lmac_if_cp_stats_tx_ops *tx_ops;
+
+	tx_ops = target_if_cp_stats_get_tx_ops(psoc);
+	if (!tx_ops || !tx_ops->send_get_tx_power_calling)
+		return QDF_STATUS_E_NULL_VALUE;
+
+	return tx_ops->send_get_tx_power_calling(psoc, dsi_id);
+}
+#endif /* WLAN_FEATURE_CTAS */
 
 QDF_STATUS tgt_send_mc_cp_stats_req(struct wlan_objmgr_psoc *psoc,
 				    enum stats_req_type type,
