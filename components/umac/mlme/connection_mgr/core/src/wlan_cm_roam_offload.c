@@ -3394,7 +3394,8 @@ cm_roam_scan_offload_fill_rso_configs(struct wlan_objmgr_psoc *psoc,
 		if (reason == REASON_ROAM_STOP_ALL ||
 		    reason == REASON_DISCONNECTED ||
 		    reason == REASON_ROAM_SYNCH_FAILED ||
-		    reason == REASON_ROAM_SET_PRIMARY) {
+		    reason == REASON_ROAM_SET_PRIMARY ||
+		    reason == REASON_ROAM_MCC_SCC_TRANSITION) {
 			mode = WMI_ROAM_SCAN_MODE_NONE;
 		} else {
 			if (wlan_is_roam_offload_enabled(mlme_obj->cfg.lfr))
@@ -3992,6 +3993,8 @@ static void cm_fill_stop_reason(struct wlan_roam_stop_config *stop_req,
 		stop_req->reason = REASON_OS_REQUESTED_ROAMING_NOW;
 	else if (reason == REASON_ROAM_SET_PRIMARY)
 		stop_req->reason = REASON_ROAM_SET_PRIMARY;
+	else if (reason == REASON_ROAM_MCC_SCC_TRANSITION)
+		stop_req->reason = REASON_ROAM_MCC_SCC_TRANSITION;
 	else
 		stop_req->reason = REASON_SME_ISSUED;
 }
@@ -5102,7 +5105,8 @@ cm_roam_switch_to_rso_enable(struct wlan_objmgr_pdev *pdev,
 		 * If disabled (legacy behavior), return early as before.
 		 */
 		if (!wlan_psoc_nif_fw_ext2_cap_get(psoc,
-						   WLAN_ROAM_4WAY_HS_OFFLOAD_DISABLE)) {
+						   WLAN_ROAM_4WAY_HS_OFFLOAD_DISABLE) ||
+		    reason == REASON_ROAM_ABORT) {
 			mlme_set_roam_state(psoc, vdev_id, new_roam_state);
 			return QDF_STATUS_SUCCESS;
 		}
@@ -7433,6 +7437,7 @@ void cm_roam_result_info_event(struct wlan_objmgr_psoc *psoc,
 	 * ROAM_FAIL_REASON_NO_AP_FOUND_AND_FINAL_BMISS_SENT
 	 * ROAM_FAIL_REASON_NO_CAND_AP_FOUND_AND_FINAL_BMISS_SENT
 	 * ROAM_FAIL_REASON_CURR_AP_STILL_OK
+	 * ROAM_FAIL_REASON_SCAN_START
 	 */
 	wlan_diag_event.is_roam_successful = true;
 
@@ -7444,6 +7449,7 @@ void cm_roam_result_info_event(struct wlan_objmgr_psoc *psoc,
 		ROAM_FAIL_REASON_NO_CAND_AP_FOUND_AND_FINAL_BMISS_SENT ||
 	    res->fail_reason ==
 		ROAM_FAIL_REASON_NO_AP_FOUND_AND_FINAL_BMISS_SENT ||
+	    res->fail_reason == ROAM_FAIL_REASON_SCAN_START ||
 	    res->fail_reason == ROAM_FAIL_REASON_MLD_EXTRA_SCAN_REQUIRED ||
 	    res->fail_reason == ROAM_FAIL_REASON_TTLM_REQUIRED ||
 	    res->fail_reason == ROAM_FAIL_REASON_LINKRECONFIG_REQUIRED)

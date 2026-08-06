@@ -1654,6 +1654,18 @@ int sme_update_ht_config(mac_handle_t mac_handle, uint8_t sessionId,
 			 int value);
 int16_t sme_get_ht_config(mac_handle_t mac_handle, uint8_t session_id,
 			  uint16_t ht_capab);
+
+/**
+ * sme_update_vht_rx_stbc_cap() - Sets the VHT Rx STBC capability
+ * @mac_handle: Opaque handle to the global MAC context
+ * @session_id: SME session id
+ * @value: set value
+ *
+ * Return: 0 on success else err code
+ */
+int sme_update_vht_rx_stbc_cap(mac_handle_t mac_handle, uint8_t session_id,
+			       int value);
+
 #ifdef QCA_HT_2040_COEX
 QDF_STATUS sme_notify_ht2040_mode(mac_handle_t mac_handle,
 				  struct qdf_mac_addr macAddrSTA,
@@ -3690,9 +3702,30 @@ int sme_update_eht_scs_traffic_desc_support(mac_handle_t mac_handle,
  */
 void sme_update_tgt_uhr_cap(mac_handle_t mac_handle,
 			    struct wma_tgt_cfg *cfg);
+
+/**
+ * sme_update_uhr_cap_mcs() - update UHR MCS capability based on user request
+ * @mac_handle: Opaque handle to the global MAC context
+ * @session_id: SME session id
+ * @mcs: MCS value (enum eht_mcs_config: 0=MCS0-7, 1=MCS0-9, 2=MCS0-11,
+ * 3=MCS0-13)
+ *
+ * UHR does not define new MCS rates in management frames; the MCS capability
+ * is inherited from EHT. This function updates the EHT MCS fields which are
+ * then copied to the UHR WMI TLV at peer association time.
+ *
+ * Return: None
+ */
+void sme_update_uhr_cap_mcs(mac_handle_t mac_handle, uint8_t session_id,
+			    uint8_t mcs);
 #else
 static inline void sme_update_tgt_uhr_cap(mac_handle_t mac_handle,
 					  struct wma_tgt_cfg *cfg)
+{}
+
+static inline void sme_update_uhr_cap_mcs(mac_handle_t mac_handle,
+					  uint8_t session_id,
+					  uint8_t mcs)
 {}
 #endif
 
@@ -3936,12 +3969,13 @@ int sme_update_he_tx_stbc_cap(mac_handle_t mac_handle, uint8_t session_id,
  * sme_update_he_rx_stbc_cap() - Sets the HE Rx STBC capability
  * @mac_handle: Opaque handle to the global MAC context
  * @session_id: SME session id
- * @value: set value
+ * @lt_80mhz_value: set value for rx_stbc_lt_80mhz
+ * @gt_80mhz_value: set value for rx_stbc_gt_80mhz
  *
  * Return: 0 on success else err code
  */
 int sme_update_he_rx_stbc_cap(mac_handle_t mac_handle, uint8_t session_id,
-			      int value);
+			      int lt_80mhz_value, int gt_80mhz_value);
 
 /**
  * sme_update_he_frag_supp() - sets the HE fragmentation support
@@ -4082,7 +4116,8 @@ static inline int sme_update_he_tx_stbc_cap(mac_handle_t mac_handle,
 
 static inline int sme_update_he_rx_stbc_cap(mac_handle_t mac_handle,
 					    uint8_t session_id,
-					    int value)
+					    int lt_80mhz_value,
+					    int gt_80mhz_value)
 {
 	return 0;
 }

@@ -155,6 +155,7 @@
 #define MAX_SAP_NUM_CONCURRENCY_WITH_NAN 1
 #endif
 #include "../../core/src/reg_priv_objs.h"
+#include "wlan_hdd_n79_coex.h"
 
 #ifndef BSS_MEMBERSHIP_SELECTOR_HT_PHY
 #define BSS_MEMBERSHIP_SELECTOR_HT_PHY  127
@@ -2047,6 +2048,10 @@ static void hdd_hostapd_set_sap_key(struct wlan_hdd_link_info *link_info)
 			continue;
 
 		hdd_debug("key idx %d", key_index);
+		if (key_index == 0) {
+			hdd_debug("skip key idx %d", key_index);
+			continue;
+		}
 		ucfg_crypto_set_key_req(vdev, crypto_key,
 					WLAN_CRYPTO_KEY_TYPE_GROUP);
 		wma_update_set_key(link_info->vdev_id, false, key_index,
@@ -2881,6 +2886,7 @@ QDF_STATUS hdd_hostapd_sap_event_cb(struct sap_context *sap_ctx,
 			&ap_ctx->sap_context->ch_params);
 
 		hostapd_state->bss_state = BSS_START;
+		hdd_n79_coex_sap_start(hdd_ctx, link_info);
 		vdev = hdd_objmgr_get_vdev_by_user(link_info, WLAN_DP_ID);
 		if (vdev) {
 			ucfg_dp_set_bss_state_start(vdev, true);
@@ -2973,6 +2979,10 @@ QDF_STATUS hdd_hostapd_sap_event_cb(struct sap_context *sap_ctx,
 						ap_ctx->dfs_cac_block_tx);
 				hdd_objmgr_put_vdev_by_user(vdev, WLAN_DP_ID);
 			}
+		} else if (hdd_ctx->dev_dfs_cac_status == DFS_CAC_IN_PROGRESS &&
+			   !wlan_util_is_vdev_in_cac_wait(hdd_ctx->pdev,
+							  WLAN_HDD_ID_OBJ_MGR)) {
+			hdd_ctx->dev_dfs_cac_status = DFS_CAC_NEVER_DONE;
 		}
 		hdd_nofl_info("Ap stopped vid %d reason=%d status %d",
 			      link_info->vdev_id,
@@ -3803,6 +3813,7 @@ stopbss:
 		 * re-enabled
 		 */
 		hostapd_state->bss_state = BSS_STOP;
+		hdd_n79_coex_sap_stop(hdd_ctx, link_info);
 		vdev = hdd_objmgr_get_vdev_by_user(link_info, WLAN_DP_ID);
 		if (!cds_is_driver_recovering() || cds_is_driver_unloading()) {
 			if (vdev) {
@@ -9147,7 +9158,7 @@ hdd_check_ap_assist_dfs_group_start_req(struct wlan_hdd_link_info *link_info,
 	struct wlan_objmgr_vdev *vdev;
 	struct wlan_objmgr_pdev *pdev;
 	struct wlan_objmgr_psoc *psoc;
-	bool is_dfs_master = 0, is_fw_cap = false;
+	bool is_dfs_master = 0;
 	bool is_valid_ap_assist = false, is_go_dfs_owner = false;
 	struct qdf_mac_addr ap_bssid;
 
@@ -9170,8 +9181,6 @@ hdd_check_ap_assist_dfs_group_start_req(struct wlan_hdd_link_info *link_info,
 		goto vdev_ref;
 	}
 
-	is_fw_cap = ucfg_p2p_fw_support_ap_assist_dfs_group(psoc);
-
 	status = ucfg_p2p_extract_ap_assist_dfs_params(vdev, ie, ie_len,
 						       true, freq, true);
 	if (QDF_IS_STATUS_ERROR(status)) {
@@ -9183,9 +9192,8 @@ hdd_check_ap_assist_dfs_group_start_req(struct wlan_hdd_link_info *link_info,
 						   &is_valid_ap_assist, NULL,
 						   &ap_bssid, NULL, NULL);
 
-	if (is_go_dfs_owner || !is_valid_ap_assist || !is_fw_cap) {
-		hdd_debug("error GO DFS owner %d, FW CAP %d",
-			  is_go_dfs_owner, is_fw_cap);
+	if (is_go_dfs_owner || !is_valid_ap_assist) {
+		hdd_debug("error GO DFS owner %d", is_go_dfs_owner);
 		status = QDF_STATUS_E_FAILURE;
 		goto vdev_ref;
 	}
@@ -10462,7 +10470,8 @@ static int __wlan_hdd_cfg80211_start_ap(struct wiphy *wiphy,
 		}
 
 		if (wlan_reg_is_dfs_for_freq(hdd_ctx->pdev, freq) &&
-		    ucfg_p2p_is_vdev_wfd_r2_mode(vdev)) {
+		    ucfg_p2p_is_vdev_wfd_r2_mode(vdev) &&
+		    ucfg_p2p_fw_support_ap_assist_dfs_group(hdd_ctx->psoc)) {
 			status = hdd_check_ap_assist_dfs_group_start_req(link_info,
 									 params->beacon.tail,
 									 params->beacon.tail_len,

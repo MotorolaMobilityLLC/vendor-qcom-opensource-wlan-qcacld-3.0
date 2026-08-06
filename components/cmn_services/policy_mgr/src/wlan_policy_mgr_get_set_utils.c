@@ -54,6 +54,7 @@
 #include "wlan_mlo_mgr_roam.h"
 #include "wlan_cm_api.h"
 #include <wlan_vdev_mgr_utils_api.h>
+#include "wlan_smd_roam.h"
 
 /* invalid channel id. */
 #define INVALID_CHANNEL_ID 0
@@ -1215,7 +1216,7 @@ QDF_STATUS policy_mgr_get_radio_combinations(struct wlan_objmgr_psoc *psoc,
 	struct policy_mgr_psoc_priv_obj *pm_ctx;
 	struct radio_combination *radio_comb;
 	uint32_t i;
-	bool dbs_or_sbs_enabled = false;
+	bool sbs_enabled, dbs_enabled;
 
 	pm_ctx = policy_mgr_get_context(psoc);
 	if (!pm_ctx) {
@@ -1224,13 +1225,14 @@ QDF_STATUS policy_mgr_get_radio_combinations(struct wlan_objmgr_psoc *psoc,
 	}
 
 	*comb_num = 0;
-	if (policy_mgr_is_hw_dbs_capable(psoc) ||
-	    policy_mgr_is_hw_sbs_capable(psoc))
-		dbs_or_sbs_enabled = true;
+	sbs_enabled = policy_mgr_is_hw_sbs_capable(psoc);
+	dbs_enabled = policy_mgr_is_hw_dbs_capable(psoc);
 
 	for (i = 0; i < pm_ctx->radio_comb_num; i++) {
 		radio_comb = &pm_ctx->radio_combinations[i];
-		if (!dbs_or_sbs_enabled && radio_comb->hw_mode != MODE_SMM)
+		if (!dbs_enabled && radio_comb->hw_mode == MODE_DBS)
+			continue;
+		if (!sbs_enabled && radio_comb->hw_mode == MODE_SBS)
 			continue;
 		if (*comb_num >= comb_max) {
 			policy_mgr_err("out of buffer %d max %d",
@@ -1887,7 +1889,7 @@ QDF_STATUS policy_mgr_update_hw_mode_list(struct wlan_objmgr_psoc *psoc,
 					  struct target_psoc_info *tgt_hdl)
 {
 	struct wlan_psoc_host_mac_phy_caps *tmp;
-	struct wlan_psoc_host_mac_phy_caps_ext2 *cap;
+	struct wlan_psoc_host_mac_phy_caps_ext2 *cap = NULL;
 	uint32_t i, j = 0;
 	enum wmi_hw_mode_config_type hw_config_type;
 	uint32_t dbs_mode, sbs_mode;
@@ -2010,6 +2012,10 @@ QDF_STATUS policy_mgr_update_hw_mode_list(struct wlan_objmgr_psoc *psoc,
 			policy_mgr_get_hw_mode_params(tmp, &mac1_ss_bw_info);
 			emlsr_mode = HW_MODE_EMLSR;
 		}
+
+		/* Set NPCA support from target */
+		cap = &info->mac_phy_caps_ext2[i];
+		wlan_mlme_set_npca_support(psoc, cap);
 
 		/* Updating HW mode list */
 		policy_mgr_set_hw_mode_params(psoc, mac0_ss_bw_info,
@@ -7745,6 +7751,10 @@ policy_mgr_mlo_sta_set_nlink(struct wlan_objmgr_psoc *psoc,
 		req->param.control_flags.dont_reschedule_workqueue = true;
 	if (link_control_flags & link_ctrl_f_link_recfg)
 		req->param.control_flags.set_link_for_recfg = true;
+	if (link_control_flags & link_ctrl_f_smd_link_recfg) {
+		req->param.control_flags.set_link_for_recfg = true;
+		req->param.control_flags.set_link_for_smd_recfg = true;
+	}
 
 	status =
 	wlan_vdev_get_bss_peer_mld_mac(vdev,
@@ -8018,6 +8028,10 @@ policy_mgr_link_switch_notifier_cb(struct wlan_objmgr_vdev *vdev,
 	if (notify_reason > MLO_LINK_SWITCH_NOTIFY_REASON_PRE_START_POST_SER)
 		return QDF_STATUS_SUCCESS;
 
+	if (smd_is_roaming_in_progress(vdev)) {
+		mlo_debug("SMD roaming in progress allow it");
+		return QDF_STATUS_SUCCESS;
+	}
 	/*
 	 * CSA on the SAP/GO would have been allowed based on the
 	 * current concurrency combination. Starting a link switch

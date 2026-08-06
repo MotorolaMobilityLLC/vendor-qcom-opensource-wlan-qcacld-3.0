@@ -15,6 +15,7 @@
 #include "wlan_mlo_mgr_public_structs.h"
 #include "wlan_mlo_mgr_sta.h"
 #include <../../core/src/wlan_cm_roam_i.h>
+#include <../../core/src/wlan_cm_roam.h>
 #include "wlan_cm_roam_api.h"
 #include "wlan_cm_tgt_if_tx_api.h"
 #include "wlan_mlme_vdev_mgr_interface.h"
@@ -29,6 +30,146 @@
 #include "wlan_cm_roam_offload.h"
 
 #ifdef WLAN_FEATURE_11BN_SMD
+QDF_STATUS
+smd_update_ctx_on_roam_sync(struct wlan_objmgr_vdev *vdev,
+				struct roam_offload_synch_ind *sync_ind)
+{
+	struct wlan_objmgr_psoc *psoc;
+	struct wlan_objmgr_pdev *pdev;
+	struct wlan_mlo_dev_context *mlo_dev_ctx;
+	struct smd_context *smd_ctx;
+	struct scan_cache_entry *scan_entry = NULL;
+	bool was_smd = false;
+	bool is_smd_ap;
+	const uint8_t *smd_ie;
+	struct wlan_smd_ie parsed_smd_ie;
+	struct qdf_mac_addr link_addr;
+	QDF_STATUS status;
+
+	if (!vdev || !sync_ind) {
+		mlo_err("SMD roam_sync: invalid params");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	mlo_dev_ctx = vdev->mlo_dev_ctx;
+	if (!mlo_dev_ctx)
+		return QDF_STATUS_SUCCESS;
+
+	psoc = wlan_vdev_get_psoc(vdev);
+	if (!psoc)
+		return QDF_STATUS_SUCCESS;
+
+	pdev = wlan_vdev_get_pdev(vdev);
+	if (!pdev)
+		return QDF_STATUS_SUCCESS;
+
+	smd_ctx = mlo_dev_ctx->smd_ctx;
+	if (smd_ctx && !qdf_is_macaddr_zero(&smd_ctx->smd_identifier))
+		was_smd = true;
+
+	/* sync_ind->bssid carries the target AP's MLD address for MLO/SMD
+	 * roam sync events, not the per-link BSSID. The scan cache is keyed
+	 * by link BSSID, so resolve the assoc link's BSSID from ml_link[]
+	 * via the assoc vdev id before doing the scan lookup.
+	 */
+	status = mlo_get_sta_link_mac_addr(wlan_vdev_get_id(vdev), sync_ind,
+					   &link_addr);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		mlo_err("SMD roam_sync: link mac addr not found for vdev %d",
+			wlan_vdev_get_id(vdev));
+		return QDF_STATUS_SUCCESS;
+	}
+
+	scan_entry = wlan_scan_get_entry_by_bssid(pdev, &link_addr);
+	if (!scan_entry) {
+		mlo_err("SMD roam_sync: scan entry not found for " QDF_MAC_ADDR_FMT,
+			QDF_MAC_ADDR_REF(link_addr.bytes));
+		return QDF_STATUS_SUCCESS;
+	}
+
+	/* Check if target AP is SMD by looking for SMD IE in scan entry */
+	smd_ie = scan_entry->ie_list.smd_info;
+	is_smd_ap = (smd_ie != NULL);
+
+	if (is_smd_ap) {
+		/* Non-SMD -> SMD  or  SMD(A) -> SMD(B) */
+		if (!mlo_dev_ctx->smd_ctx) {
+			mlo_dev_ctx->smd_ctx =
+				qdf_mem_common_alloc(sizeof(struct smd_context));
+			if (!mlo_dev_ctx->smd_ctx) {
+				mlo_err("SMD: failed to alloc smd_ctx on roam");
+				goto out;
+			}
+			qdf_mutex_create(&mlo_dev_ctx->smd_ctx->smd_ctx_lock);
+		}
+
+		smd_ctx = mlo_dev_ctx->smd_ctx;
+		qdf_mutex_acquire(&smd_ctx->smd_ctx_lock);
+
+		if (was_smd) {
+			/* SMD(A) -> SMD(B): Clear current context first */
+			mlo_info("SMD roam_sync: SMD(A)->SMD(B), clearing old ctx "
+				 QDF_MAC_ADDR_FMT,
+				 smd_ctx->smd_identifier.bytes);
+			qdf_mem_zero(smd_ctx, sizeof(struct smd_context));
+		}
+
+		/* Parse and update SMD IE information from scan entry */
+		status = lim_unpack_ieee80211_smd_payload((uint8_t *)smd_ie,
+							   smd_ie[1] + MIN_IE_LEN,
+							   &parsed_smd_ie);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			mlo_err("SMD: failed to parse SMD IE");
+			qdf_mutex_release(&smd_ctx->smd_ctx_lock);
+			goto out;
+		}
+
+		/* Copy SMD identifier and capabilities */
+		qdf_mem_copy(smd_ctx->smd_identifier.bytes,
+			     parsed_smd_ie.smd_identifier,
+			     QDF_MAC_ADDR_SIZE);
+		smd_ctx->smd_capabilities.smd_type =
+			parsed_smd_ie.smd_cap.smd_type;
+		smd_ctx->smd_capabilities.ptk_mode =
+			parsed_smd_ie.smd_cap.ptk_mode;
+		smd_ctx->smd_capabilities.dl_data_forwarding =
+			parsed_smd_ie.smd_cap.dl_data_forwarding;
+		smd_ctx->smd_capabilities.max_prepared_targets =
+			parsed_smd_ie.smd_cap.max_num_prepared_target_ap_mlds;
+		smd_ctx->smd_capabilities.neighbor_ap_probe_support =
+			parsed_smd_ie.smd_cap.neigh_ap_probe;
+		smd_ctx->timeout_tu = parsed_smd_ie.smd_timeout;
+
+		smd_ctx->smd_roaming_in_progress = false;
+		smd_ctx->same_smd_roaming = false;
+
+		qdf_mutex_release(&smd_ctx->smd_ctx_lock);
+
+		mlo_info("SMD roam_sync: roamed to SMD " QDF_MAC_ADDR_FMT
+			 "was_smd=%d",
+			 smd_ctx->smd_identifier.bytes, was_smd);
+	} else if (was_smd) {
+		/* SMD -> Non-SMD: Clear SMD context */
+		mlo_info("SMD roam_sync: roamed away from SMD "
+			 QDF_MAC_ADDR_FMT ", clearing ctx",
+			 smd_ctx->smd_identifier.bytes);
+		qdf_mutex_acquire(&smd_ctx->smd_ctx_lock);
+		smd_ctx->smd_roaming_in_progress = false;
+		smd_ctx->same_smd_roaming = false;
+		qdf_mem_zero(smd_ctx->smd_identifier.bytes, QDF_MAC_ADDR_SIZE);
+		qdf_mem_zero(&smd_ctx->smd_capabilities,
+			     sizeof(smd_ctx->smd_capabilities));
+		smd_ctx->timeout_tu = 0;
+		qdf_mutex_release(&smd_ctx->smd_ctx_lock);
+	}
+
+out:
+	if (scan_entry)
+		util_scan_free_cache_entry(scan_entry);
+
+	return QDF_STATUS_SUCCESS;
+}
+
 static inline QDF_STATUS
 smd_update_channel_freq(struct wlan_objmgr_psoc *psoc,
 			struct wlan_mlo_link_recfg_req *recfg_req)
@@ -654,6 +795,7 @@ smd_link_recfg_has_idle_vdev_for_add_link(
 	link_sw_req->reason = MLO_LINK_SWITCH_REASON_SMD_ROAM_ADD_LINK;
 	link_sw_req->smd_lnk_sw_trigger = true;
 	link_sw_req->tgt_ap_link_addr = link_add->ap_link_addr;
+	link_sw_req->peer_mld_addr = req->add_link_info.mld_addr;
 
 	mlo_info("Idle vdev link switch: vdev %d, new link_id %d, freq %d, reason %d",
 			link_sw_req->vdev_id,
@@ -1521,6 +1663,189 @@ smd_roam_cleanup_ies(struct mlo_link_recfg_context *recfg_ctx)
 	smd_link_recfg_ctx_cleanup(recfg_ctx);
 }
 
+/**
+ * smd_get_active_link_count() - Count valid entries in sta_ctx->links_info[].
+ * @mlo_dev_ctx: MLO device context
+ * @vdev_id: Output - vdev_id of the last valid link found. Only meaningful
+ *           when the returned count is exactly 1; untouched otherwise.vdev_id
+ *
+ * Return: number of populated (valid) link slots in sta_ctx->links_info[]
+ */
+static uint8_t
+smd_get_active_link_count(struct wlan_mlo_dev_context *mlo_dev_ctx,
+			  uint8_t *vdev_id)
+{
+	struct mlo_link_info *link_info;
+	uint8_t i;
+	uint8_t active_links = 0;
+
+	if (!mlo_dev_ctx || !mlo_dev_ctx->sta_ctx)
+		return 0;
+
+	for (i = 0; i < WLAN_MAX_ML_BSS_LINKS; i++) {
+		link_info = &mlo_dev_ctx->sta_ctx->links_info[i];
+
+		if (link_info->vdev_id == WLAN_INVALID_VDEV_ID)
+			continue;
+
+		if (qdf_is_macaddr_zero(&link_info->ap_link_addr))
+			continue;
+
+		if (link_info->link_id == WLAN_INVALID_LINK_ID)
+			continue;
+
+		active_links++;
+		if (vdev_id)
+			*vdev_id = link_info->vdev_id;
+	}
+	mlo_debug("active links count %d", active_links);
+	return active_links;
+}
+
+/**
+ * smd_roam_update_mlo_flags() - Fix up MLO vdev flags after link update.
+ * @vdev: New assoc vdev whose sta_ctx->links_info[] was just refreshed
+ *
+ * Counts the currently valid entries in sta_ctx->links_info[]. If the roam
+ * collapsed down to exactly one active link, marks that link's vdev as a
+ * plain MLO vdev and clears its MLO-link-vdev flag (mirrors the flag state
+ * wlan_cm_set_cross_vdev_roam() sets for cross-vdev roaming). No-op for
+ * zero or multiple active links.
+ */
+static void smd_roam_update_mlo_flags(struct wlan_objmgr_vdev *vdev)
+{
+	struct wlan_mlo_dev_context *mlo_dev_ctx;
+	struct wlan_objmgr_psoc *psoc;
+	struct wlan_objmgr_vdev *link_vdev;
+	uint8_t active_links = 0;
+	uint8_t active_vdev_id = WLAN_INVALID_VDEV_ID;
+
+	if (!vdev)
+		return;
+
+	mlo_dev_ctx = vdev->mlo_dev_ctx;
+	if (!mlo_dev_ctx || !mlo_dev_ctx->sta_ctx) {
+		mlo_err("SMD: mlo_dev_ctx or sta_ctx NULL for vdev %d",
+			wlan_vdev_get_id(vdev));
+		return;
+	}
+
+	psoc = wlan_vdev_get_psoc(vdev);
+	if (!psoc) {
+		mlo_err("SMD: PSOC NULL for vdev %d", wlan_vdev_get_id(vdev));
+		return;
+	}
+
+	active_links = smd_get_active_link_count(mlo_dev_ctx, &active_vdev_id);
+	mlo_debug("SMD: post-roam active link count=%u for vdev %d",
+		  active_links, wlan_vdev_get_id(vdev));
+
+	if (active_links != 1)
+		return;
+
+	link_vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, active_vdev_id,
+							 WLAN_MLO_MGR_ID);
+	if (!link_vdev) {
+		mlo_err("SMD: link vdev %d not found for MLO flag update",
+			active_vdev_id);
+		return;
+	}
+
+	wlan_vdev_mlme_set_mlo_vdev(link_vdev);
+	wlan_vdev_mlme_clear_mlo_link_vdev(link_vdev);
+
+	mlo_debug("SMD: updated MLO flags for single-link vdev %d",
+		  active_vdev_id);
+
+	wlan_objmgr_vdev_release_ref(link_vdev, WLAN_MLO_MGR_ID);
+}
+
+/**
+ * smd_find_new_assoc_vdev() - Find the vdev to receive EV_SMD_EXEC_COMPLETE.
+ * @mlo_dev_ctx: MLO device context
+ * @recfg_ctx: link reconfig context
+ * @psoc: psoc pointer
+ *
+ * CASE 1 (ML→ML / SL→ML / ML→SL):
+ *   curr_recfg_req.vdev_id reconnected as assoc vdev and entered
+ *   CONNECTED/SMD_ROAM_SYNC via T4. Return it directly.
+ *
+ * CASE 2 (SL→SL):
+ *   curr_recfg_req.vdev_id is in INIT (disconnected, cleaned up).
+ *   The new assoc vdev is the OTHER vdev — it entered CONNECTED/SMD_ROAM_SYNC
+ *   at T4 during Phase 3 (idle-vdev direct connect with set_mlo_vdev only).
+ *   Search all MLD vdevs for one in CONNECTED/SMD_ROAM_SYNC.
+ *
+ * CASE 3 (roam collapsed to a single link):
+ *   Neither CASE 1 nor CASE 2 found a vdev in SMD_ROAM_SYNC — this happens
+ *   when the roam settled down to exactly one active link and that link's
+ *   vdev already transitioned out of SMD_ROAM_SYNC into CONNECTED. Use
+ *   smd_get_active_link_count() to identify that single link's vdev and
+ *   return it if it is CONNECTED.
+ *
+ * Return: vdev pointer (caller must release ref), NULL if not found.
+ */
+static struct wlan_objmgr_vdev *
+smd_find_new_assoc_vdev(struct wlan_mlo_dev_context *mlo_dev_ctx,
+			struct mlo_link_recfg_context *recfg_ctx,
+			struct wlan_objmgr_psoc *psoc)
+{
+	struct wlan_objmgr_vdev *exec_vdev, *vdev;
+	uint8_t exec_vdev_id = recfg_ctx->curr_recfg_req.vdev_id;
+	struct mlo_link_info *link_info;
+	uint8_t i;
+	uint8_t active_links = 0;
+	uint8_t active_vdev_id;
+
+	exec_vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, exec_vdev_id,
+							 WLAN_MLO_MGR_ID);
+
+	/* CASE 1: exec vdev is already in CONNECTED/SMD_ROAM_SYNC (ML→ML) */
+	if (exec_vdev && cm_is_vdev_smd_roam_sync_in_progress(exec_vdev))
+		return exec_vdev;
+
+	if (exec_vdev)
+		wlan_objmgr_vdev_release_ref(exec_vdev, WLAN_MLO_MGR_ID);
+
+	/* CASE 2: SL→SL — search for the other vdev in SMD_ROAM_SYNC */
+	if (!mlo_dev_ctx->sta_ctx)
+		return NULL;
+
+	for (i = 0; i < WLAN_MAX_ML_BSS_LINKS; i++) {
+		link_info = &mlo_dev_ctx->sta_ctx->links_info[i];
+
+		if (link_info->vdev_id == WLAN_INVALID_VDEV_ID ||
+		    link_info->vdev_id == exec_vdev_id)
+			continue;
+
+		vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc,
+							    link_info->vdev_id,
+							    WLAN_MLO_MGR_ID);
+		if (!vdev)
+			continue;
+
+		if (cm_is_vdev_smd_roam_sync_in_progress(vdev))
+			return vdev;
+
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLO_MGR_ID);
+	}
+	/* CASE 3: roam collapsed to a single link — return it if connected */
+	active_links = smd_get_active_link_count(mlo_dev_ctx, &active_vdev_id);
+	if (active_links == 1) {
+		vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc,
+							    active_vdev_id,
+							    WLAN_MLO_MGR_ID);
+		if (vdev) {
+			if (cm_is_vdev_connected(vdev))
+				return vdev;
+			wlan_objmgr_vdev_release_ref(vdev, WLAN_MLO_MGR_ID);
+		}
+	}
+
+	mlo_debug("SMD: could not find assoc vdev in SMD_ROAM_SYNC");
+	return NULL;
+}
+
 QDF_STATUS smd_fw_roam_start(struct wlan_objmgr_vdev *vdev)
 {
 	struct wlan_objmgr_psoc *psoc;
@@ -1986,7 +2311,7 @@ smd_create_link_recfg_transition_list(struct mlo_link_recfg_context *recfg_ctx,
 		next->abort_handler = NULL;
 		next++;
 		next->state = WLAN_LINK_RECFG_S_COMPLETED;
-		next->event = WLAN_LINK_RECFG_SM_EV_SMD_ROAM_COMPLETED;
+		next->event = WLAN_LINK_RECFG_SM_EV_COMPLETED;
 		next->req.del_link_info = recfg_req->del_link_info;
 		next->req.add_link_info = recfg_req->add_link_info;
 		next->abort_handler = NULL;
@@ -2327,6 +2652,15 @@ smd_roam_prep_complete(struct mlo_link_recfg_context *recfg_ctx,
 	return smd_send_roam_start_status_cmd(recfg_ctx, req,
 					      SMD_PREP_STATUS_SUCCESS);
 }
+
+QDF_STATUS
+smd_roam_prep_fail(struct mlo_link_recfg_context *recfg_ctx,
+		    struct mlo_link_recfg_state_req *req)
+{
+	return smd_send_roam_start_status_cmd(recfg_ctx, req,
+					      SMD_PREP_STATUS_UNSPECIFIC_FAIL);
+}
+
 struct mlo_link_info *
 smd_get_prep_ap_link_info(struct wlan_objmgr_vdev *vdev,
 			  struct wlan_mlo_link_switch_req *req)
@@ -2838,71 +3172,6 @@ bool smd_handle_cm_roam_sync_pending(struct wlan_objmgr_vdev *vdev)
 }
 
 /**
- * smd_find_new_assoc_vdev() - Find the vdev to receive EV_SMD_EXEC_COMPLETE.
- * @mlo_dev_ctx: MLO device context
- * @recfg_ctx: link reconfig context
- * @psoc: psoc pointer
- *
- * CASE 1 (ML→ML / SL→ML / ML→SL):
- *   curr_recfg_req.vdev_id reconnected as assoc vdev and entered
- *   CONNECTED/SMD_ROAM_SYNC via T4. Return it directly.
- *
- * CASE 2 (SL→SL):
- *   curr_recfg_req.vdev_id is in INIT (disconnected, cleaned up).
- *   The new assoc vdev is the OTHER vdev — it entered CONNECTED/SMD_ROAM_SYNC
- *   at T4 during Phase 3 (idle-vdev direct connect with set_mlo_vdev only).
- *   Search all MLD vdevs for one in CONNECTED/SMD_ROAM_SYNC.
- *
- * Return: vdev pointer (caller must release ref), NULL if not found.
- */
-static struct wlan_objmgr_vdev *
-smd_find_new_assoc_vdev(struct wlan_mlo_dev_context *mlo_dev_ctx,
-			struct mlo_link_recfg_context *recfg_ctx,
-			struct wlan_objmgr_psoc *psoc)
-{
-	struct wlan_objmgr_vdev *exec_vdev, *vdev;
-	uint8_t exec_vdev_id = recfg_ctx->curr_recfg_req.vdev_id;
-	struct mlo_link_info *link_info;
-	uint8_t i;
-
-	exec_vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, exec_vdev_id,
-							 WLAN_MLO_MGR_ID);
-
-	/* CASE 1: exec vdev is already in CONNECTED/SMD_ROAM_SYNC (ML→ML) */
-	if (exec_vdev && cm_is_vdev_smd_roam_sync_in_progress(exec_vdev))
-		return exec_vdev;
-
-	if (exec_vdev)
-		wlan_objmgr_vdev_release_ref(exec_vdev, WLAN_MLO_MGR_ID);
-
-	/* CASE 2: SL→SL — search for the other vdev in SMD_ROAM_SYNC */
-	if (!mlo_dev_ctx->sta_ctx)
-		return NULL;
-
-	for (i = 0; i < WLAN_MAX_ML_BSS_LINKS; i++) {
-		link_info = &mlo_dev_ctx->sta_ctx->links_info[i];
-
-		if (link_info->vdev_id == WLAN_INVALID_VDEV_ID ||
-		    link_info->vdev_id == exec_vdev_id)
-			continue;
-
-		vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc,
-							    link_info->vdev_id,
-							    WLAN_MLO_MGR_ID);
-		if (!vdev)
-			continue;
-
-		if (cm_is_vdev_smd_roam_sync_in_progress(vdev))
-			return vdev;
-
-		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLO_MGR_ID);
-	}
-
-	mlo_debug("SMD: could not find assoc vdev in SMD_ROAM_SYNC");
-	return NULL;
-}
-
-/**
  * smd_remove_roam_cmd() - Remove the original roam command from serialization.
  * @cm_ctx: Connection manager context
  *
@@ -2918,8 +3187,14 @@ void smd_remove_roam_cmd(struct cnx_mgr *cm_ctx)
 	roam_req = cm_get_first_roam_command(cm_ctx->vdev);
 	if (roam_req)
 		cm_id = roam_req->cm_id;
-	if (cm_id != CM_ID_INVALID)
+	if (cm_id != CM_ID_INVALID) {
+		/* For SMD roaming the active cm id needs to
+		 * be updated again to ensure removal of request
+		 * as the link switch connect/disconnect resets it
+		 */
+		cm_ctx->active_cm_id = cm_id;
 		cm_remove_cmd(cm_ctx, &cm_id);
+	}
 }
 
 QDF_STATUS
@@ -2928,11 +3203,18 @@ smd_exec_complete(struct wlan_objmgr_psoc *psoc,
 {
 	struct wlan_mlo_dev_context *mlo_dev_ctx;
 	struct wlan_objmgr_vdev *target_vdev;
+	struct wlan_objmgr_vdev *roamed_vdev;
 	struct roam_offload_synch_ind *sync_ind;
 	uint32_t sync_ind_len;
-	QDF_STATUS status = QDF_STATUS_SUCCESS;
+	QDF_STATUS status;
 	struct wlan_roam_synch_complete_params sync_params = {};
 	uint8_t i;
+	struct cnx_mgr *cm_ctx;
+	struct cnx_mgr *cm_ctx_t;
+	struct wlan_objmgr_pdev *pdev;
+	struct wlan_mlo_link_recfg_req *recfg_req;
+	uint8_t active_links = 0;
+	uint8_t active_vdev_id = WLAN_INVALID_VDEV_ID;
 
 	if (!recfg_ctx) {
 		mlo_err("SMD: recfg_ctx is NULL");
@@ -2945,15 +3227,27 @@ smd_exec_complete(struct wlan_objmgr_psoc *psoc,
 		return QDF_STATUS_E_INVAL;
 	}
 
+	recfg_req = &recfg_ctx->curr_recfg_req;
 	sync_ind = recfg_ctx->cached_sync_ind;
 	sync_ind_len = sync_ind ? sizeof(*sync_ind) : 0;
 
 	recfg_ctx->smd_roam_in_progress = false;
 	recfg_ctx->st_exec_in_progress = false;
 
-	sync_params.vdev_id = recfg_ctx->curr_recfg_req.vdev_id;
+	roamed_vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc,
+							   sync_ind->roamed_vdev_id,
+							   WLAN_MLO_MGR_ID);
+	if (!roamed_vdev) {
+		mlo_err("Roamed vdev %d null", sync_ind->roamed_vdev_id);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	cm_ctx_t = cm_get_cm_ctx(roamed_vdev);
+
+	sync_params.vdev_id = sync_ind->roamed_vdev_id;
+
 	for (i = 0; i < recfg_ctx->num_vdev_repurpose_req &&
-	     i < WLAN_MAX_ML_BSS_LINKS; i++) {
+			i < WLAN_MAX_ML_BSS_LINKS; i++) {
 		sync_params.vdev_repurpose_resp[i].vdev_id =
 			recfg_ctx->vdev_repurpose_req[i].vdev_id;
 		sync_params.vdev_repurpose_resp[i].status =
@@ -2961,17 +3255,26 @@ smd_exec_complete(struct wlan_objmgr_psoc *psoc,
 		sync_params.num_vdev_repurpose_resp++;
 	}
 
-	target_vdev = smd_find_new_assoc_vdev(mlo_dev_ctx, recfg_ctx, psoc);
-	if (!target_vdev) {
-		mlo_err("SMD: no assoc vdev in SMD_ROAM_SYNC for exec complete");
-		return QDF_STATUS_E_FAILURE;
-	}
-
 	/* Update all sta_ctx links (active + standby) from target_bss_ctx
 	 * while it is still valid, then free it before sending the roam
 	 * sync complete event to FW.
 	 */
-	smd_roam_update_sta_ctx_links(target_vdev);
+	smd_roam_update_sta_ctx_links(roamed_vdev);
+
+	target_vdev = smd_find_new_assoc_vdev(mlo_dev_ctx, recfg_ctx, psoc);
+	if (!target_vdev) {
+		mlo_err("SMD: no assoc vdev in SMD_ROAM_SYNC for exec complete");
+		wlan_objmgr_vdev_release_ref(roamed_vdev, WLAN_MLO_MGR_ID);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	smd_roam_update_mlo_flags(target_vdev);
+	active_links = smd_get_active_link_count(mlo_dev_ctx, &active_vdev_id);
+
+	if (active_links == 1) {
+		cm_ctx = cm_get_cm_ctx(target_vdev);
+		cm_sm_transition_to(cm_ctx, WLAN_CM_SS_SMD_ROAM_SYNC);
+	}
 
 	/*
 	 * Deliver EV_SMD_EXEC_COMPLETE — the CM handler sends
@@ -2984,13 +3287,36 @@ smd_exec_complete(struct wlan_objmgr_psoc *psoc,
 
 	status = cm_sm_deliver_event(target_vdev,
 				     WLAN_CM_SM_EV_SMD_EXEC_COMPLETE,
-				     sizeof(sync_params), &sync_params);
+				     sizeof(sync_params),
+				     &sync_params);
 
 	if (QDF_IS_STATUS_ERROR(status))
 		mlo_err("CM SMD Exec complete evt delivery failed");
 
+	pdev = wlan_vdev_get_pdev(target_vdev);
+	if (!pdev) {
+		mlo_err("Failed to find pdev for vdev id %d",
+			wlan_vdev_get_id(target_vdev));
+	}
+
+	/* reset state tran index and move to init state  */
+	recfg_ctx->sm.curr_state_idx = -1;
+	recfg_req->recfg_type = link_recfg_undefined;
+	recfg_req->join_pending_vdev_id = WLAN_INVALID_VDEV_ID;
+	recfg_ctx->internal_reason_code = link_recfg_success;
+
+	mlo_link_recfg_sm_transition_to(recfg_ctx, WLAN_LINK_RECFG_S_INIT);
 	smd_roam_cleanup_ies(recfg_ctx);
+
+	/* RSO state change to Enabled */
+	status = wlan_cm_roam_state_change(pdev, wlan_vdev_get_id(target_vdev),
+					   WLAN_ROAM_RSO_ENABLED,
+					   REASON_ROAM_ABORT);
+	if (QDF_IS_STATUS_ERROR(status))
+		mlo_err("Failed to update roam state");
+
 	wlan_objmgr_vdev_release_ref(target_vdev, WLAN_MLO_MGR_ID);
+	wlan_objmgr_vdev_release_ref(roamed_vdev, WLAN_MLO_MGR_ID);
 	return status;
 }
 
@@ -3100,9 +3426,6 @@ void smd_roam_update_deflink(struct wlan_objmgr_vdev *vdev)
 	if (!vdev)
 		return;
 
-	if (!wlan_cm_is_cross_vdev_roaming(vdev))
-		return;
-
 	if (!g_mlo_ctx || !g_mlo_ctx->osif_ops ||
 	    !g_mlo_ctx->osif_ops->mlo_roam_osif_update_deflink)
 		return;
@@ -3204,8 +3527,7 @@ smd_roam_link_switch_disconnect_done(struct wlan_objmgr_vdev *vdev,
 		mlo_debug("VDEV %d REMOVE_LINK disconnect done, completing",
 			  req->vdev_id);
 		status = mlo_mgr_link_switch_trans_next_state(mlo_dev_ctx);
-		if (QDF_IS_STATUS_ERROR(status))
-			mlo_mgr_remove_link_switch_cmd(vdev);
+		mlo_mgr_remove_link_switch_cmd(vdev);
 		return status;
 	}
 
@@ -3410,29 +3732,61 @@ smd_roam_start_link_switch(struct wlan_objmgr_vdev *vdev,
 		return QDF_STATUS_SUCCESS;
 	}
 
-	status = wlan_vdev_get_bss_peer_mac(vdev, &bssid);
-	if (QDF_IS_STATUS_ERROR(status))
-		return status;
+	if (req->reason == MLO_LINK_SWITCH_REASON_SMD_ROAM_ADD_LINK) {
+		if (qdf_is_macaddr_zero(&req->tgt_ap_link_addr)) {
+			mlo_err("Target AP MLD address not provided for idle vdev");
+			return QDF_STATUS_E_INVAL;
+		}
+		mlo_debug("Idle vdev: Using target MLD addr " QDF_MAC_ADDR_FMT,
+			  QDF_MAC_ADDR_REF(req->peer_mld_addr.bytes));
 
-	status = wlan_vdev_get_bss_peer_mld_mac(vdev, &req->peer_mld_addr);
-	if (QDF_IS_STATUS_ERROR(status))
-		return status;
+		status = mlo_mgr_link_switch_notify(vdev, req);
+		if (QDF_IS_STATUS_ERROR(status))
+			return status;
 
-	status = mlo_mgr_link_switch_notify(vdev, req);
-	if (QDF_IS_STATUS_ERROR(status))
-		return status;
+		wlan_vdev_mlme_set_mlo_link_switch_in_progress(vdev);
+		status = mlo_mgr_link_switch_trans_next_state(mlo_dev_ctx);
+		if (QDF_IS_STATUS_ERROR(status))
+			return status;
 
-	wlan_vdev_mlme_set_mlo_link_switch_in_progress(vdev);
-	status = mlo_mgr_link_switch_trans_next_state(mlo_dev_ctx);
-	if (QDF_IS_STATUS_ERROR(status))
-		return status;
+		wlan_vdev_mlme_set_mlo_vdev(vdev);
+		wlan_vdev_mlme_set_mlo_link_vdev(vdev);
+		status = mlo_mgr_link_switch_start_connect(vdev);
+		mlo_err("LINK_SWITCH_DEBUG: mlo_mgr_link_switch_start_connect returned status=%d",
+			status);
 
-	status = wlan_cm_disconnect(vdev, CM_MLO_LINK_SWITCH_DISCONNECT,
-				    REASON_FW_TRIGGERED_LINK_SWITCH, &bssid);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			mlo_err("VDEV %d: Connect failed for idle vdev",
+				vdev_id);
+			return status;
+		}
+	} else {
+		status = wlan_vdev_get_bss_peer_mac(vdev, &bssid);
+		if (QDF_IS_STATUS_ERROR(status))
+			return status;
 
-	if (QDF_IS_STATUS_ERROR(status))
-		mlo_err("VDEV %d disconnect request not handled", req->vdev_id);
+		status = wlan_vdev_get_bss_peer_mld_mac(vdev,
+							&req->peer_mld_addr);
+		if (QDF_IS_STATUS_ERROR(status))
+			return status;
 
+		status = mlo_mgr_link_switch_notify(vdev, req);
+		if (QDF_IS_STATUS_ERROR(status))
+			return status;
+
+		wlan_vdev_mlme_set_mlo_link_switch_in_progress(vdev);
+		status = mlo_mgr_link_switch_trans_next_state(mlo_dev_ctx);
+		if (QDF_IS_STATUS_ERROR(status))
+			return status;
+
+		status = wlan_cm_disconnect(vdev, CM_MLO_LINK_SWITCH_DISCONNECT,
+					    REASON_FW_TRIGGERED_LINK_SWITCH,
+					    &bssid);
+
+		if (QDF_IS_STATUS_ERROR(status))
+			mlo_err("VDEV %d disconnect request not handled",
+				req->vdev_id);
+	}
 	return status;
 }
 
@@ -3573,6 +3927,20 @@ smd_link_recfg_free_perptk_ies(struct wlan_mlo_link_recfg_rsp *link_recfg_rsp)
 }
 
 void
+smd_link_recfg_free_bss_trans_params_ie(
+			struct wlan_mlo_link_recfg_rsp *link_recfg_rsp)
+{
+	if (!link_recfg_rsp->smd_bss_trans_params.ptr)
+		return;
+
+	qdf_mem_zero(link_recfg_rsp->smd_bss_trans_params.ptr,
+		     link_recfg_rsp->smd_bss_trans_params.len);
+	qdf_mem_free(link_recfg_rsp->smd_bss_trans_params.ptr);
+	link_recfg_rsp->smd_bss_trans_params.len = 0;
+	link_recfg_rsp->smd_bss_trans_params.ptr = NULL;
+}
+
+void
 smd_link_recfg_cleanup_rsp(struct mlo_link_recfg_context *ctx,
 			   struct wlan_mlo_link_recfg_rsp *link_recfg_rsp)
 {
@@ -3621,6 +3989,8 @@ smd_link_recfg_ctx_cleanup(struct mlo_link_recfg_context *recfg_ctx)
 	recfg_ctx->smd_roam_in_progress = false;
 	recfg_ctx->current_link_index = 0;
 	recfg_ctx->st_exec_in_progress = false;
+	recfg_ctx->curr_recfg_req.st_exec_link_recfg = false;
+	recfg_ctx->curr_recfg_req.st_prep_link_recfg = false;
 
 	mlo_link_recfg_ctx_free_ies(recfg_ctx);
 }

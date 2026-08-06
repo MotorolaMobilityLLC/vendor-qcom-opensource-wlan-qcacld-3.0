@@ -964,7 +964,8 @@ int hdd_validate_channel_and_bandwidth(struct hdd_adapter *adapter,
 
 	if (adapter->device_mode == QDF_P2P_GO_MODE &&
 	    wlan_reg_is_dfs_for_freq(hdd_ctx->pdev, chan_freq) &&
-	    ucfg_p2p_is_vdev_wfd_r2_mode(vdev)) {
+	    ucfg_p2p_is_vdev_wfd_r2_mode(vdev) &&
+	    ucfg_p2p_fw_support_ap_assist_dfs_group(hdd_ctx->psoc)) {
 		bool is_go_dfs_owner = false, is_valid_ap_assist = false;
 		qdf_freq_t vdev_freq = 0, ap_freq = 0;
 		uint8_t opclass = 0, ap_chan = 0;
@@ -2633,6 +2634,13 @@ static void hdd_update_tgt_ht_cap(struct hdd_context *hdd_ctx,
 	/* check and update RX STBC */
 	if (ht_cap_info.rx_stbc && !ht_cfg->ht_rx_stbc)
 		ht_cap_info.rx_stbc = ht_cfg->ht_rx_stbc;
+
+	/*
+	 * Snapshot the resolved RX STBC capability as the immutable
+	 * baseline, since ht_cap_info.rx_stbc itself gets overwritten
+	 * by runtime rx_stbc toggles (hdd_set_rx_stbc()).
+	 */
+	ucfg_mlme_set_ht_rx_stbc_orig(hdd_ctx->psoc, ht_cap_info.rx_stbc);
 
 	/* Set the LDPC capability */
 	if (ht_cap_info.adv_coding_cap && !ht_cfg->ht_rx_ldpc)
@@ -8046,6 +8054,7 @@ hdd_alloc_station_adapter(struct hdd_context *hdd_ctx, tSirMacAddr mac_addr,
 	hdd_update_dynamic_tsf_sync(adapter);
 	adapter->is_link_up_service_needed = false;
 	adapter->send_mode_change = true;
+	adapter->aux_l_disable = false;
 
 	/* Cache station count initialize to zero */
 	qdf_atomic_init(&adapter->cache_sta_count);
@@ -8272,7 +8281,6 @@ static void hdd_check_wait_for_hw_mode_completion(struct hdd_context *hdd_ctx)
 static void hdd_stop_last_active_connection(struct hdd_context *hdd_ctx,
 					    struct wlan_objmgr_vdev *vdev)
 {
-	enum policy_mgr_con_mode mode;
 	struct wlan_objmgr_psoc *psoc;
 	enum QDF_OPMODE op_mode;
 
@@ -8281,13 +8289,8 @@ static void hdd_stop_last_active_connection(struct hdd_context *hdd_ctx,
 	 */
 	psoc = wlan_vdev_get_psoc(vdev);
 	op_mode = wlan_vdev_mlme_get_opmode(vdev);
-	mode = policy_mgr_qdf_opmode_to_pm_con_mode(psoc, op_mode,
-						    wlan_vdev_get_id(vdev));
-	if ((policy_mgr_get_connection_count(psoc) == 1 &&
-	     policy_mgr_mode_specific_connection_count(psoc,
-						       mode, NULL) == 1) ||
-	     (!policy_mgr_get_connection_count(psoc) &&
-	     !hdd_is_sta_connect_or_link_switch_in_prog(hdd_ctx, op_mode))) {
+	if (!policy_mgr_get_connection_count(psoc) &&
+	    !hdd_is_sta_connect_or_link_switch_in_prog(hdd_ctx, op_mode)) {
 		policy_mgr_check_and_stop_opportunistic_timer(
 						psoc,
 						wlan_vdev_get_id(vdev));
@@ -22520,8 +22523,10 @@ void hdd_component_psoc_close(struct wlan_objmgr_psoc *psoc, bool is_recovering)
 		ucfg_crypto_flush_entries(psoc);
 }
 
-void hdd_component_psoc_enable(struct wlan_objmgr_psoc *psoc)
+QDF_STATUS hdd_component_psoc_enable(struct wlan_objmgr_psoc *psoc)
 {
+	QDF_STATUS status;
+
 	ocb_psoc_enable(psoc);
 	disa_psoc_enable(psoc);
 	nan_psoc_enable(psoc);
@@ -22532,9 +22537,11 @@ void hdd_component_psoc_enable(struct wlan_objmgr_psoc *psoc)
 	ucfg_fwol_psoc_enable(psoc);
 	ucfg_ll_sap_psoc_enable(psoc);
 	if (!cds_is_driver_recovering())
-		ucfg_action_oui_psoc_enable(psoc, true);
+		status = ucfg_action_oui_psoc_enable(psoc, true);
 	else
-		ucfg_action_oui_psoc_enable(psoc, false);
+		status = ucfg_action_oui_psoc_enable(psoc, false);
+
+	return status;
 }
 
 void hdd_component_psoc_disable(struct wlan_objmgr_psoc *psoc)

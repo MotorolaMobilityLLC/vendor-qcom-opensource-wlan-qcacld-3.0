@@ -46,8 +46,7 @@ action_oui_allocate(struct action_oui_psoc_priv *psoc_priv)
 	uint32_t j;
 
 	for (i = 0; i < ACTION_OUI_MAXIMUM_ID; i++) {
-		if (!wlan_action_oui_id_valid(i) ||
-		    !wlan_action_oui_max_ext_num(i)) {
+		if (!wlan_action_oui_id_valid(i)) {
 			psoc_priv->oui_priv[i] = NULL;
 			continue;
 		}
@@ -65,6 +64,7 @@ action_oui_allocate(struct action_oui_psoc_priv *psoc_priv)
 		psoc_priv->oui_priv[i] = oui_priv;
 	}
 
+	psoc_priv->state = ACTION_OUI_INIT;
 	return QDF_STATUS_SUCCESS;
 
 free_mem:
@@ -78,6 +78,7 @@ free_mem:
 		psoc_priv->oui_priv[j] = NULL;
 	}
 
+	psoc_priv->state = ACTION_OUI_DEINIT;
 	return QDF_STATUS_E_NOMEM;
 }
 
@@ -136,6 +137,8 @@ action_oui_destroy(struct action_oui_psoc_priv *psoc_priv)
 		qdf_mem_free(oui_priv);
 		oui_priv = NULL;
 	}
+
+	psoc_priv->state = ACTION_OUI_DEINIT;
 }
 
 /**
@@ -406,6 +409,7 @@ action_oui_psoc_create_notification(struct wlan_objmgr_psoc *psoc, void *arg)
 	target_if_action_oui_register_tx_ops(&psoc_priv->tx_ops);
 	psoc_priv->psoc = psoc;
 	psoc_priv->action_oui_enable = cfg_get(psoc, CFG_ENABLE_ACTION_OUI);
+	psoc_priv->state = ACTION_OUI_DEINIT;
 	action_oui_debug("psoc priv attached");
 	goto exit;
 free_psoc_priv:
@@ -443,21 +447,27 @@ exit:
 	return status;
 }
 
-void action_oui_psoc_enable(struct wlan_objmgr_psoc *psoc,
-			    bool load_default_config)
+QDF_STATUS action_oui_psoc_enable(struct wlan_objmgr_psoc *psoc,
+				  bool load_default_config)
 {
 	struct action_oui_psoc_priv *psoc_priv;
-	QDF_STATUS status = QDF_STATUS_E_FAILURE;
+	QDF_STATUS status = QDF_STATUS_SUCCESS;
 
 	ACTION_OUI_ENTER();
 
 	psoc_priv = action_oui_psoc_get_priv(psoc);
 	if (!psoc_priv) {
 		action_oui_err("psoc priv is NULL");
+		status = QDF_STATUS_E_INVAL;
 		goto exit;
 	}
 
-	if (load_default_config) {
+	if (!psoc_priv->action_oui_enable) {
+		action_oui_debug("action_oui is not enable");
+		goto exit;
+	}
+
+	if (load_default_config || psoc_priv->state == ACTION_OUI_DEINIT) {
 		action_oui_load_config(psoc_priv);
 
 		status = action_oui_allocate(psoc_priv);
@@ -470,6 +480,7 @@ void action_oui_psoc_enable(struct wlan_objmgr_psoc *psoc,
 	action_oui_send_config(psoc);
 exit:
 	ACTION_OUI_EXIT();
+	return status;
 }
 
 void action_oui_psoc_disable(struct wlan_objmgr_psoc *psoc)
@@ -720,45 +731,23 @@ bool wlan_action_oui_v2_enabled(struct wlan_objmgr_psoc *psoc)
 bool
 wlan_is_nss_allowlist_denylist_config_supported(struct wlan_objmgr_psoc *psoc)
 {
-	wmi_unified_t wmi_hdl;
-
 	if (!psoc) {
 		action_oui_err("Invalid psoc");
 		return false;
 	}
 
-	wmi_hdl = GET_WMI_HDL_FROM_PSOC(psoc);
-	if (!wmi_hdl) {
-		action_oui_err("wmi handle is NULL");
-		return false;
-	}
-
-	return wmi_service_enabled(wmi_hdl,
-				   wmi_service_supported_ext_oui_action_ids) &&
-	       wmi_service_enabled(
-			wmi_hdl,
-			wmi_service_support_whitelist_blacklist_ap_config);
+	return target_if_get_nss_allowlist_denylist_cap(psoc);
 }
 
 bool
 wlan_is_ul_tx_beamformer_config_supported(struct wlan_objmgr_psoc *psoc)
 {
-	wmi_unified_t wmi_hdl;
-
 	if (!psoc) {
 		action_oui_err("Invalid psoc");
 		return false;
 	}
 
-	wmi_hdl = GET_WMI_HDL_FROM_PSOC(psoc);
-	if (!wmi_hdl) {
-		action_oui_err("wmi handle is NULL");
-		return false;
-	}
-
-	return wmi_service_enabled(
-			wmi_hdl,
-			wmi_service_support_ul_tx_beamformer_ap_config);
+	return target_if_get_ul_tx_beamformer_cap(psoc);
 }
 
 /**

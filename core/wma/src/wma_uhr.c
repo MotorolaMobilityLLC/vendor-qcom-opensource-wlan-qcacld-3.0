@@ -81,6 +81,9 @@ static void wma_convert_uhr_cap(struct wlan_uhr_cap_info *uhr_cap,
 	uhr_cap->bounded_ess = WMI_UHRCAP_MAC_BOUNDED_ESS_GET(mac_cap);
 	uhr_cap->btm_assurance = WMI_UHRCAP_MAC_BTM_ASSURANCE_GET(mac_cap);
 	uhr_cap->cobf_support = WMI_UHRCAP_MAC_COBF_SUPPORT_GET(mac_cap);
+	uhr_cap->co_sr_support = WMI_UHRCAP_MAC_COSR_SUPPORT_GET(mac_cap);
+	uhr_cap->mapc_enh_meas_support =
+			WMI_UHRCAP_MAC_MAPC_ENH_MEAS_GET(mac_cap);
 
 	/* UHR PHY capabilities */
 	uhr_cap->max_nss_rx_ndp_sounding_80mhz =
@@ -205,6 +208,8 @@ static void wma_aggregate_uhr_cap(struct wlan_uhr_cap_info *aggr_uhr_cap,
 	aggr_uhr_cap->bounded_ess |= uhr_cap->bounded_ess;
 	aggr_uhr_cap->btm_assurance |= uhr_cap->btm_assurance;
 	aggr_uhr_cap->cobf_support |= uhr_cap->cobf_support;
+	aggr_uhr_cap->co_sr_support |= uhr_cap->co_sr_support;
+	aggr_uhr_cap->mapc_enh_meas_support |= uhr_cap->mapc_enh_meas_support;
 
 	/* UHR PHY capabilities */
 	aggr_uhr_cap->max_nss_rx_ndp_sounding_80mhz |=
@@ -279,8 +284,9 @@ static void wma_print_uhr_cap(struct wlan_uhr_cap_info *uhr_cap)
 		       uhr_cap->param_update_adv_notify,
 		       uhr_cap->update_ind_in_tim, uhr_cap->bounded_ess,
 		       uhr_cap->btm_assurance);
-	wma_nofl_debug(" Co-BF 0x%01x",
-		       uhr_cap->cobf_support);
+	wma_nofl_debug(" Co-BF 0x%01x Co-SR 0x%01x MAPC Enh Meas 0x%01x",
+		       uhr_cap->cobf_support, uhr_cap->co_sr_support,
+		       uhr_cap->mapc_enh_meas_support);
 	wma_nofl_debug("UHR PHY Caps: Max NSS RX NDP Sounding: 80MHz 0x%01x 160MHz 0x%01x 320MHz 0x%01x",
 		       uhr_cap->max_nss_rx_ndp_sounding_80mhz,
 		       uhr_cap->max_nss_rx_ndp_sounding_160mhz,
@@ -411,6 +417,7 @@ void wma_populate_peer_uhr_cap(struct peer_assoc_params *peer,
 	uint32_t *mac_cap = peer->peer_uhr_cap_macinfo;
 	uint32_t *dbe_cap = peer->peer_uhr_cap_dbeinfo;
 	uint32_t uhrop_param;
+	struct wlan_uhr_op_ie *uhr_op = &params->uhr_op_ie;
 
 	if (!params->uhr_capable)
 		return;
@@ -418,7 +425,17 @@ void wma_populate_peer_uhr_cap(struct peer_assoc_params *peer,
 	peer->uhr_flag = 1;
 	peer->qos_flag = 1;
 
-	uhrop_param = ((uint32_t *)(&params->uhr_op_ie))[1];
+	uhrop_param = 0;
+	if (uhr_op->present) {
+		WMI_UHR_OPS_INFORMATION_PRESENT_SET(uhrop_param, 1);
+		WMI_UHR_OPS_DPS_ENABLED_SET(uhrop_param, uhr_op->dps_enabled);
+		WMI_UHR_OPS_NPCA_ENABLED_SET(uhrop_param, uhr_op->npca_enabled);
+		WMI_UHR_OPS_DBE_ENABLED_SET(uhrop_param, uhr_op->dbe_enabled);
+		WMI_UHR_OPS_PEDCA_ENABLED_SET(uhrop_param,
+					      uhr_op->p_edca_enabled);
+		WMI_UHR_OPS_DBE_BANDWIDTH_SET(uhrop_param,
+					      uhr_op->dbe_bandwidth);
+	}
 	peer->peer_uhr_ops = uhrop_param;
 
 	/* UHR MAC Capabilities */
@@ -458,6 +475,9 @@ void wma_populate_peer_uhr_cap(struct peer_assoc_params *peer,
 	WMI_UHRCAP_MAC_BOUNDED_ESS_SET(mac_cap, uhr_cap->bounded_ess);
 	WMI_UHRCAP_MAC_BTM_ASSURANCE_SET(mac_cap, uhr_cap->btm_assurance);
 	WMI_UHRCAP_MAC_COBF_SUPPORT_SET(mac_cap, uhr_cap->cobf_support);
+	WMI_UHRCAP_MAC_COSR_SUPPORT_SET(mac_cap, uhr_cap->co_sr_support);
+	WMI_UHRCAP_MAC_MAPC_ENH_MEAS_SET(mac_cap,
+					 uhr_cap->mapc_enh_meas_support);
 
 	/* UHR PHY Capabilities */
 	WMI_UHRCAP_PHY_MAX_NSS_RX_80_SET(
@@ -543,6 +563,22 @@ void wma_populate_peer_uhr_cap(struct peer_assoc_params *peer,
 				 ((uint32_t)uhr_cap->dbe_param[6] << 16);
 			WMI_UHRCAP_DBE_EHT_MCS_MAP_320_SET(dbe_cap, map320);
 		}
+	}
+
+	if (params->npca_cap.npca_supp) {
+		struct wlan_npca_caps *nc = &params->npca_cap;
+		struct wmi_host_npca_param *np = &peer->npca_param;
+
+		np->npca_enabled = nc->npca_supp;
+		np->npca_pri_channel = nc->npca_pri_channel;
+		np->npca_min_dur_threshold = nc->npca_min_dur_threshold;
+		np->npca_switch_delay = nc->npca_switch_delay;
+		np->npca_switch_back_delay = nc->npca_switch_back_delay;
+		np->npca_qsrc = nc->npca_qsrc;
+		np->npca_moplen = nc->npca_moplen;
+		np->npca_disabled_subchan_bm_present =
+					nc->npca_disabled_subchan_bm_present;
+		np->npca_disabled_subchan_bm = nc->npca_disabled_subchan_bm;
 	}
 
 	wma_print_uhr_cap(uhr_cap);

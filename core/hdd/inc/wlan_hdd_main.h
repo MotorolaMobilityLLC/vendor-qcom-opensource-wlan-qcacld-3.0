@@ -1505,6 +1505,8 @@ struct hdd_pmsr_req {
  * @mlo_adapter_info:
  * @set_mac_addr_req_ctx: Set MAC address command request context
  * @delta_qtime: delta between host qtime and monotonic time
+ * @aux_l_disable: user configured value to enable/disable the AUX listen
+ *                 feature, cached to resend to firmware after SSR
  * @is_dbam_configured:
  * @user_phy_mode: phy mode is set per vdev
  * @deflink: Default link pointing to the 0th index of the linkinfo array
@@ -1732,6 +1734,7 @@ struct hdd_adapter {
 	void *set_mac_addr_req_ctx;
 #endif
 	int64_t delta_qtime;
+	bool aux_l_disable;
 #ifdef WLAN_FEATURE_DBAM_CONFIG
 	bool is_dbam_configured;
 #endif
@@ -2192,6 +2195,13 @@ struct hdd_tx_pb_dma_buf {
  * @tx_powerboost_enabled: Feature enabled or not
  * @pb_metadata: Powerboost meta data
  * @txpb_app_launched: Userspace app launched or not
+ * @txpb_allowed: Bitmask of TXPB_VOTE_KNOWN / TXPB_VOTE_OTHER - tracks
+ *                whether wifi_qos_daemon and/or another app currently
+ *                allow Tx powerboost to run. TXPB_VOTE_KNOWN is set only
+ *                by wifi_qos_daemon's own APP_START; TXPB_VOTE_OTHER
+ *                defaults to set so the feature runs normally when no
+ *                other app is present. Feature runs only when both bits
+ *                are set.
  * @dma: DMA info
  * @txpb_wake_lock: Tx power boost wake lock
  * @txpb_runtime_lock: Tx power boost runtime lock
@@ -2202,6 +2212,7 @@ struct hdd_tx_powerboost {
 	bool tx_powerboost_enabled;
 	struct reg_txpb_cmn_params pb_metadata;
 	bool txpb_app_launched;
+	uint8_t txpb_allowed;
 	struct hdd_tx_pb_dma_buf dma;
 	qdf_wake_lock_t txpb_wake_lock;
 	qdf_runtime_lock_t txpb_runtime_lock;
@@ -5361,9 +5372,9 @@ void hdd_component_psoc_close(struct wlan_objmgr_psoc *psoc,
  * hdd_component_psoc_enable() - Trigger psoc enable for CLD Components
  * @psoc: Pointer to psoc object
  *
- * Return: None
+ * Return: QDF_STATUS
  */
-void hdd_component_psoc_enable(struct wlan_objmgr_psoc *psoc);
+QDF_STATUS hdd_component_psoc_enable(struct wlan_objmgr_psoc *psoc);
 
 /**
  * hdd_component_psoc_disable() - Trigger psoc disable for CLD Components

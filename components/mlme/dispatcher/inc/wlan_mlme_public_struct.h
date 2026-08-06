@@ -681,6 +681,8 @@ struct mlme_ht_info_field_3 {
  * @max_num_amsdu: Max number of AMSDU
  * @tx_ldpc_enable: Enable Tx LDPC
  * @short_slot_time_enabled: Enabled/disable short slot time
+ * @rx_stbc_orig: original(target/ini resolved) HT RX STBC capability,
+ *                not updated by runtime rx_stbc toggles
  */
 struct wlan_mlme_ht_caps {
 	struct mlme_ht_capabilities_info ht_cap_info;
@@ -696,6 +698,7 @@ struct wlan_mlme_ht_caps {
 	uint8_t max_num_amsdu;
 	uint8_t tx_ldpc_enable;
 	bool short_slot_time_enabled;
+	bool rx_stbc_orig;
 };
 
 #define MLME_CFG_WPS_UUID_MAX_LEN    16
@@ -998,9 +1001,12 @@ struct mlme_vht_capabilities_info {
 /**
  * struct wlan_mlme_vht_caps - VHT Capabilities related config items
  * @vht_cap_info: VHT capabilities Info Structure
+ * @rx_stbc_orig: original(target/ini resolved) VHT RX STBC capability,
+ *                not updated by runtime rx_stbc toggles
  */
 struct wlan_mlme_vht_caps {
 	struct mlme_vht_capabilities_info vht_cap_info;
+	bool rx_stbc_orig;
 };
 
 /**
@@ -1290,6 +1296,17 @@ struct wlan_mlme_uhr_caps {
 	uint16_t num_data;
 	uint8_t data[WLAN_UHR_CAP_IE_MAX_LEN];
 } qdf_packed;
+
+/**
+ * struct wlan_mlme_npca_caps - NPCA capability structure
+ * @npca_support: NPCA (Non-Primary Channel Access) support
+ *
+ * This structure holds the NPCA capability information which is used to
+ * indicate whether NPCA is supported or not.
+ */
+struct wlan_mlme_npca_caps {
+	bool npca_support;
+};
 #endif
 
 /**
@@ -2418,6 +2435,7 @@ struct fw_scan_channels {
  * @roam_periodic_scan_interval: the interval in seconds after which STA
  * performs periodic partial scans till roaming succeeds or RSSI recovers
  * above threshold.
+ * @security_profile_support: support for Security Profile element
  * @reconnect_disallow_period: duration after which STA is allowed
  * to reconnect to the same BSSID sending DEAUTH/DISASSOC frames.
  * @neighbor_lookup_rssi_threshold_5ghz: lookup rssi threshold for 5GHz band
@@ -2570,6 +2588,9 @@ struct wlan_mlme_lfr_cfg {
 	uint32_t neighbor_lookup_rssi_threshold_5ghz;
 	uint32_t neighbor_lookup_rssi_threshold_6ghz;
 	bool disable_btm_cfg;
+#ifdef WLAN_FEATURE_SECURITY_PROFILE
+	bool security_profile_support;
+#endif
 };
 
 /**
@@ -3115,6 +3136,8 @@ enum mlme_reg_srd_master_modes {
  * peer-to-peer connections and from SCC.
  * @sta_dfs_ch_peer_scc: Support STA connected DFS channel for
  * peer-to-peer connections and form SCC.
+ * @enable_social_channels_on_2g_disable: Enable 2.4 GHz social channels
+ * (2412/2437/2462) for P2P/NAN discovery when 2.4 GHz band is disabled.
  */
 struct wlan_mlme_reg {
 	uint32_t self_gen_frm_pwr;
@@ -3151,6 +3174,7 @@ struct wlan_mlme_reg {
 #endif
 	uint8_t sta_indoor_ch_peer_scc;
 	bool sta_dfs_ch_peer_scc;
+	bool enable_social_channels_on_2g_disable;
 };
 
 #define IOT_AGGR_INFO_MAX_NUM 32
@@ -3239,6 +3263,7 @@ struct wlan_mlme_iot {
  * @reduce_pwr_scan_mode : reduce power scan mode enable/disable
  * @passive_chan_discard_mode: discard passive channels
  * @mlme_uhr_caps: UHR related cfg items
+ * @mlme_npca_caps: NPCA related cfg items
  */
 struct wlan_mlme_cfg {
 	struct wlan_mlme_chainmask chainmask_cfg;
@@ -3297,6 +3322,7 @@ struct wlan_mlme_cfg {
 	uint8_t passive_chan_discard_mode;
 #ifdef WLAN_FEATURE_11BN
 	struct wlan_mlme_uhr_caps mlme_uhr_caps;
+	struct wlan_mlme_npca_caps mlme_npca_caps;
 #endif
 };
 

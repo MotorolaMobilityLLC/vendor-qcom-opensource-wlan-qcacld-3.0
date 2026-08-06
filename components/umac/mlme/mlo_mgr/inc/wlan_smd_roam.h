@@ -43,6 +43,28 @@ typedef enum smd_prep_status {
 	SMD_PREP_STATUS_PREP_RESP_RX_TIMEOUT = 4,
 } smd_prep_status;
 /**
+ * smd_update_ctx_on_roam_sync() - Update SMD context on ROAM_SYNC
+ * @vdev: VDEV object (assoc link vdev)
+ * @sync_ind: Roam offload sync indication from firmware
+ *
+ * Called from mlo_fw_roam_sync_req() after the beacon/probe response has been
+ * written to the scan DB by wmi_fill_roam_sync_buffer().  Looks up the target
+ * AP's scan entry to decide the roaming scenario and updates smd_ctx and the
+ * per-vdev SMD-enabled flag accordingly:
+ *
+ *  Non-SMD -> SMD : allocate smd_ctx (if needed), copy smd_identifier +
+ *                   capabilities.
+ *  SMD -> SMD     : update smd_identifier (SMD(A) -> SMD(B)),
+ *
+ *  SMD -> Non-SMD : clear smd_ctx fields, free smd_ctx,
+ *
+ * Return: QDF_STATUS_SUCCESS; errors are logged but not fatal for the caller.
+ */
+QDF_STATUS
+smd_update_ctx_on_roam_sync(struct wlan_objmgr_vdev *vdev,
+			    struct roam_offload_synch_ind *sync_ind);
+
+/**
  * smd_fw_roam_start - Handler for SMD roam start event handler
  *
  * @vdev: vdev pointer
@@ -271,6 +293,20 @@ smd_get_prep_ap_link_info(struct wlan_objmgr_vdev *vdev,
 QDF_STATUS
 smd_roam_prep_complete(struct mlo_link_recfg_context *recfg_ctx,
 		       struct mlo_link_recfg_state_req *req);
+
+/**
+ * smd_roam_prep_fail() - Send SMD roam start status to FW on prep failure
+ * @recfg_ctx: Link Recfg ctx pointer
+ * @req: Link recfg state req pointer (tran->req with updated status codes)
+ *
+ * Thin wrapper around smd_send_roam_start_status_cmd() called when ST Prep
+ * fails. Always passes SMD_PREP_STATUS_UNSPECIFIC_FAIL.
+ *
+ * Return: QDF_STATUS success or failure
+ */
+QDF_STATUS
+smd_roam_prep_fail(struct mlo_link_recfg_context *recfg_ctx,
+		    struct mlo_link_recfg_state_req *req);
 
 /**
  * smd_add_prepared_target_links_in_smd_ctx() - Add prepared target links to SMD context
@@ -607,6 +643,18 @@ void
 smd_link_recfg_free_perptk_ies(struct wlan_mlo_link_recfg_rsp *link_recfg_rsp);
 
 /**
+ * smd_link_recfg_free_bss_trans_params_ie() - Free cached SMD BSS Transition
+ * Params element in ST prep rsp
+ * @link_recfg_rsp: Response structure whose smd_bss_trans_params field
+ * needs to be freed
+ *
+ * Return: void
+ */
+void
+smd_link_recfg_free_bss_trans_params_ie(
+			struct wlan_mlo_link_recfg_rsp *link_recfg_rsp);
+
+/**
  * smd_link_recfg_cleanup_rsp() - Free allocated fields in UHR ST prep rsp
  * @ctx: Link reconfiguration context
  * @link_recfg_rsp: Response structure whose fields need to be freed
@@ -657,6 +705,13 @@ void
 smd_link_recfg_ctx_cleanup(struct mlo_link_recfg_context *recfg_ctx);
 
 #else
+static inline QDF_STATUS
+smd_update_ctx_on_roam_sync(struct wlan_objmgr_vdev *vdev,
+			    struct roam_offload_synch_ind *sync_ind)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
 static inline void
 smd_roam_link_recfg_abort(struct wlan_objmgr_vdev *vdev)
 {
@@ -774,6 +829,13 @@ smd_roam_link_switch_disconnect_done(struct wlan_objmgr_vdev *vdev,
 static inline QDF_STATUS
 smd_roam_prep_complete(struct mlo_link_recfg_context *recfg_ctx,
 		       struct mlo_link_recfg_state_req *req)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+
+static inline QDF_STATUS
+smd_roam_prep_fail(struct mlo_link_recfg_context *recfg_ctx,
+		    struct mlo_link_recfg_state_req *req)
 {
 	return QDF_STATUS_E_NOSUPPORT;
 }
@@ -909,6 +971,12 @@ smd_roam_start_link_switch(struct wlan_objmgr_vdev *vdev,
 
 static inline void
 smd_link_recfg_free_perptk_ies(struct wlan_mlo_link_recfg_rsp *link_recfg_rsp)
+{
+}
+
+static inline void
+smd_link_recfg_free_bss_trans_params_ie(
+			struct wlan_mlo_link_recfg_rsp *link_recfg_rsp)
 {
 }
 

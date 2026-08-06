@@ -895,9 +895,11 @@ static QDF_STATUS ap_mlme_vdev_disconnect_peers(struct vdev_mlme_obj *vdev_mlme,
 						uint16_t data_len, void *data,
 						bool is_disconnect_legacy_only)
 {
-	mlme_legacy_debug("vdev id = %d ",
-			  vdev_mlme->vdev->vdev_objmgr.vdev_id);
-	return lim_ap_mlme_vdev_disconnect_peers(vdev_mlme, data_len, data);
+	mlme_legacy_debug("vdev id = %d is_disconnect_legacy_only %d",
+			  vdev_mlme->vdev->vdev_objmgr.vdev_id,
+			  is_disconnect_legacy_only);
+	return lim_ap_mlme_vdev_disconnect_peers(vdev_mlme, data_len, data,
+						 is_disconnect_legacy_only);
 }
 
 /**
@@ -1930,7 +1932,7 @@ QDF_STATUS vdevmgr_mlme_ext_hdl_create(struct vdev_mlme_obj *vdev_mlme)
 		vdev_mlme->ext_vdev_ptr->mlme_roam =
 			qdf_mem_common_alloc(sizeof(struct wlan_mlme_roam));
 		if (!vdev_mlme->ext_vdev_ptr->mlme_roam) {
-			qdf_mem_free(vdev_mlme->ext_vdev_ptr);
+			qdf_mem_common_free(vdev_mlme->ext_vdev_ptr);
 			vdev_mlme->ext_vdev_ptr = NULL;
 			return QDF_STATUS_E_NOMEM;
 		}

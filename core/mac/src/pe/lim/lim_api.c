@@ -690,9 +690,26 @@ bool is_mgmt_protected(uint32_t vdev_id,
 	tpDphHashNode sta_ds;
 	struct pe_session *session;
 	struct mac_context *mac_ctx = cds_get_context(QDF_MODULE_ID_PE);
+	struct wlan_objmgr_vdev *vdev;
+	enum QDF_OPMODE opmode;
 
 	if (!mac_ctx)
 		return false;
+
+	/*
+	 * NAN Discovery vdevs have no PE session. For NAN peers, RMF
+	 * protection is determined solely by whether a key is installed.
+	 */
+	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(mac_ctx->psoc, vdev_id,
+						    WLAN_LEGACY_MAC_ID);
+	if (vdev) {
+		opmode = wlan_vdev_mlme_get_opmode(vdev);
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_LEGACY_MAC_ID);
+		if (opmode == QDF_NAN_DISC_MODE)
+			return wlan_peer_is_key_installed(
+						mac_ctx->psoc,
+						(uint8_t *)peer_mac_addr);
+	}
 
 	session = pe_find_session_by_vdev_id(mac_ctx, vdev_id);
 	if (!session) {
@@ -737,7 +754,9 @@ void lim_fill_dfs_p2p_group_params(struct pe_session *pe_session)
 	qdf_mem_zero(dfs_p2p_info, sizeof(*dfs_p2p_info));
 	if (!wlan_reg_is_dfs_for_freq(wlan_vdev_get_pdev(pe_session->vdev),
 				      pe_session->curr_op_freq) ||
-	    !wlan_p2p_is_vdev_wfd_r2_mode(pe_session->vdev)) {
+	    !wlan_p2p_is_vdev_wfd_r2_mode(pe_session->vdev) ||
+	    !wlan_p2p_fw_support_ap_assist_dfs_group(
+				wlan_vdev_get_psoc(pe_session->vdev))) {
 		return;
 	}
 
@@ -5862,11 +5881,26 @@ void lim_passthru_peer_del(struct mac_context *mac,
 		 msg->vdev_id,
 		 QDF_MAC_ADDR_REF(msg->peer_mac_addr.bytes));
 
-	status = lim_del_sta(mac, sta, false, session);
-	if (QDF_IS_STATUS_SUCCESS(status)) {
-		lim_delete_dph_hash_entry(mac, sta->staAddr, aid, session);
-		lim_release_peer_idx(mac, aid, session);
-	} else {
+	/*
+	 * fRespReqd=true arms LIM's defer gate (SET_LIM_PROCESS_DEFD_MESGS)
+	 * so a subsequent passthru NEW/UPDATE/DEL on this vdev is queued in
+	 * LIM's deferred queue instead of racing ahead while this delete is
+	 * still outstanding at WMA/FW -- mirrors the wait already added on
+	 * the NEW (peer create) path.
+	 *
+	 * DPH entry/AID release happens in lim_process_passthru_del_sta_rsp()
+	 * once the real WMA_DELETE_STA_RSP arrives -- not here -- so the MAC
+	 * cannot be reused by a NEW before the delete actually completes at
+	 * FW.
+	 */
+	status = lim_del_sta(mac, sta, true, session);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		/*
+		 * lim_del_sta() re-arms LIM message processing itself when
+		 * posting WMA_DELETE_STA_REQ fails, so no cleanup is needed
+		 * here on that path. A NOMEM failure inside lim_del_sta()
+		 * never armed the gate to begin with.
+		 */
 		pe_err("vdev:%d lim_del_sta failed: %d",
 		       msg->vdev_id, status);
 		QDF_ASSERT(0);

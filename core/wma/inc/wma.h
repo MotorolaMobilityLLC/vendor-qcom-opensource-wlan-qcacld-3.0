@@ -199,6 +199,9 @@
 #define WMA_QOS_NULL_TX_REQ 0x12
 #define WMA_QOS_NULL_TX_TIMEOUT 2000
 
+/* Peer create response for passthru (Wondertap) NEW peer */
+#define WMA_PASSTHRU_PEER_CREATE_RESPONSE 0x13
+
 /* FW response timeout values in milli seconds */
 #define WMA_VDEV_PLCY_MGR_TIMEOUT        SIR_VDEV_PLCY_MGR_TIMEOUT
 #define WMA_VDEV_HW_MODE_REQUEST_TIMEOUT WMA_VDEV_PLCY_MGR_TIMEOUT
@@ -589,6 +592,7 @@ typedef struct {
  * struct vdev_cli_config_t - store vdev parameters
  * @nss: nss width
  * @ldpc: is ldpc is enable/disable
+ * @two_x_ldpc: is 2xLDPC enabled (UHR only)
  * @tx_stbc: TX STBC is enable/disable
  * @rx_stbc: RX STBC is enable/disable
  * @shortgi: short gi is enable/disable
@@ -621,6 +625,7 @@ typedef struct {
 typedef struct {
 	uint32_t nss;
 	uint32_t ldpc;
+	uint32_t two_x_ldpc;
 	uint32_t tx_stbc;
 	uint32_t rx_stbc;
 	uint32_t shortgi;
@@ -1157,6 +1162,9 @@ typedef struct {
 	wma_chan_hop_status_cb chan_hop_status_cb;
 	void *chan_hop_status_cb_ctx;
 #endif
+	A_INT32 wow_wakeup_reason;
+	uint8_t wow_wakeup_vdev_id;
+	bool wow_wakeup_reason_valid;
 } t_wma_handle, *tp_wma_handle;
 
 /**

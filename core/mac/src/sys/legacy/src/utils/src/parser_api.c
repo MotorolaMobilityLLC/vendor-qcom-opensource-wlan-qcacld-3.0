@@ -328,8 +328,13 @@ populate_dot11f_max_chan_switch_time(struct mac_context *mac,
 				     struct pe_session *pe_session)
 {
 	uint32_t switch_time = 0;
+	if (mac->sap.SapDfsInfo.is_dfs_cac_timer_running &&
+	    pe_session->mcstie_send_in_cac) {
+		switch_time = pe_session->cac_duration_ms;
+	} else {
+		switch_time = wlan_utils_get_vdev_remaining_channel_switch_time(pe_session->vdev);
+	}
 
-	switch_time = wlan_utils_get_vdev_remaining_channel_switch_time(pe_session->vdev);
 	/* switch_time is zero if mgmt.ap.last_bcn_ts_ms is 0 in above API */
 	if (!switch_time)
 		wlan_util_vdev_mgr_compute_max_channel_switch_time(pe_session->vdev,
@@ -4302,9 +4307,9 @@ static QDF_STATUS find_smd_ie(uint8_t *buf, qdf_size_t buf_len,
  */
 #define WLAN_SMD_IE_TOTAL_LEN 11
 #define WLAN_SMD_IE_MIN_LEN 9
-static QDF_STATUS lim_unpack_ieee80211_smd_payload(uint8_t *smd_ie,
-						   qdf_size_t ie_len,
-						   struct wlan_smd_ie *smd)
+QDF_STATUS lim_unpack_ieee80211_smd_payload(uint8_t *smd_ie,
+					     qdf_size_t ie_len,
+					     struct wlan_smd_ie *smd)
 {
 	uint8_t cap_byte;
 
@@ -11673,6 +11678,9 @@ populate_dot11f_uhr_caps(struct mac_context *mac, struct pe_session *session)
 	*p_uhr_cap_ie++ = WLAN_EXTN_ELEMID_UHRCAP;
 	len_remaining--;
 
+	uhr_cap_ie->npca_support = wlan_mlme_is_npca_supported(mac->psoc);
+	pe_debug("npca support: %d", uhr_cap_ie->npca_support);
+
 	/* Word0: bits 0..15 (dps_present .. duo_support) */
 	w0 |= (uint16_t)(uhr_cap_ie->dps_present & 0x1) << 0;
 	w0 |= (uint16_t)(uhr_cap_ie->dps_assist_support & 0x1) << 1;
@@ -11703,23 +11711,26 @@ populate_dot11f_uhr_caps(struct mac_context *mac, struct pe_session *session)
 	/* 4-bit field at [9:6] */
 	w1 |=
 	(uint16_t)(uhr_cap_ie->uhr_op_mode_param_update_timeout & 0x0F) << 6;
-	/* 3-bit field at [12:10] */
-	w1 |= (uint16_t)(uhr_cap_ie->param_update_adv_notify & 0x07) << 10;
-	/* update_ind_in_tim B29-B31 (low 3 bits) at w1[13:15] */
-	w1 |= (uint16_t)(uhr_cap_ie->update_ind_in_tim & 0x07) << 13;
+	/* 5-bit field at [14:10] */
+	w1 |= (uint16_t)(uhr_cap_ie->param_update_adv_notify & 0x1F) << 10;
+	/* update_ind_in_tim B31 (low 1 bit) at w1[15] */
+	w1 |= (uint16_t)(uhr_cap_ie->update_ind_in_tim & 0x01) << 15;
 	if (!uhr_put_le16(&p_uhr_cap_ie, &len_remaining, w1))
 		goto finalize;
 
 	/* Word2: B32-B47
-	 * update_ind_in_tim B32-B33 (high 2 bits) at w2[1:0]
-	 * bounded_ess B34 at w2[2], btm_assurance B35 at w2[3]
-	 * cobf_support B36 at w2[4], B37-B47 reserved = 0
+	 * update_ind_in_tim B32-B35 (high 4 bits) at w2[3:0]
+	 * bounded_ess B36 at w2[4], btm_assurance B37 at w2[5]
+	 * cobf_support B38 at w2[6], co_sr_support B39 at w2[7]
+	 * mapc_enh_meas_support B40 at w2[8], B41-B47 reserved = 0
 	 */
-	w2 |= (uint16_t)((uhr_cap_ie->update_ind_in_tim >> 3) & 0x03) << 0;
-	w2 |= (uint16_t)(uhr_cap_ie->bounded_ess & 0x1) << 2;
-	w2 |= (uint16_t)(uhr_cap_ie->btm_assurance & 0x1) << 3;
-	w2 |= (uint16_t)(uhr_cap_ie->cobf_support & 0x1) << 4;
-	/* [15:5] reserved = 0 */
+	w2 |= (uint16_t)((uhr_cap_ie->update_ind_in_tim >> 1) & 0x0F) << 0;
+	w2 |= (uint16_t)(uhr_cap_ie->bounded_ess & 0x1) << 4;
+	w2 |= (uint16_t)(uhr_cap_ie->btm_assurance & 0x1) << 5;
+	w2 |= (uint16_t)(uhr_cap_ie->cobf_support & 0x1) << 6;
+	w2 |= (uint16_t)(uhr_cap_ie->co_sr_support & 0x1) << 7;
+	w2 |= (uint16_t)(uhr_cap_ie->mapc_enh_meas_support & 0x1) << 8;
+	/* [15:9] reserved = 0 */
 	if (!uhr_put_le16(&p_uhr_cap_ie, &len_remaining, w2))
 		goto finalize;
 
@@ -13535,7 +13546,8 @@ void populate_dot11f_mlo_rnr(struct mac_context *mac_ctx,
 		}
 
 		/* Non DFS primary channel may do CAC as well */
-		if (mac_ctx->sap.SapDfsInfo.is_dfs_cac_timer_running) {
+		if (mac_ctx->sap.SapDfsInfo.is_dfs_cac_timer_running &&
+		    !link_session->mcstie_send_in_cac) {
 			pe_debug("skip rnrie populate if cac running");
 			goto release_ref;
 		}
@@ -14847,6 +14859,44 @@ populate_dot11f_use_reporting_bss_ext_cap(tDot11fIEExtCap *reporting_ext_cap,
 #define ML_CTRL_BV_PBM_RESERVED_BITS_VAL 0xF80
 #define STA_CTRL_BV_RESERVED_BITS_VAL 0xF
 
+static inline void
+lim_copy_vht_su_bfr_cap_from_session(struct pe_session *pe_session,
+				     tDot11fIEVHTCaps *vht_caps)
+{
+	vht_caps->suBeamFormerCap =
+		pe_session->vht_config.su_beam_former;
+}
+
+#ifdef WLAN_FEATURE_11AX
+static inline void
+lim_copy_he_su_bfr_cap_from_session(struct pe_session *pe_session,
+				    tDot11fIEhe_cap *he_caps)
+{
+	he_caps->su_beamformer = pe_session->he_config.su_beamformer;
+}
+#else
+static inline void
+lim_copy_he_su_bfr_cap_from_session(struct pe_session *pe_session,
+				    tDot11fIEhe_cap *he_caps)
+{
+}
+#endif
+
+#ifdef WLAN_FEATURE_11BE
+static inline void
+lim_copy_eht_su_bfr_cap_from_session(struct pe_session *pe_session,
+				     tDot11fIEeht_cap *eht_caps)
+{
+	eht_caps->su_beamformer = pe_session->eht_config.su_beamformer;
+}
+#else
+static inline void
+lim_copy_eht_su_bfr_cap_from_session(struct pe_session *pe_session,
+				     tDot11fIEeht_cap *eht_caps)
+{
+}
+#endif
+
 QDF_STATUS populate_dot11f_assoc_req_mlo_ie(struct mac_context *mac_ctx,
 					    struct pe_session *pe_session,
 					    tDot11fAssocRequest *frm)
@@ -14933,7 +14983,7 @@ QDF_STATUS populate_dot11f_assoc_req_mlo_ie(struct mac_context *mac_ctx,
 	mlo_ie->ext_mld_capab_and_op_present = 0;
 
 	if (set_rsvd_fields) {
-		mlo_ie->reserved_1 = 0xF;
+		mlo_ie->reserved_1 = 0x07;
 		presence_bitmap |= ML_CTRL_BV_PBM_RESERVED_BITS_VAL;
 	}
 
@@ -15408,6 +15458,8 @@ no_ext_mld_cap:
 				vht_caps.shortGI80MHz = 0;
 				vht_caps.shortGI160and80plus80MHz = 0;
 			}
+			lim_copy_vht_su_bfr_cap_from_session(pe_session,
+							     &vht_caps);
 		}
 
 		lim_update_dot11f_vht_caps_for_nss(&vht_caps,
@@ -15430,6 +15482,7 @@ no_ext_mld_cap:
 
 		populate_dot11f_he_caps_by_band(mac_ctx, is_2g, &he_caps,
 						pe_session->vdev_id);
+		lim_copy_he_su_bfr_cap_from_session(pe_session, &he_caps);
 		if (he_caps.ppet_present) {
 			value = WNI_CFG_HE_PPET_LEN;
 			if (!is_2g)
@@ -15489,6 +15542,7 @@ no_ext_mld_cap:
 		}
 		populate_dot11f_eht_caps_by_band(mac_ctx, is_2g, &eht_caps,
 						 NULL);
+		lim_copy_eht_su_bfr_cap_from_session(pe_session, &eht_caps);
 		if (!WLAN_REG_IS_6GHZ_CHAN_FREQ(chan_freq)) {
 			eht_caps.support_320mhz_6ghz = 0;
 			eht_caps.bfee_ss_320mhz = 0;
@@ -15801,7 +15855,7 @@ populate_smd_bss_transition_params(
 	uint8_t *start_ptr = ptr;
 
 	/* Element ID Extension */
-	*ptr++ = WLAN_ELEMIDEXT_SMD_BSS_TRANSITION_PARAMS;
+	*ptr++ = WLAN_EXTN_ELEMID_SMD_BSS_TRANS_PARAMS;
 
 	/* ST control field (1 octet)
 	 * Bits:
@@ -17339,8 +17393,7 @@ populate_dot11f_assoc_probe_rsp_uhr_op_ie(struct mac_context *mac_ctx,
 	len_remaining = sizeof(uhr_op_ie->data);
 
 	/* Validate minimum buffer size */
-	if (len_remaining < (3 + WLAN_UHR_OP_PARAM_LEN +
-	    WLAN_UHR_BASIC_MCS_NSS_SET_LEN)) {
+	if (len_remaining < (3 + WLAN_UHR_OP_PARAM_LEN)) {
 		pe_err("Insufficient buffer size for UHR Op IE");
 		return 0;
 	}
@@ -17376,17 +17429,21 @@ populate_dot11f_assoc_probe_rsp_uhr_op_ie(struct mac_context *mac_ctx,
 	/* DBE bandwidth in bits [6:4] */
 	control[0] |= (uint8_t)((uhr_op_ie->dbe_bandwidth & 0x07) << 4);
 
-	/* Parameters Present bits in control[1] (B7-B11) */
+	/* ELR Rx Enabled at B7 (control[0] bit 7) */
+	if (uhr_op_ie->elr_rx_enabled)
+		control[0] |= BIT(7);
+
+	/* Parameters Present bits in control[1] (B8-B12) */
 	if (uhr_op_ie->duo_params.present)
-		control[1] |= BIT(0); /* B7 */
+		control[1] |= BIT(0); /* B8 */
 	if (uhr_op_ie->dps_params.present)
-		control[1] |= BIT(1); /* B8 */
+		control[1] |= BIT(1); /* B9 */
 	if (uhr_op_ie->npca_params.present)
-		control[1] |= BIT(2); /* B9 */
+		control[1] |= BIT(2); /* B10 */
 	if (uhr_op_ie->pedca_params.present)
-		control[1] |= BIT(3); /* B10 */
+		control[1] |= BIT(3); /* B11 */
 	if (uhr_op_ie->dbe_params.present)
-		control[1] |= BIT(4); /* B11 */
+		control[1] |= BIT(4); /* B12 */
 
 	if (len_remaining < 2)
 		goto finalize;
@@ -17394,14 +17451,6 @@ populate_dot11f_assoc_probe_rsp_uhr_op_ie(struct mac_context *mac_ctx,
 	qdf_mem_copy(p_uhr_ie, control, sizeof(control));
 	p_uhr_ie += sizeof(control);
 	len_remaining -= sizeof(control);
-
-	/* ---- Basic UHR‑MCS And NSS Set (4 octets) ---- */
-	if (len_remaining < WLAN_UHR_BASIC_MCS_NSS_SET_LEN)
-		goto finalize;
-	qdf_mem_copy(p_uhr_ie, uhr_op_ie->basic_uhr_mcs_nss_set,
-		     WLAN_UHR_BASIC_MCS_NSS_SET_LEN);
-	p_uhr_ie += WLAN_UHR_BASIC_MCS_NSS_SET_LEN;
-	len_remaining -= WLAN_UHR_BASIC_MCS_NSS_SET_LEN;
 
 	/* ---- Optional parameter blocks ---- */
 
@@ -17623,19 +17672,15 @@ populate_dot11f_bcn_uhr_op_ie(struct mac_context *mac_ctx,
 	/* DBE bandwidth in bits [6:4] */
 	control[0] |= (uint8_t)((uhr_op_ie->dbe_bandwidth & 0x07) << 4);
 
+	/* ELR Rx Enabled at B7 (control[0] bit 7) */
+	if (uhr_op_ie->elr_rx_enabled)
+		control[0] |= BIT(7);
+
 	if (len_remaining < 2)
 		goto finalize;
 	qdf_mem_copy(p_uhr_ie, control, sizeof(control));
 	p_uhr_ie += sizeof(control);
 	len_remaining -= sizeof(control);
-
-	/* ---- Basic UHR‑MCS And NSS Set (4 octets) ---- */
-	if (len_remaining < WLAN_UHR_BASIC_MCS_NSS_SET_LEN)
-		goto finalize;
-	qdf_mem_copy(p_uhr_ie, uhr_op_ie->basic_uhr_mcs_nss_set,
-		     WLAN_UHR_BASIC_MCS_NSS_SET_LEN);
-	p_uhr_ie += WLAN_UHR_BASIC_MCS_NSS_SET_LEN;
-	len_remaining -= WLAN_UHR_BASIC_MCS_NSS_SET_LEN;
 
 finalize:
 	/* Finalize IE length fields */
@@ -17681,14 +17726,12 @@ lim_unpack_ieee80211_uhr_op_payload(uint8_t *uhr_op_payload,
 	parsed_len = min_header_len;
 	qdf_mem_zero(uhr_op, sizeof(*uhr_op));
 
-	/* Fixed minimum: Op Params (2) + Basic MCS/NSS (4) */
+	/* Fixed minimum: Op Params (2 octets) */
 	if (uhr_op_payload_len <
-	    (min_header_len + sizeof(op_params) +
-	     WLAN_UHR_BASIC_MCS_NSS_SET_LEN)) {
+	    (min_header_len + sizeof(op_params))) {
 		pe_err_rl("UHR payload len %zu insufficient for fixed fields %zu",
 			  uhr_op_payload_len,
-			  (qdf_size_t)(min_header_len + sizeof(op_params) +
-				       WLAN_UHR_BASIC_MCS_NSS_SET_LEN));
+			  (qdf_size_t)(min_header_len + sizeof(op_params)));
 		return QDF_STATUS_E_PROTO;
 	}
 
@@ -17710,6 +17753,8 @@ lim_unpack_ieee80211_uhr_op_payload(uint8_t *uhr_op_payload,
 	uhr_op->dbe_bandwidth =
 		QDF_GET_BITS(op_params, WLAN_UHR_OPPARAM_DBE_BW_IDX,
 			     WLAN_UHR_OPPARAM_DBE_BW_BITS);
+	uhr_op->elr_rx_enabled =
+		QDF_GET_BITS(op_params, WLAN_UHR_OPPARAM_ELR_RX_EN_IDX, 1);
 	uhr_op->duo_op_params_present =
 		QDF_GET_BITS(op_params,
 			     WLAN_UHR_OPPARAM_DUO_PARAMS_PRESENT_IDX, 1);
@@ -17725,12 +17770,6 @@ lim_unpack_ieee80211_uhr_op_payload(uint8_t *uhr_op_payload,
 	uhr_op->dbe_op_params_present =
 		QDF_GET_BITS(op_params,
 			     WLAN_UHR_OPPARAM_DBE_PARAMS_PRESENT_IDX, 1);
-
-	/* ---- Basic UHR-MCS And NSS Set (4 octets) ---- */
-	qdf_mem_copy(uhr_op->basic_uhr_mcs_nss_set,
-		     uhr_op_payload + parsed_len,
-		     WLAN_UHR_BASIC_MCS_NSS_SET_LEN);
-	parsed_len += WLAN_UHR_BASIC_MCS_NSS_SET_LEN;
 
 	qdf_trace_hex_dump(QDF_MODULE_ID_PE, QDF_TRACE_LEVEL_DEBUG,
 			   uhr_op_payload, uhr_op_payload_len);
@@ -18181,6 +18220,10 @@ lim_unpack_ieee80211_uhr_cap_payload(uint8_t *uhr_cap_payload,
 			cap_params, WLAN_UHR_CAPPARAM_BTM_ASSURANCE_IDX, 1);
 	uhr->cobf_support = QDF_GET_BITS(
 			cap_params, WLAN_UHR_CAPPARAM_CO_BF_SUPP_IDX, 1);
+	uhr->co_sr_support = QDF_GET_BITS(
+			cap_params, WLAN_UHR_CAPPARAM_CO_SR_SUPP_IDX, 1);
+	uhr->mapc_enh_meas_support = QDF_GET_BITS(
+		cap_params, WLAN_UHR_CAPPARAM_MAPC_ENH_MEAS_SUPP_IDX, 1);
 
 	/* ---- UHR PHY Capabilities Information (at least 1 octet; variable
 	 * in spec) ---- fixed at 5 octets (B0-B39)

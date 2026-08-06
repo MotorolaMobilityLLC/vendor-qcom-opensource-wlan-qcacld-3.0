@@ -1030,6 +1030,12 @@ _conditional_srcs = {
             "os_if/coex/src/wlan_cfg80211_coex.c",
         ],
     },
+    "CONFIG_FEATURE_N79_COEX": {
+        True: [
+            "components/coex/core/src/wlan_n79_coex.c",
+            "core/hdd/src/wlan_hdd_n79_coex.c",
+        ],
+    },
     "CONFIG_FEATURE_CONCURRENCY_MATRIX": {
         True: [
             "core/hdd/src/wlan_hdd_concurrency_matrix.c",
@@ -2968,6 +2974,16 @@ def _define_module_for_target_variant_chipset(target, variant, chipset):
     )
 
     combined_conditional_srcs = dict(_conditional_srcs)
+
+    # For adrastea (QCA_LL_TX_FLOW_CONTROL_V2 on an LL target), both
+    # CONFIG_WLAN_TX_FLOW_CONTROL and CONFIG_WLAN_TX_FLOW_CONTROL_V2 must
+    # use ol_txrx_flow_control.c instead of the cmn DP path.
+    if chipset == "adrastea":
+        adrastea_fc_srcs = ["core/dp/txrx/ol_txrx_flow_control.c"]
+        for key in ["CONFIG_WLAN_TX_FLOW_CONTROL", "CONFIG_WLAN_TX_FLOW_CONTROL_V2"]:
+            inner = dict(combined_conditional_srcs.get(key, {}))
+            inner[True] = adrastea_fc_srcs
+            combined_conditional_srcs[key] = inner
     wonder_kcfg_key = "CONFIG_DRIVER_PASSTHRU_MODE"
     existing_inner = combined_conditional_srcs.get(wonder_kcfg_key, {})
     existing_true_list = existing_inner.get(True, [])

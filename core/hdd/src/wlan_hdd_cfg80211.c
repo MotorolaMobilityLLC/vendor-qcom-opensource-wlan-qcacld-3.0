@@ -147,6 +147,7 @@
 #include "wlan_cfg80211_interop_issues_ap.h"
 #include "wlan_scan_ucfg_api.h"
 #include "wlan_hdd_coex_config.h"
+#include "wlan_hdd_n79_coex.h"
 #include "wlan_hdd_bcn_recv.h"
 #include "wlan_hdd_connectivity_logging.h"
 #include "wlan_dlm_ucfg_api.h"
@@ -10222,6 +10223,8 @@ const struct nla_policy wlan_hdd_wifi_config_policy[
 		.type = NLA_U8},
 	[QCA_WLAN_VENDOR_ATTR_CONFIG_QSH_SCAN_CTRL] = {
 		.type = NLA_U8},
+	[QCA_WLAN_VENDOR_ATTR_CONFIG_AUX_LISTEN] = {
+		.type = NLA_U8},
 };
 
 
@@ -15226,6 +15229,30 @@ hdd_set_cfg_sta_dfs_ch_peer_scc(struct wlan_hdd_link_info *link_info,
 	return errno;
 }
 
+/**
+ * hdd_set_cfg_aux_listen() - enable / disable the AUX listen feature
+ * @link_info: Link info pointer in HDD adapter
+ * @attr: Pointer to struct nlattr
+ *
+ * Return: 0 on success, negative errno on failure
+ */
+static int hdd_set_cfg_aux_listen(struct wlan_hdd_link_info *link_info,
+				  const struct nlattr *attr)
+{
+	uint8_t val;
+
+	val = nla_get_u8(attr);
+	hdd_debug("Received cfg_aux_listen value %d", val);
+	val = !val;
+
+	/* Cache the value in the adapter to restore in case of an SSR */
+	link_info->adapter->aux_l_disable = val;
+
+	return wma_cli_set_command(link_info->vdev_id,
+				   wmi_vdev_param_aux_l_disable,
+				   val, VDEV_CMD);
+}
+
 #ifdef WLAN_FEATURE_QSH_SCAN
 /**
  * hdd_set_cfg_qsh_scan_ctrl() - Control QSH scan suppression
@@ -15457,6 +15484,8 @@ static const struct independent_setters independent_setters[] = {
 	 hdd_set_cfg_sta_indoor_ch_peer_scc},
 	{QCA_WLAN_VENDOR_ATTR_CONFIG_ALLOW_STA_DFS_CH_SCC_P2P,
 	 hdd_set_cfg_sta_dfs_ch_peer_scc},
+	{QCA_WLAN_VENDOR_ATTR_CONFIG_AUX_LISTEN,
+	 hdd_set_cfg_aux_listen},
 #ifdef WLAN_FEATURE_QSH_SCAN
 	{QCA_WLAN_VENDOR_ATTR_CONFIG_QSH_SCAN_CTRL,
 	 hdd_set_cfg_qsh_scan_ctrl},
@@ -17211,6 +17240,12 @@ hdd_apply_nss_chains_vdev_up_req(struct wlan_hdd_link_info *link_info,
 		goto vdev_ref;
 	}
 
+	if (ucfg_coex_n79_is_active(hdd_ctx->psoc) &&
+	    ucfg_coex_n79_nss_chain_vdev_up_req(vdev, req)) {
+		hdd_debug("N79 active: NSS/chain update rejected, saved for restore");
+		goto vdev_ref;
+	}
+
 	status = hdd_fill_vdev_up_nss_chains_limits(link_info, &limits);
 	if (QDF_IS_STATUS_ERROR(status))
 		goto vdev_ref;
@@ -17347,11 +17382,43 @@ hdd_resolve_non_force_nss_chains_fields(struct wlan_hdd_link_info *link_info,
 	return QDF_STATUS_SUCCESS;
 }
 
+QDF_STATUS
+hdd_apply_nss_chains_vdev_init_req(struct wlan_hdd_link_info *link_info,
+				   struct wlan_mlme_nss_chains *req)
+{
+	QDF_STATUS status;
+	struct wlan_mlme_nss_chains limits = {0};
+	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(link_info->adapter);
+
+	status = hdd_fill_vdev_init_nss_chains_limits(link_info, &limits,
+						      WLAN_MLME_CFG_SRC_GLOBAL);
+	if (QDF_IS_STATUS_ERROR(status))
+		return status;
+
+	status = hdd_resolve_non_force_nss_chains_fields(link_info, req,
+							 &limits);
+	if (QDF_IS_STATUS_ERROR(status))
+		return status;
+
+	status = sme_nss_chains_update_no_session(hdd_ctx->mac_handle, req,
+						  link_info->vdev_id);
+	if (QDF_IS_STATUS_ERROR(status) && status != QDF_STATUS_E_ALREADY)
+		return status;
+
+	/*
+	 * Propagate to MLO links and update per-band IEs. Also called when
+	 * E_ALREADY: vdev ini_cfg is already at the requested NSS, but
+	 * user_nss_ctx was cleared at disconnect. Without refreshing it here,
+	 * hdd_store_nss_chains_cfg_in_vdev() at the next connect-start falls
+	 * through to startup_cfg (stale 2x2) and overwrites dynamic_cfg.
+	 */
+	return hdd_update_vdev_nss_chains_config(link_info, true);
+}
+
 static int hdd_config_vendor_nss_chains(struct wlan_hdd_link_info *link_info,
 					struct nlattr *tb[])
 {
 	struct wlan_mlme_nss_chains req = {0};
-	struct wlan_mlme_nss_chains limits = {0};
 	struct wlan_objmgr_vdev *vdev;
 	enum wlan_vendor_nss_chains_req_type nss_req_type, chains_req_type;
 	QDF_STATUS status;
@@ -17394,33 +17461,13 @@ static int hdd_config_vendor_nss_chains(struct wlan_hdd_link_info *link_info,
 		return hdd_apply_nss_chains_vdev_up_req(link_info, &req, true);
 	}
 
-	status = hdd_fill_vdev_init_nss_chains_limits(link_info, &limits,
-						       WLAN_MLME_CFG_SRC_GLOBAL);
-	if (QDF_IS_STATUS_ERROR(status))
-		goto vdev_ref;
-
-	status = hdd_resolve_non_force_nss_chains_fields(link_info, &req,
-							 &limits);
-	if (QDF_IS_STATUS_ERROR(status))
-		goto vdev_ref;
-
-	status = sme_nss_chains_update_no_session(hdd_ctx->mac_handle, &req,
-						  link_info->vdev_id);
-	if (QDF_IS_STATUS_ERROR(status) && status != QDF_STATUS_E_ALREADY)
-		goto vdev_ref;
-
-	if (status != QDF_STATUS_E_ALREADY) {
-		status = hdd_update_vdev_nss_chains_config(link_info, true);
-		if (QDF_IS_STATUS_ERROR(status))
-			goto vdev_ref;
-	}
-
 	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_ID);
+
+	status = hdd_apply_nss_chains_vdev_init_req(link_info, &req);
+	if (QDF_IS_STATUS_ERROR(status))
+		return -EINVAL;
+
 	return 0;
-
-vdev_ref:
-	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_ID);
-	return -EINVAL;
 }
 
 /* vtable for interdependent setters */
@@ -27446,9 +27493,9 @@ exit:
 	return ret;
 }
 
-int wlan_hdd_cfg80211_external_auth_cmd(struct wiphy *wiphy,
-					struct wireless_dev *wdev,
-					const void *data, int data_len)
+static int wlan_hdd_cfg80211_external_auth_cmd(struct wiphy *wiphy,
+					       struct wireless_dev *wdev,
+					       const void *data, int data_len)
 {
 	int errno;
 	struct osif_vdev_sync *vdev_sync;
@@ -27619,6 +27666,41 @@ static int wlan_hdd_cfg80211_qsh_get_stats(struct wiphy *wiphy,
 
 #ifdef WLAN_FEATURE_POWER_STATISTICS
 /**
+ * pack_rate_index() - Encode raw FW rate index into
+ *                      [preamble:16][rate/MCS:16] userspace format
+ * @fw_rate_idx: raw WMI_PDEV_RATE_IDX value from firmware
+ *
+ * Return: packed rate_index per the wifi_rate_info ABI encoding
+ */
+static uint32_t pack_rate_index(uint32_t fw_rate_idx)
+{
+	static const uint16_t cck_rate_x2[] = {
+		2, 4, 11, 22, /* CCK: 1, 2, 5.5, 11 Mbps */
+	};
+	static const uint16_t ofdm_rate[] = {
+		6, 9, 12, 18, 24, 36, 48, 54, /* OFDM: 6..54 Mbps */
+	};
+	uint16_t preamble;
+	uint16_t rate_field;
+
+	if (fw_rate_idx < 4) {
+		preamble = 1; /* CCK */
+		rate_field = cck_rate_x2[fw_rate_idx];
+	} else if (fw_rate_idx < 12) {
+		preamble = 2; /* OFDM */
+		rate_field = ofdm_rate[fw_rate_idx - 4];
+	} else if (fw_rate_idx < WMI_PDEV_RATE_RATE_IDX_MAX) {
+		preamble = 3; /* MCS: HT/VHT/HE/EHT */
+		rate_field = fw_rate_idx - 12;
+	} else {
+		preamble = 0; /* unknown/back-compat */
+		rate_field = (uint16_t)fw_rate_idx;
+	}
+
+	return ((uint32_t)preamble << 16) | rate_field;
+}
+
+/**
  * pack_rx_rate_stats_struct() - Pack RX rate stats with Flexible Array Member
  * @skb: sk_buff to pack data into
  * @cp_stats: CP stats data from firmware
@@ -27636,6 +27718,7 @@ static int pack_rx_rate_stats_struct(
 {
 	uint8_t *buf, *ptr;
 	wifi_rx_rate_stats *rx_stats;
+	struct cp_stats_rx_rate_info *rx_rate;
 	size_t total_size, core_size;
 	uint8_t current_core;
 	int i, rate_idx, total_rates;
@@ -27694,16 +27777,17 @@ static int pack_rx_rate_stats_struct(
 				    current_core)
 					continue;
 
+				rx_rate = &cp_stats->rx_rate_stats[i];
 				rx_stats->rates[rate_idx].rate_index =
-					cp_stats->rx_rate_stats[i].rate_index;
+					pack_rate_index(rx_rate->rate_index);
 				rx_stats->rates[rate_idx].band =
-					cp_stats->rx_rate_stats[i].band;
+					rx_rate->band;
 				rx_stats->rates[rate_idx].bw =
-					cp_stats->rx_rate_stats[i].bw;
+					rx_rate->bw;
 				rx_stats->rates[rate_idx].nss =
-					cp_stats->rx_rate_stats[i].nss;
+					rx_rate->nss;
 				rx_stats->rates[rate_idx].count =
-					cp_stats->rx_rate_stats[i].count;
+					rx_rate->count;
 				rate_idx++;
 			}
 		}
@@ -27745,6 +27829,7 @@ static int pack_tx_rate_stats_struct(
 {
 	uint8_t *buf, *ptr;
 	wifi_tx_rate_stats *tx_stats;
+	struct cp_stats_tx_rate_info *tx_rate;
 	size_t total_size, core_size;
 	uint8_t current_core;
 	int i, rate_idx, total_rates;
@@ -27804,16 +27889,17 @@ static int pack_tx_rate_stats_struct(
 				    current_core)
 					continue;
 
+				tx_rate = &cp_stats->tx_rate_stats[i];
 				tx_stats->rates[rate_idx].rate_index =
-					cp_stats->tx_rate_stats[i].rate_index;
+					pack_rate_index(tx_rate->rate_index);
 				tx_stats->rates[rate_idx].band =
-					cp_stats->tx_rate_stats[i].band;
+					tx_rate->band;
 				tx_stats->rates[rate_idx].bw =
-					cp_stats->tx_rate_stats[i].bw;
+					tx_rate->bw;
 				tx_stats->rates[rate_idx].nss =
-					cp_stats->tx_rate_stats[i].nss;
+					tx_rate->nss;
 				tx_stats->rates[rate_idx].count =
-					cp_stats->tx_rate_stats[i].count;
+					tx_rate->count;
 				rate_idx++;
 			}
 		}
@@ -28849,6 +28935,7 @@ const struct wiphy_vendor_command hdd_wiphy_vendor_commands[] = {
 				      QCA_WLAN_VENDOR_ATTR_FEATURE_CONFIG_MAX)
 	},
 	FEATURE_DCS_VENDOR_COMMANDS
+	FEATURE_N79_COEX_COMMANDS
 #ifdef WLAN_FEATURE_QSH_SCAN
 	{
 		.info.vendor_id = QCA_NL80211_VENDOR_ID,

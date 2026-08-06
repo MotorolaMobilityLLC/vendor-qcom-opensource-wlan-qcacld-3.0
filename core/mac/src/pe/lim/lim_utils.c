@@ -92,6 +92,7 @@
 #include "wlan_tdls_api.h"
 #include "wlan_twt_cfg_ext_api.h"
 #include "wlan_dnw_api.h"
+#include "wlan_smd_roam.h"
 
 #ifdef WLAN_FEATURE_11AX
 enum phy_ch_width
@@ -4736,6 +4737,104 @@ release_ref:
 }
 #endif
 
+#ifdef WLAN_FEATURE_MULTI_LINK_SAP
+/**
+ * lim_start_cac_radar_csa() - start CSA beacon countdown after radar in CAC
+ * @session: PE session
+ *
+ * When radar is detected on an MLO SAP DFS channel while CAC is running,
+ * this function starts ap_ecsa_timer so that 10 beacons with a decreasing
+ * CSA count (10 → 1) are transmitted before the channel-change handoff.
+ */
+static void lim_start_cac_radar_csa(struct pe_session *session)
+{
+	uint32_t bcn_int_ms;
+
+	/* Beacon interval in TU → ms */
+	bcn_int_ms = session->beaconParams.beaconInterval
+		     ? SYS_TU_TO_MS(session->beaconParams.beaconInterval)
+		     : MLME_CFG_BEACON_INTERVAL_DEF;
+
+	session->cac_radar_csa_in_progress = true;
+
+	pe_debug("vdev %d: start CSA timer, count=%d, bcn_int=%u ms mcstie_send_in_cac %d",
+		 session->vdev_id, session->gLimChannelSwitch.switchCount,
+		 bcn_int_ms, session->mcstie_send_in_cac);
+
+	qdf_mc_timer_stop(&session->ap_ecsa_timer);
+	if (QDF_IS_STATUS_ERROR(qdf_mc_timer_start(&session->ap_ecsa_timer,
+						   bcn_int_ms)))
+		pe_err("vdev %d: failed to start ap_ecsa_timer",
+		       session->vdev_id);
+}
+
+/**
+ * lim_set_cac_chan_switch_info() - Update PE session channel switch fields
+ * @mac_ctx: pointer to Global Mac Structure
+ * @params: channel switch parameters from SAP
+ *
+ * Handles SIR_LIM_SET_CAC_CHAN_SWITCH_INFO message posted by SAP.
+ * Updates gLimChannelSwitch fields (target freq, primary channel, bandwidth,
+ * sec_ch_offset, dfsIncludeChanSwIe) in the PE session.
+ * switchCount is read from the g_sap_chanswitch_beacon_cnt INI value and
+ * switchMode is read from the gSapChannelSwitchMode INI value.
+ */
+void lim_set_cac_chan_switch_info(struct mac_context *mac_ctx,
+				  struct sap_cac_chan_switch_params *params)
+{
+	struct pe_session *session;
+	int switch_count = 0;
+	bool switch_mode = true;
+	QDF_STATUS status = QDF_STATUS_SUCCESS;
+
+	if (!params) {
+		pe_err("Invalid params");
+		return;
+	}
+
+	session = pe_find_session_by_vdev_id(mac_ctx, params->vdev_id);
+	if (!session) {
+		pe_err("vdev %d: session not found", params->vdev_id);
+		return;
+	}
+
+	if (!session->mcstie_send_in_cac) {
+		pe_debug("vdev %d: mcstie_send_in_cac not set, skip",
+			 params->vdev_id);
+		return;
+	}
+
+	/* Read switchCount from INI (g_sap_chanswitch_beacon_cnt) */
+	status = wlan_mlme_get_sap_chn_switch_bcn_count(mac_ctx->psoc,
+							&switch_count);
+	if (QDF_IS_STATUS_ERROR(status) || switch_count <= 0)
+		switch_count = 10; /* default: 10 beacons */
+
+	/* Read switchMode from INI (gSapChannelSwitchMode):
+	 * true  -> mode 1 (stop TX during CSA)
+	 * false -> mode 0 (allow TX during CSA)
+	 */
+	status = wlan_mlme_get_sap_chn_switch_mode(mac_ctx->psoc,
+						   &switch_mode);
+	if (QDF_IS_STATUS_ERROR(status))
+		switch_mode = true; /* default: mode 1 */
+
+	session->dfsIncludeChanSwIe = true;
+	session->gLimChannelSwitch.sw_target_freq  = params->target_freq;
+	session->gLimChannelSwitch.primaryChannel  = params->primary_channel;
+	session->gLimChannelSwitch.ch_width        = params->ch_width;
+	session->gLimChannelSwitch.sec_ch_offset   = params->sec_ch_offset;
+	session->gLimChannelSwitch.switchCount     = switch_count;
+	session->gLimChannelSwitch.switchMode      = switch_mode ? 1 : 0;
+
+	pe_debug("vdev %d: CAC chan switch info set freq=%d bw=%d count=%d mode=%d",
+		 params->vdev_id, params->target_freq, params->ch_width,
+		 switch_count, session->gLimChannelSwitch.switchMode);
+
+	lim_start_cac_radar_csa(session);
+}
+#endif /* WLAN_FEATURE_MULTI_LINK_SAP */
+
 struct pe_session *lim_is_ap_session_active(struct mac_context *mac)
 {
 	uint8_t i;
@@ -6393,21 +6492,25 @@ uint8_t lim_set_uhr_caps(struct mac_context *mac, uint8_t *ie_start,
 	w1 |= (uint16_t)(dot11_cap.txspg_support & 0x1) << 4;
 	w1 |= (uint16_t)(dot11_cap.txop_return_support_intxspg & 0x1) << 5;
 	w1 |= (uint16_t)(dot11_cap.uhr_op_mode_param_update_timeout & 0x0F) << 6;
-	w1 |= (uint16_t)(dot11_cap.param_update_adv_notify & 0x07) << 10;
-	/* update_ind_in_tim B29-B31 (low 3 bits) at w1[13:15] */
-	w1 |= (uint16_t)(dot11_cap.update_ind_in_tim & 0x07) << 13;
+	/* 5-bit field at w1[14:10] */
+	w1 |= (uint16_t)(dot11_cap.param_update_adv_notify & 0x1F) << 10;
+	/* update_ind_in_tim B31 (low 1 bit) at w1[15] */
+	w1 |= (uint16_t)(dot11_cap.update_ind_in_tim & 0x01) << 15;
 	*p++ = w1 & 0xff;
 	*p++ = (w1 >> 8) & 0xff;
 
 	/* Word 2: B32-B47
-	 * update_ind_in_tim B32-B33 (high 2 bits) at w2[1:0]
-	 * bounded_ess B34 at w2[2], btm_assurance B35 at w2[3]
-	 * cobf_support B36 at w2[4], B37-B47 reserved = 0
+	 * update_ind_in_tim B32-B35 (high 4 bits) at w2[3:0]
+	 * bounded_ess B36 at w2[4], btm_assurance B37 at w2[5]
+	 * cobf_support B38 at w2[6], co_sr_support B39 at w2[7]
+	 * mapc_enh_meas_support B40 at w2[8], B41-B47 reserved = 0
 	 */
-	w2 |= (uint16_t)((dot11_cap.update_ind_in_tim >> 3) & 0x03) << 0;
-	w2 |= (uint16_t)(dot11_cap.bounded_ess & 0x1) << 2;
-	w2 |= (uint16_t)(dot11_cap.btm_assurance & 0x1) << 3;
-	w2 |= (uint16_t)(dot11_cap.cobf_support & 0x1) << 4;
+	w2 |= (uint16_t)((dot11_cap.update_ind_in_tim >> 1) & 0x0F) << 0;
+	w2 |= (uint16_t)(dot11_cap.bounded_ess & 0x1) << 4;
+	w2 |= (uint16_t)(dot11_cap.btm_assurance & 0x1) << 5;
+	w2 |= (uint16_t)(dot11_cap.cobf_support & 0x1) << 6;
+	w2 |= (uint16_t)(dot11_cap.co_sr_support & 0x1) << 7;
+	w2 |= (uint16_t)(dot11_cap.mapc_enh_meas_support & 0x1) << 8;
 	*p++ = w2 & 0xff;
 	*p++ = (w2 >> 8) & 0xff;
 
@@ -9829,6 +9932,27 @@ void lim_add_bss_uhr_cap(struct bss_params *add_bss, tpSirAssocRsp assoc_rsp)
 			     uhr_op, sizeof(*uhr_op));
 }
 
+void lim_add_bss_npca_cap(struct bss_params *add_bss,
+			  struct pe_session *session)
+{
+	struct wlan_objmgr_vdev *vdev;
+	struct wlan_mlo_sta *sta_ctx;
+
+	if (!add_bss || !session)
+		return;
+
+	vdev = session->vdev;
+	if (!vdev || !vdev->mlo_dev_ctx)
+		return;
+
+	sta_ctx = vdev->mlo_dev_ctx->sta_ctx;
+	if (!sta_ctx || !sta_ctx->npca_cap.npca_supp)
+		return;
+
+	qdf_mem_copy(&add_bss->staContext.npca_cap, &sta_ctx->npca_cap,
+		     sizeof(add_bss->staContext.npca_cap));
+}
+
 #define UHR_OP_LEN (WLAN_UHR_UHR_OP_MAX_LEN + UHR_OP_OUI_SIZE * 2 + ONE_BYTE)
 void lim_decide_uhr_op(struct mac_context *mac_ctx, uint32_t *mlme_uhr_ops,
 		       struct pe_session *session)
@@ -10587,6 +10711,104 @@ void lim_extract_per_link_id(struct pe_session *session,
 	pe_debug("vdev: %d, link id: %d", vdev_id, add_bss->staContext.link_id);
 }
 
+#ifdef WLAN_FEATURE_11BN_SMD
+/**
+ * lim_extract_ml_info_smd_skip_self_add() - Check whether the current link
+ * should be self-added to the partner info array while adding an ML link
+ * @session: PE session
+ *
+ * For SMD link switch the current link is the switched-to link, not an
+ * additional link on top of an existing association. partner_info must
+ * contain only the *other* target-AP links. Do NOT self-add the current
+ * link in that case; let the caller populate all partners from
+ * target_bss_ctx via mlo_link_recfg_get_add_partner_links.
+ *
+ * Return: true if the current link should be self-added, false otherwise
+ */
+static bool lim_extract_ml_info_smd_skip_self_add(struct pe_session *session)
+{
+	return mlo_mgr_is_link_add_link_switch(session->vdev) ||
+	       smd_is_roaming_in_progress(session->vdev);
+}
+
+/**
+ * lim_extract_ml_info_smd_partner_link() - Populate one ML partner info
+ * entry from SMD prepared target link info during SMD roaming
+ * @session: PE session
+ * @ml_partner_info: partner info list parsed from assoc rsp
+ * @ml_link: peer ML info being populated
+ * @partner_idx: current partner index, incremented on success
+ * @i: index into ml_partner_info->partner_link_info[]
+ * @link_id: link id for @i, only used for logging
+ *
+ * Return: true if handled (SMD roam in progress), false otherwise
+ */
+static bool
+lim_extract_ml_info_smd_partner_link(struct pe_session *session,
+				     struct mlo_partner_info *ml_partner_info,
+				     struct peer_ml_info *ml_link,
+				     uint8_t *partner_idx,
+				     uint8_t i, uint8_t link_id)
+{
+	struct mlo_link_info *pi;
+	struct mlo_link_info *tgt_link_info;
+	struct ml_partner_link_info *partner;
+
+	if (!smd_is_roaming_in_progress(session->vdev))
+		return false;
+
+	pi = &ml_partner_info->partner_link_info[i];
+	tgt_link_info = smd_get_prepared_ap_link_info(session->vdev,
+						      &pi->link_addr);
+	if (!tgt_link_info) {
+		pe_err("SMD: no target link info for link id %d", link_id);
+		return true;
+	}
+
+	partner = &ml_link->partner_info[*partner_idx];
+	partner->vdev_id = tgt_link_info->vdev_id;
+	partner->link_id = tgt_link_info->link_id;
+	if (tgt_link_info->link_chan_info)
+		qdf_mem_copy(&partner->channel_info,
+			     tgt_link_info->link_chan_info,
+			     sizeof(partner->channel_info));
+	qdf_mem_copy(&partner->link_addr,
+		     &tgt_link_info->ap_link_addr, QDF_MAC_ADDR_SIZE);
+	qdf_mem_copy(&partner->self_mac_addr,
+		     &tgt_link_info->link_addr, QDF_MAC_ADDR_SIZE);
+
+	pe_debug("SMD vdev:%d partner[%d] link_id:%d vdev_id:%d",
+		 session->vdev_id, *partner_idx,
+		 tgt_link_info->link_id, tgt_link_info->vdev_id);
+	pe_debug("SMD freq:%d phymode:%d",
+		 tgt_link_info->link_chan_info ?
+			tgt_link_info->link_chan_info->ch_freq : 0,
+		 tgt_link_info->link_chan_info ?
+			tgt_link_info->link_chan_info->ch_phymode : 0);
+	pe_debug("SMD AP:" QDF_MAC_ADDR_FMT " STA:" QDF_MAC_ADDR_FMT,
+		 QDF_MAC_ADDR_REF(tgt_link_info->ap_link_addr.bytes),
+		 QDF_MAC_ADDR_REF(tgt_link_info->link_addr.bytes));
+	(*partner_idx)++;
+
+	return true;
+}
+#else
+static bool lim_extract_ml_info_smd_skip_self_add(struct pe_session *session)
+{
+	return false;
+}
+
+static bool
+lim_extract_ml_info_smd_partner_link(struct pe_session *session,
+				     struct mlo_partner_info *ml_partner_info,
+				     struct peer_ml_info *ml_link,
+				     uint8_t *partner_idx,
+				     uint8_t i, uint8_t link_id)
+{
+	return false;
+}
+#endif /* WLAN_FEATURE_11BN_SMD */
+
 void lim_extract_ml_info(struct pe_session *session,
 			 struct bss_params *add_bss,
 			 tpSirAssocRsp assoc_rsp)
@@ -10595,6 +10817,7 @@ void lim_extract_ml_info(struct pe_session *session,
 	struct mlo_partner_info *ml_partner_info;
 	struct mlo_link_info *link_info;
 	struct peer_ml_info *ml_link;
+	struct ml_partner_link_info *partner;
 
 	if (!wlan_vdev_mlme_is_mlo_vdev(session->vdev))
 		return;
@@ -10608,8 +10831,16 @@ void lim_extract_ml_info(struct pe_session *session,
 	ml_link->rec_max_simultaneous_links =
 		session->vdev->mlo_dev_ctx->mlo_max_recom_simult_links;
 
-	link_info = mlo_mgr_get_ap_link_by_link_id(session->vdev->mlo_dev_ctx,
-						   ml_link->link_id);
+	if (smd_is_roaming_in_progress(session->vdev)) {
+		link_info = smd_get_prepared_ap_link_info(
+					session->vdev,
+					(struct qdf_mac_addr *)session->bssId);
+	} else {
+		link_info = mlo_mgr_get_ap_link_by_link_id(
+					session->vdev->mlo_dev_ctx,
+					ml_link->link_id);
+	}
+
 	if (!link_info)
 		return;
 
@@ -10624,21 +10855,24 @@ void lim_extract_ml_info(struct pe_session *session,
 		if (!wlan_cm_is_link_add_connecting(session->vdev) &&
 		    !mlo_mgr_is_link_add_link_switch(session->vdev))
 			return;
-		/* Add current added link to peer assoc partner link array.
-		 */
-		ml_link->partner_info[partner_idx].vdev_id =
-					link_info->vdev_id;
-		ml_link->partner_info[partner_idx].link_id =
-					link_info->link_id;
-		qdf_mem_copy(&ml_link->partner_info[partner_idx].channel_info,
-			     link_info->link_chan_info,
-			     sizeof(ml_link->partner_info[partner_idx].
-			     channel_info));
-		qdf_mem_copy(&ml_link->partner_info[partner_idx].link_addr,
-			     &link_info->ap_link_addr, QDF_MAC_ADDR_SIZE);
-		qdf_mem_copy(&ml_link->partner_info[partner_idx].self_mac_addr,
-			     &link_info->link_addr, QDF_MAC_ADDR_SIZE);
-		partner_idx++;
+		if (!lim_extract_ml_info_smd_skip_self_add(session)) {
+			/* Add current added link to peer assoc
+			 * partner link array.
+			 */
+			partner = &ml_link->partner_info[partner_idx];
+			partner->vdev_id = link_info->vdev_id;
+			partner->link_id = link_info->link_id;
+			qdf_mem_copy(&partner->channel_info,
+				     link_info->link_chan_info,
+				     sizeof(partner->channel_info));
+			qdf_mem_copy(&partner->link_addr,
+				     &link_info->ap_link_addr,
+				     QDF_MAC_ADDR_SIZE);
+			qdf_mem_copy(&partner->self_mac_addr,
+				     &link_info->link_addr,
+				     QDF_MAC_ADDR_SIZE);
+			partner_idx++;
+		}
 
 		ml_partner_info->num_partner_links = 0;
 		mlo_link_recfg_get_add_partner_links(session->vdev,
@@ -10653,10 +10887,6 @@ void lim_extract_ml_info(struct pe_session *session,
 		link_info = mlo_mgr_get_ap_link_by_link_id(
 					session->vdev->mlo_dev_ctx,
 					link_id);
-		if (!link_info) {
-			pe_debug("no find link info for id %d", link_id);
-			continue;
-		}
 
 		if (ml_partner_info->partner_link_info[i].link_status_code) {
 			pe_debug("link id %d link_status_code %d", link_id,
@@ -10664,21 +10894,33 @@ void lim_extract_ml_info(struct pe_session *session,
 				 link_status_code);
 			continue;
 		}
+		if (!smd_is_roaming_in_progress(session->vdev)) {
+			if (!link_info) {
+				pe_debug("no find link info for id %d",
+					 link_id);
+				continue;
+			}
 
-		ml_link->partner_info[partner_idx].vdev_id = link_info->vdev_id;
-		ml_link->partner_info[partner_idx].link_id = link_info->link_id;
+			partner = &ml_link->partner_info[partner_idx];
+			partner->vdev_id = link_info->vdev_id;
+			partner->link_id = link_info->link_id;
 
-		qdf_mem_copy(&ml_link->partner_info[partner_idx].channel_info,
-			     link_info->link_chan_info,
-			     sizeof(ml_link->partner_info[partner_idx].channel_info));
-		qdf_mem_copy(&ml_link->partner_info[partner_idx].link_addr,
-			     &link_info->ap_link_addr, QDF_MAC_ADDR_SIZE);
-		qdf_mem_copy(&ml_link->partner_info[partner_idx].self_mac_addr,
-			     &link_info->link_addr, QDF_MAC_ADDR_SIZE);
+			qdf_mem_copy(&partner->channel_info,
+				     link_info->link_chan_info,
+				     sizeof(partner->channel_info));
+			qdf_mem_copy(&partner->link_addr,
+				     &link_info->ap_link_addr,
+				     QDF_MAC_ADDR_SIZE);
+			qdf_mem_copy(&partner->self_mac_addr,
+				     &link_info->link_addr,
+				     QDF_MAC_ADDR_SIZE);
 
-		partner_idx++;
+			partner_idx++;
+		}
+		lim_extract_ml_info_smd_partner_link(session, ml_partner_info,
+						     ml_link, &partner_idx,
+						     i, link_id);
 	}
-
 	ml_link->num_links = partner_idx;
 	pe_debug("vdev:%d Num of partner links: %d", session->vdev_id,
 		 ml_link->num_links);
@@ -11419,7 +11661,10 @@ void lim_process_ap_ecsa_timeout(void *data)
 	csa_tx_offload = wlan_psoc_nif_fw_ext_cap_get(mac_ctx->psoc,
 						  WLAN_SOC_CEXT_CSA_TX_OFFLOAD);
 
-	if (csa_tx_offload)
+	/* For CAC-radar CSA path always do the host-driven countdown,
+	 * regardless of the csa_tx_offload firmware capability.
+	 */
+	if (csa_tx_offload && !session->cac_radar_csa_in_progress)
 		return;
 
 	/* Stop the timer if already running */
@@ -11469,6 +11714,12 @@ void lim_process_ap_ecsa_timeout(void *data)
 			lim_process_ap_ecsa_timeout(session);
 		}
 	} else {
+		/* Countdown complete: clear CAC-radar flag if set */
+		if (session->cac_radar_csa_in_progress) {
+			pe_debug("vdev %d: CAC-radar CSA done, triggering channel change",
+				 session->vdev_id);
+			session->cac_radar_csa_in_progress = false;
+		}
 		lim_send_csa_tx_complete(session->vdev_id);
 		/* Clear CSA IE count and update beacon */
 		lim_send_dfs_chan_sw_ie_update(mac_ctx, session);
@@ -11887,8 +12138,50 @@ QDF_STATUS lim_ap_mlme_vdev_rnr_notify(struct pe_session *session)
 	return status;
 }
 
+#ifdef WLAN_FEATURE_MULTI_LINK_SAP
+/**
+ * lim_mlo_sap_skip_peer_delete_on_csa() - Check if peer delete can be skipped
+ *                                         during CSA restart for MLO SAP
+ * @vdev_mlme: VDEV MLME comp object
+ * @session: PE session of the vdev being restarted
+ *
+ * For MLO SAP with MCST IE support, when the 5 GHz link switches to a new DFS
+ * channel (whether from UP state or DFS_CAC_WAIT state), the FW handles the
+ * channel change transparently and the 6 GHz link stays up with peers intact.
+ * No peer teardown is needed; skip it and advance the state machine directly.
+ *
+ * session->cac_duration_ms is used rather than mlme_get_cac_required() because
+ * the latter is consumed and cleared by ap_mlme_vdev_is_newchan_no_cac() (the
+ * EV_CSA_COMPLETE guard) before disconnect_peers is ever called.
+ * cac_duration_ms is set earlier in lim_process_sme_dfs_csa_ie_request() from
+ * the CSA IE request and remains valid throughout the CSA restart sequence.
+ *
+ * Return: true if peer delete should be skipped, false otherwise
+ */
+static bool
+lim_mlo_sap_skip_peer_delete_on_csa(struct vdev_mlme_obj *vdev_mlme,
+				    struct pe_session *session)
+{
+	if (!wlan_vdev_mlme_is_mlo_ap(vdev_mlme->vdev))
+		return false;
+
+	if (!wlan_mlme_get_mlo_sap_mcst_ie_support(wlan_vdev_get_psoc(vdev_mlme->vdev)))
+		return false;
+
+	return !!session->cac_duration_ms;
+}
+#else
+static inline bool
+lim_mlo_sap_skip_peer_delete_on_csa(struct vdev_mlme_obj *vdev_mlme,
+				    struct pe_session *session)
+{
+	return false;
+}
+#endif
+
 QDF_STATUS lim_ap_mlme_vdev_disconnect_peers(struct vdev_mlme_obj *vdev_mlme,
-					     uint16_t data_len, void *data)
+					     uint16_t data_len, void *data,
+					     bool is_csa_restart)
 {
 	struct pe_session *session;
 	struct mac_context *mac_ctx;
@@ -11907,6 +12200,14 @@ QDF_STATUS lim_ap_mlme_vdev_disconnect_peers(struct vdev_mlme_obj *vdev_mlme,
 		}
 	} else {
 		session = (struct pe_session *)data;
+	}
+
+	if (is_csa_restart &&
+	    lim_mlo_sap_skip_peer_delete_on_csa(vdev_mlme, session)) {
+		pe_info("vdev %d: MLO SAP mcst ie CAC, skip del on CSA restart",
+			session->vdev_id);
+		lim_disconnect_complete(session, false);
+		return QDF_STATUS_SUCCESS;
 	}
 
 	lim_delete_all_peers(session);
