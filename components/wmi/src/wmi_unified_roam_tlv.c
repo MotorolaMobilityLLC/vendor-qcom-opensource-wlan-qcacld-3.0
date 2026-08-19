@@ -233,6 +233,14 @@ static QDF_STATUS send_roam_scan_offload_rssi_thresh_cmd_tlv(
 	rssi_threshold_fp->rssi_thresh_offset_5g =
 		roam_req->rssi_thresh_offset_5g;
 	rssi_threshold_fp->flags = roam_req->flags;
+	rssi_threshold_fp->hbr_periodic_roam_scan_enable =
+			roam_req->hbr_periodic_scan_enable;
+	rssi_threshold_fp->hbr_periodic_rssi_delta =
+			roam_req->hbr_periodic_rssi_delta;
+	rssi_threshold_fp->hbr_periodic_2g_scan_interval_sec =
+			roam_req->hbr_periodic_2g_scan_interval;
+	rssi_threshold_fp->hbr_periodic_5g_scan_interval_sec =
+			roam_req->hbr_periodic_5g_scan_interval;
 
 	buf_ptr += sizeof(wmi_roam_scan_rssi_threshold_fixed_param);
 	WMITLV_SET_HDR(buf_ptr,
@@ -2345,6 +2353,7 @@ extract_roam_frame_info_tlv(wmi_unified_t wmi_handle, void *evt_buf,
 	wmi_roam_frame_info *src_data = NULL;
 	struct roam_frame_info *dst_buf;
 	uint8_t i, subtype, idx;
+	bool db2dbm_enable;
 
 	param_buf = (WMI_ROAM_STATS_EVENTID_param_tlvs *)evt_buf;
 
@@ -2363,6 +2372,10 @@ extract_roam_frame_info_tlv(wmi_unified_t wmi_handle, void *evt_buf,
 
 	dst->num_frame = num_frames;
 	dst_buf = dst->frame_info;
+
+	db2dbm_enable = wmi_service_enabled(wmi_handle,
+					    wmi_service_hw_db2dbm_support);
+
 	for (i = 0; i < num_frames; i++) {
 		dst_buf->timestamp = src_data->timestamp;
 		WMI_MAC_ADDR_TO_CHAR_ARRAY(&src_data->bssid,
@@ -2433,7 +2446,12 @@ extract_roam_frame_info_tlv(wmi_unified_t wmi_handle, void *evt_buf,
 		}
 
 		dst_buf->retry_count = src_data->retry_count;
-		dst_buf->rssi = (-1) * src_data->rssi_dbm_abs;
+		if (!db2dbm_enable)
+			dst_buf->rssi = src_data->rssi_dbm_abs +
+					WMI_NOISE_FLOOR_DBM_DEFAULT;
+		else
+			dst_buf->rssi = (-1) * src_data->rssi_dbm_abs;
+
 		dst_buf->assoc_id =
 			WMI_GET_ASSOC_ID(src_data->frame_info_ext);
 
@@ -2629,6 +2647,11 @@ wmi_fill_roam_mlo_info(wmi_unified_t wmi_handle,
 
 		for (i = 0; i < roam_sync_ind->num_setup_links; i++) {
 			link = &roam_sync_ind->ml_link[i];
+			if (setup_links->link_id >= MAX_MLO_LINK_ID) {
+				wmi_err("Invalid setup link ID %u",
+					setup_links->link_id);
+				return QDF_STATUS_E_INVAL;
+			}
 			link->link_id = setup_links->link_id;
 
 			/*
@@ -4692,6 +4715,12 @@ extract_roam_ml_info_tlv(wmi_unified_t wmi_handle, void *evt_buf,
 			src_link_info++;
 			parsed_tlv_count++;
 			continue;
+		}
+
+		if (dst->num_links >= WLAN_MAX_ML_BSS_LINKS) {
+			wmi_err("num_links %d exceeded max %d, dropping link",
+				dst->num_links, WLAN_MAX_ML_BSS_LINKS);
+			break;
 		}
 
 		dst->present = true;

@@ -3559,6 +3559,16 @@ int sme_set_auto_rate_he_sgi(mac_handle_t mac_handle, uint8_t session_id,
 			     uint8_t cfg_val);
 
 /**
+ * sme_reset_auto_rate_he_sgi_ltf() - Resets SGI/LTF for auto rate to default
+ * @mac_handle: Opaque handle to the global MAC context
+ * @session_id: SME session id
+ *
+ * Return: 0 on success else err code
+ */
+int sme_reset_auto_rate_he_sgi_ltf(mac_handle_t mac_handle,
+				    uint8_t session_id);
+
+/**
  * sme_set_auto_rate_ldpc() - Sets LDPC for auto rate
  * @mac_handle: Opaque handle to the global MAC context
  * @session_id: SME session id
@@ -3718,6 +3728,62 @@ void sme_update_tgt_uhr_cap(mac_handle_t mac_handle,
  */
 void sme_update_uhr_cap_mcs(mac_handle_t mac_handle, uint8_t session_id,
 			    uint8_t mcs);
+
+/**
+ * sme_set_uhr_testbed_def() - set uhr testbed default
+ * @mac_handle: Opaque handle to the global MAC context
+ * @vdev_id: VDEV id
+ *
+ * Return: None
+ */
+void sme_set_uhr_testbed_def(mac_handle_t mac_handle, uint8_t vdev_id);
+
+/**
+ * sme_reset_uhr_caps() - reset uhr capabilities
+ * @mac_handle: Opaque handle to the global MAC context
+ * @vdev_id: VDEV id
+ *
+ * Return: None
+ */
+void sme_reset_uhr_caps(mac_handle_t mac_handle, uint8_t vdev_id);
+
+/**
+ * sme_update_uhr_2x_ldpc() - configure 2xLDPC Tx/Rx capability in UHR caps
+ * @mac_handle: Opaque handle to the global MAC context
+ * @vdev_id: VDEV id
+ * @tx_enable: true to enable 2xLDPC Tx, false to disable
+ * @rx_enable: true to enable 2xLDPC Rx, false to disable
+ *
+ * Updates two_x_ldpc_tx_support and two_x_ldpc_rx_support in both the
+ * 2G and 5G UHR capability stores and propagates to the vdev mlme state
+ * so the bits are reflected in subsequent association request frames.
+ *
+ * Return: None
+ */
+void sme_update_uhr_2x_ldpc(mac_handle_t mac_handle, uint8_t vdev_id,
+			    bool tx_enable, bool rx_enable);
+
+/**
+ * sme_update_uhr_2x_ldpc_tx() - set 2xLDPC Tx support in UHR caps
+ * @mac_handle: Opaque handle to the global MAC context
+ * @vdev_id: VDEV id
+ * @enable: 1 to enable, 0 to disable
+ *
+ * Return: None
+ */
+void sme_update_uhr_2x_ldpc_tx(mac_handle_t mac_handle, uint8_t vdev_id,
+			       uint8_t enable);
+
+/**
+ * sme_update_uhr_2x_ldpc_rx() - set 2xLDPC Rx support in UHR caps
+ * @mac_handle: Opaque handle to the global MAC context
+ * @vdev_id: VDEV id
+ * @enable: 1 to enable, 0 to disable
+ *
+ * Return: None
+ */
+void sme_update_uhr_2x_ldpc_rx(mac_handle_t mac_handle, uint8_t vdev_id,
+			       uint8_t enable);
 #else
 static inline void sme_update_tgt_uhr_cap(mac_handle_t mac_handle,
 					  struct wma_tgt_cfg *cfg)
@@ -3726,6 +3792,27 @@ static inline void sme_update_tgt_uhr_cap(mac_handle_t mac_handle,
 static inline void sme_update_uhr_cap_mcs(mac_handle_t mac_handle,
 					  uint8_t session_id,
 					  uint8_t mcs)
+{}
+
+static inline void sme_set_uhr_testbed_def(mac_handle_t mac_handle,
+					   uint8_t vdev_id)
+{}
+
+static inline void sme_reset_uhr_caps(mac_handle_t mac_handle,
+				      uint8_t vdev_id)
+{}
+
+static inline void sme_update_uhr_2x_ldpc(mac_handle_t mac_handle,
+					  uint8_t vdev_id,
+					  bool tx_enable, bool rx_enable)
+{}
+
+static inline void sme_update_uhr_2x_ldpc_tx(mac_handle_t mac_handle,
+					     uint8_t vdev_id, uint8_t enable)
+{}
+
+static inline void sme_update_uhr_2x_ldpc_rx(mac_handle_t mac_handle,
+					     uint8_t vdev_id, uint8_t enable)
 {}
 #endif
 

@@ -348,6 +348,39 @@ void ucfg_twt_get_work_params(struct wlan_objmgr_vdev *vdev,
 			      uint32_t *next_action);
 
 /**
+ * ucfg_twt_set_setup_work_params() - Cache TWT add dialog params for a
+ * deferred setup retry scheduled on the TWT worker queue
+ * @vdev: vdev pointer
+ * @params: TWT add dialog params to cache
+ *
+ * Return: None
+ */
+void ucfg_twt_set_setup_work_params(struct wlan_objmgr_vdev *vdev,
+				    struct twt_add_dialog_param *params);
+
+/**
+ * ucfg_twt_get_setup_work_params() - Get cached TWT add dialog params for a
+ * deferred setup retry
+ * @vdev: vdev pointer
+ * @params: pointer to receive cached TWT add dialog params
+ * @next_action: pointer to receive TWT worker next action
+ *
+ * Return: None
+ */
+void ucfg_twt_get_setup_work_params(struct wlan_objmgr_vdev *vdev,
+				    struct twt_add_dialog_param *params,
+				    uint32_t *next_action);
+
+/**
+ * ucfg_twt_inc_retry_count() - Increment and return the TWT deferred work
+ *   retry count
+ * @vdev: vdev pointer
+ *
+ * Return: new retry count, or UINT_MAX on error
+ */
+uint32_t ucfg_twt_inc_retry_count(struct wlan_objmgr_vdev *vdev);
+
+/**
  * ucfg_twt_cfg_set_requestor() - Set TWT requestor capability
  * @psoc: Pointer to global PSOC object
  * @val: pointer to value to be set
@@ -410,6 +443,54 @@ QDF_STATUS
 ucfg_twt_cfg_reset_congestion_timeout_per_mac_to_ini(
 					struct wlan_objmgr_psoc *psoc,
 					uint8_t mac_id);
+
+/**
+ * ucfg_twt_tgt_caps_get_req_en_dis_vdev_support() - Get FW capability for
+ * per-vdev TWT enable/disable command support for TWT requestor role
+ * @psoc: Pointer to global PSOC object
+ * @val: pointer to output variable; set to true if supported
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+ucfg_twt_tgt_caps_get_req_en_dis_vdev_support(struct wlan_objmgr_psoc *psoc,
+					      bool *val);
+
+/**
+ * ucfg_twt_cfg_get_vdev_congestion_timeout() - Get per-vdev congestion timeout
+ * @psoc: Pointer to global PSOC object
+ * @vdev_id: VDEV ID
+ * @val: pointer to output variable
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+ucfg_twt_cfg_get_vdev_congestion_timeout(struct wlan_objmgr_psoc *psoc,
+					 uint8_t vdev_id, uint32_t *val);
+
+/**
+ * ucfg_twt_cfg_set_vdev_congestion_timeout() - Set per-vdev congestion timeout
+ * @psoc: Pointer to global PSOC object
+ * @vdev_id: VDEV ID
+ * @val: value to set (0 = TWT active; INI value = TWT inactive)
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+ucfg_twt_cfg_set_vdev_congestion_timeout(struct wlan_objmgr_psoc *psoc,
+					 uint8_t vdev_id, uint32_t val);
+
+/**
+ * ucfg_twt_cfg_reset_vdev_congestion_timeout_to_ini() - Reset per-vdev
+ * congestion timeout to INI configured value
+ * @psoc: Pointer to global PSOC object
+ * @vdev_id: VDEV ID
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+ucfg_twt_cfg_reset_vdev_congestion_timeout_to_ini(struct wlan_objmgr_psoc *psoc,
+						  uint8_t vdev_id);
 
 /**
  * ucfg_twt_cfg_reset_responder() - Reset cfg responder
@@ -592,6 +673,25 @@ ucfg_twt_get_work_params(
 {
 }
 
+static inline void
+ucfg_twt_set_setup_work_params(struct wlan_objmgr_vdev *vdev,
+			       struct twt_add_dialog_param *params)
+{
+}
+
+static inline void
+ucfg_twt_get_setup_work_params(struct wlan_objmgr_vdev *vdev,
+			       struct twt_add_dialog_param *params,
+			       uint32_t *next_action)
+{
+}
+
+static inline uint32_t
+ucfg_twt_inc_retry_count(struct wlan_objmgr_vdev *vdev)
+{
+	return UINT_MAX;
+}
+
 static inline
 QDF_STATUS ucfg_twt_cfg_set_requestor(struct wlan_objmgr_psoc *psoc, bool val)
 {
@@ -654,6 +754,27 @@ ucfg_twt_send_responder_disable_per_vdev(struct wlan_objmgr_psoc *psoc,
 					 uint8_t vdev_id)
 {
 	return QDF_STATUS_E_NOSUPPORT;
+}
+
+static inline QDF_STATUS
+ucfg_twt_cfg_get_vdev_congestion_timeout(struct wlan_objmgr_psoc *psoc,
+					 uint8_t vdev_id, uint32_t *val)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline QDF_STATUS
+ucfg_twt_cfg_set_vdev_congestion_timeout(struct wlan_objmgr_psoc *psoc,
+					 uint8_t vdev_id, uint32_t val)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline QDF_STATUS
+ucfg_twt_cfg_reset_vdev_congestion_timeout_to_ini(struct wlan_objmgr_psoc *psoc,
+						  uint8_t vdev_id)
+{
+	return QDF_STATUS_SUCCESS;
 }
 #endif
 #endif

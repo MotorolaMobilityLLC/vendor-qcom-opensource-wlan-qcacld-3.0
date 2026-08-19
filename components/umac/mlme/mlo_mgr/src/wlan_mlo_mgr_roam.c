@@ -26,6 +26,7 @@
 #include "wlan_mlo_mgr_public_structs.h"
 #include "wlan_mlo_mgr_sta.h"
 #include <../../core/src/wlan_cm_roam_i.h>
+#include "connection_mgr/core/src/wlan_cm_main_api.h"
 #include "wlan_cm_roam_api.h"
 #include "wlan_mlme_vdev_mgr_interface.h"
 #include <include/wlan_mlme_cmn.h>
@@ -1355,7 +1356,11 @@ mlo_roam_is_internal_disconnect(struct wlan_objmgr_vdev *link_vdev)
 
 		if (!wlan_cm_get_active_disconnect_req(link_vdev,
 						       disconn_req)) {
-			mlme_err("vdev: %d: Active disconnect not found",
+			if (cm_get_ho_disconnect_pending(link_vdev)) {
+				qdf_mem_free(disconn_req);
+				return true;
+			}
+			mlme_err("vdev: %d: active or pending disconnect not found",
 				 wlan_vdev_get_id(link_vdev));
 			qdf_mem_free(disconn_req);
 			return false;
@@ -1417,6 +1422,7 @@ mlo_roam_validate_req(struct wlan_objmgr_vdev *vdev,
 			}
 			copied_conn_req_lock_release(sta_ctx);
 		}
+		return QDF_STATUS_E_FAILURE;
 	}
 
 	if (wlan_vdev_mlme_is_mlo_vdev(vdev)) {
@@ -1850,6 +1856,11 @@ mlo_add_all_link_probe_rsp_to_scan_db(struct wlan_objmgr_psoc *psoc,
 		return status;
 	}
 
+	if (!ml_partner_info.num_partner_links) {
+		mlme_debug("No partner links, skip gen probe rsp");
+		return QDF_STATUS_SUCCESS;
+	}
+
 	gen_frame_len = MAX_MGMT_MPDU_LEN;
 
 	gen_probe_rsp.ptr = qdf_mem_malloc(gen_frame_len);
@@ -1875,7 +1886,7 @@ mlo_add_all_link_probe_rsp_to_scan_db(struct wlan_objmgr_psoc *psoc,
 							    &reporting_link_id);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
-		return status;
+		goto done;
 	}
 
 	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);

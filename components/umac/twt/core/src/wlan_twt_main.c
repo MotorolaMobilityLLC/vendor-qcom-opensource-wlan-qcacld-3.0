@@ -2317,6 +2317,7 @@ wlan_twt_reset_congestion_timeout_on_teardown(
 	QDF_STATUS status;
 	bool twt_session_active;
 	uint8_t mac_id;
+	bool vdev_support = false;
 
 	mac_id = policy_mgr_mode_get_macid_by_vdev_id(psoc, event->vdev_id);
 	if (mac_id >= MAX_MAC) {
@@ -2325,25 +2326,65 @@ wlan_twt_reset_congestion_timeout_on_teardown(
 		return;
 	}
 
-	/* Check if any TWT session is running on this MAC */
-	twt_session_active = wlan_twt_is_any_session_active_on_mac(
+	wlan_twt_tgt_caps_get_req_en_dis_vdev_support(psoc, &vdev_support);
+	if (vdev_support) {
+		struct wlan_objmgr_vdev *vdev;
+
+		/*
+		 * Vdev-level TWT: check if any TWT session is still active
+		 * on this vdev only. If not, reset the per-vdev congestion
+		 * timeout to INI so the next TWT setup on this vdev will
+		 * re-evaluate the congestion timeout correctly.
+		 */
+		vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc,
+							    event->vdev_id,
+							    WLAN_TWT_ID);
+		if (!vdev) {
+			twt_err("vdev is NULL for vdev_id: %d", event->vdev_id);
+			return;
+		}
+
+		twt_session_active = wlan_twt_check_vdev_active_session(
+				vdev, event->vdev_id, mac_id);
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_TWT_ID);
+
+		if (twt_session_active) {
+			twt_debug("TWT session still active on vdev%d, not resetting vdev congestion timeout",
+				  event->vdev_id);
+			return;
+		}
+
+		status = wlan_twt_cfg_reset_vdev_congestion_timeout_to_ini(
+				psoc, event->vdev_id);
+		if (QDF_IS_STATUS_ERROR(status))
+
+			twt_err("Failed to reset vdev congestion_timeout for vdev%d dialog_id:%d",
+				event->vdev_id, event->dialog_id);
+		else
+			twt_debug("Reset vdev congestion_timeout for vdev%d as no TWT sessions active",
+				  event->vdev_id);
+	} else {
+		/* Check if any TWT session is running on this MAC */
+		twt_session_active = wlan_twt_is_any_session_active_on_mac(
 								psoc, mac_id,
 								event->vdev_id);
-	if (twt_session_active) {
-		twt_debug("TWT session still active on MAC%d, not resetting congestion timeout",
-			  mac_id);
-		return;
+
+		if (twt_session_active) {
+			twt_debug("TWT session still active on MAC%d, not resetting congestion timeout",
+				  mac_id);
+			return;
+		}
+		/* No TWT sessions on this MAC, reset congestion timeout */
+		status = wlan_twt_cfg_reset_congestion_timeout_per_mac_to_ini(
+				psoc, mac_id);
+		if (QDF_IS_STATUS_ERROR(status))
+			twt_err("Failed to reset congestion_timeout for MAC%d dialog_id:%d",
+				mac_id, event->dialog_id);
+		else
+			twt_debug("Reset congestion_timeout for MAC%d as no TWT sessions active",
+				  mac_id);
 	}
 
-	/* No TWT sessions on this MAC, reset congestion timeout */
-	status = wlan_twt_cfg_reset_congestion_timeout_per_mac_to_ini(psoc,
-								      mac_id);
-	if (QDF_IS_STATUS_ERROR(status))
-		twt_err("Failed to reset congestion_timeout for MAC%d dialog_id:%d",
-			mac_id, event->dialog_id);
-	else
-		twt_debug("Reset congestion_timeout for MAC%d as no TWT sessions active",
-			  mac_id);
 }
 
 static void
@@ -2748,6 +2789,7 @@ void wlan_twt_set_work_params(
 	twt_vdev_priv->dialog_id = dialog_id;
 	twt_vdev_priv->is_ps_disabled = is_ps_disabled;
 	twt_vdev_priv->next_action = twt_next_action;
+	twt_vdev_priv->retry_count = 0;
 
 	twt_debug("TWT terminate: dialog_id:%d is_ps_disabled:%d next_action:%d peer mac_addr  "
 		   QDF_MAC_ADDR_FMT, twt_vdev_priv->dialog_id,
@@ -2772,6 +2814,58 @@ void wlan_twt_get_work_params(struct wlan_objmgr_vdev *vdev,
 	qdf_copy_macaddr(&params->peer_macaddr, &twt_vdev_priv->peer_macaddr);
 	params->dialog_id = twt_vdev_priv->dialog_id;
 	params->is_ps_disabled = twt_vdev_priv->is_ps_disabled;
+	*next_action = twt_vdev_priv->next_action;
+}
+
+void wlan_twt_set_setup_work_params(struct wlan_objmgr_vdev *vdev,
+				    struct twt_add_dialog_param *params)
+{
+	struct twt_vdev_priv_obj *twt_vdev_priv;
+
+	twt_vdev_priv = wlan_objmgr_vdev_get_comp_private_obj(
+					vdev, WLAN_UMAC_COMP_TWT);
+	if (!twt_vdev_priv) {
+		twt_err("twt vdev private obj is null");
+		return;
+	}
+
+	twt_vdev_priv->setup_params = *params;
+	twt_vdev_priv->next_action = HOST_TWT_SEND_ADD_CMD;
+	twt_vdev_priv->retry_count = 0;
+
+	twt_debug("TWT setup deferred: vdev:%d dialog_id:%d next_action:%d",
+		  params->vdev_id, params->dialog_id,
+		  twt_vdev_priv->next_action);
+}
+
+uint32_t wlan_twt_inc_retry_count(struct wlan_objmgr_vdev *vdev)
+{
+	struct twt_vdev_priv_obj *twt_vdev_priv;
+
+	twt_vdev_priv = wlan_objmgr_vdev_get_comp_private_obj(
+					vdev, WLAN_UMAC_COMP_TWT);
+	if (!twt_vdev_priv) {
+		twt_err("twt vdev private obj is null");
+		return UINT_MAX;
+	}
+
+	return ++twt_vdev_priv->retry_count;
+}
+
+void wlan_twt_get_setup_work_params(struct wlan_objmgr_vdev *vdev,
+				    struct twt_add_dialog_param *params,
+				    uint32_t *next_action)
+{
+	struct twt_vdev_priv_obj *twt_vdev_priv;
+
+	twt_vdev_priv = wlan_objmgr_vdev_get_comp_private_obj(
+					vdev, WLAN_UMAC_COMP_TWT);
+	if (!twt_vdev_priv) {
+		twt_err("twt vdev private obj is null");
+		return;
+	}
+
+	*params = twt_vdev_priv->setup_params;
 	*next_action = twt_vdev_priv->next_action;
 }
 

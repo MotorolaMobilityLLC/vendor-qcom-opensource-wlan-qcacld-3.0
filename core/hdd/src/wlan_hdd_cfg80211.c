@@ -778,6 +778,16 @@ static const struct ieee80211_txrx_stypes
 		      BIT(SIR_MAC_MGMT_AUTH),
 	},
 #endif
+/* NL80211_IFTYPE_NAN_DATA is available on kernels >= 6.18.
+ * FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE is only defined for
+ * such kernels, so no separate kernel version guard is needed.
+ */
+#if defined(WLAN_FEATURE_NAN) && defined(FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE)
+	[NL80211_IFTYPE_NAN_DATA] = {
+		.tx = 0xffff,
+		.rx = BIT(SIR_MAC_MGMT_AUTH) | BIT(SIR_MAC_MGMT_ACTION),
+	},
+#endif
 };
 
 /* Interface limits and combinations registered by the driver */
@@ -1049,6 +1059,47 @@ static const struct ieee80211_iface_limit
 	},
 };
 
+#if defined(WLAN_FEATURE_NAN) && \
+	defined(FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE) && \
+	(LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0))
+/* NAN + NDP disc combination */
+static const struct ieee80211_iface_limit
+	wlan_hdd_nan_ndp_iface_limit[] = {
+	{
+		/* NAN */
+		.max = 1,
+		.types = BIT(NL80211_IFTYPE_NAN)
+	},
+	{
+		/* NDP */
+		.max = 1,
+		.types = BIT(NL80211_IFTYPE_NAN_DATA),
+	},
+};
+
+/* STA + NAN + NDP combination */
+static const struct ieee80211_iface_limit
+	wlan_hdd_sta_nan_ndp_iface_limit[] = {
+	{
+		/* STA */
+		.max = 1,
+		.types = BIT(NL80211_IFTYPE_STATION)
+	},
+	{
+		/* NAN */
+		.max = 1,
+		.types = BIT(NL80211_IFTYPE_NAN)
+	},
+	{
+		/* NDP */
+		.max = 1,
+		.types = BIT(NL80211_IFTYPE_NAN_DATA),
+	},
+};
+#endif /* WLAN_FEATURE_NAN && FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE &&
+	* LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
+	*/
+
 /* STA + SAP + SAP + P2P combination */
 static const struct ieee80211_iface_limit
 	wlan_hdd_sta_sap_sap_p2p_iface_limit[] = {
@@ -1206,6 +1257,25 @@ static struct ieee80211_iface_combination
 		.n_limits = ARRAY_SIZE(wlan_hdd_sap_nan_iface_limit),
 		.beacon_int_infra_match = true,
 	},
+#if defined(FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE) && \
+	(LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0))
+	/* NAN + NDP */
+	{
+		.limits = wlan_hdd_nan_ndp_iface_limit,
+		.max_interfaces = 2,
+		.num_different_channels = 2,
+		.n_limits = ARRAY_SIZE(wlan_hdd_nan_ndp_iface_limit),
+	},
+	/* STA + NAN + NDP */
+	{
+		.limits = wlan_hdd_sta_nan_ndp_iface_limit,
+		.max_interfaces = 3,
+		.num_different_channels = 2,
+		.n_limits = ARRAY_SIZE(wlan_hdd_sta_nan_ndp_iface_limit),
+	},
+#endif /* FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE &&
+	* LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
+	*/
 #endif /* WLAN_FEATURE_NAN */
 	/* STA + STA + SAP + SAP */
 	{
@@ -1507,6 +1577,69 @@ int wlan_hdd_merge_avoid_freqs(struct ch_avoid_ind_type *destFreqList,
 	}
 	return 0;
 }
+
+static
+int __hdd_send_gvp_oper_ctrl_event(struct hdd_context *hdd_ctx,
+				   struct gvp_op_ctrl *gvp_ctrl)
+{
+	struct sk_buff *skb;
+	enum qca_nl80211_vendor_subcmds_index index =
+		QCA_NL80211_VENDOR_SUBCMD_GVP_OPERATION_INDEX;
+
+	hdd_enter();
+
+	if (!hdd_ctx) {
+		hdd_err("HDD context is null");
+		return -EINVAL;
+	}
+
+	if (!gvp_ctrl) {
+		hdd_err("gvp control is null");
+		return -EINVAL;
+	}
+
+	skb = wlan_cfg80211_vendor_event_alloc(hdd_ctx->wiphy, NULL,
+					       sizeof(uint8_t) +
+					       NLMSG_HDRLEN,
+					       index, GFP_KERNEL);
+	if (!skb) {
+		hdd_err("wlan_cfg80211_vendor_event_alloc failed");
+		return -ENOMEM;
+	}
+
+	if (nla_put_u8(skb, QCA_WLAN_VENDOR_ATTR_GVP_OPER_START,
+		       gvp_ctrl->gvp_op_start)) {
+		hdd_err("nla_put failed for gvp_ctrl");
+		kfree_skb(skb);
+		return -EINVAL;
+	}
+
+	wlan_cfg80211_vendor_event(skb, GFP_KERNEL);
+
+	hdd_exit();
+	return 0;
+}
+
+int hdd_send_gvp_oper_ctrl_event(struct hdd_context *hdd_ctx,
+				 uint32_t chan_freq,
+				 enum QDF_OPMODE device_mode,
+				 bool gvp_op_start)
+{
+	struct gvp_op_ctrl gvp_ctrl = {0};
+	uint8_t gvp_oper_control;
+	int errno = 0;
+
+	gvp_oper_control = wlan_mlme_get_gvp_op_control(hdd_ctx->psoc);
+	if (wlan_reg_is_6ghz_chan_freq(chan_freq) && gvp_oper_control) {
+		gvp_ctrl.gvp_op_start = gvp_op_start;
+		gvp_ctrl.device_op_mode = device_mode;
+		hdd_debug("Send GVP oper %s request to userspace",
+			  gvp_op_start ? "start" : "stop");
+		errno = __hdd_send_gvp_oper_ctrl_event(hdd_ctx, &gvp_ctrl);
+	}
+	return errno;
+}
+
 /*
  * FUNCTION: wlan_hdd_send_avoid_freq_event
  * This is called when wlan driver needs to send vendor specific
@@ -2324,6 +2457,10 @@ static const struct nl80211_vendor_cmd_info wlan_hdd_cfg80211_vendor_events[] = 
 	FEATURE_EXTERNAL_AUTHENTICATION_EVENT
 #endif
 	FEATURE_TDLS_VENDOR_EVENTS
+	[QCA_NL80211_VENDOR_SUBCMD_GVP_OPERATION_INDEX] = {
+		.vendor_id = QCA_NL80211_VENDOR_ID,
+		.subcmd = QCA_NL80211_VENDOR_SUBCMD_GVP_OPERATION,
+	},
 };
 
 /**
@@ -2733,6 +2870,11 @@ int wlan_hdd_cfg80211_start_acs(struct wlan_hdd_link_info *link_info)
 
 	ap_ctx = WLAN_HDD_GET_AP_CTX_PTR(link_info);
 	sap_ctx = WLAN_HDD_GET_SAP_CTX_PTR(link_info);
+	/* ap_ctx is never null, only check sap_ctx */
+	if (!sap_ctx) {
+		hdd_err("sap_ctx is NULL for vdev %d", link_info->vdev_id);
+		return -EINVAL;
+	}
 	sap_config = &ap_ctx->sap_config;
 
 	if (hdd_ctx->acs_policy.acs_chan_freq)
@@ -5773,6 +5915,34 @@ static inline void wlan_hdd_set_smd_feature(struct wlan_objmgr_psoc *psoc,
 }
 #endif /* WLAN_FEATURE_11BN_SMD */
 
+#ifdef WLAN_FEATURE_11BI_SECURITY
+static inline void
+wlan_hdd_set_11bi_pmkid_privacy_feature(struct wlan_objmgr_psoc *psoc,
+					uint8_t *feature_flags)
+{
+	struct wmi_unified *wmi_handle;
+
+	wmi_handle = get_wmi_unified_hdl_from_psoc(psoc);
+	if (!wmi_handle)
+		return;
+
+	if (!wmi_service_enabled(wmi_handle,
+				 wmi_service_11bi_pmkid_privacy_support))
+		return;
+
+	hdd_debug("11bi PMKSA caching privacy supported");
+	wlan_cfg80211_set_feature(
+		feature_flags,
+		QCA_WLAN_VENDOR_FEATURE_SUPPORT_PMKSA_CACHING_PRIVACY);
+}
+#else
+static inline void
+wlan_hdd_set_11bi_pmkid_privacy_feature(struct wlan_objmgr_psoc *psoc,
+					uint8_t *feature_flags)
+{
+}
+#endif /* WLAN_FEATURE_11BI_SECURITY */
+
 #if defined NL80211_EXT_FEATURE_PROBE_AP_SUPPORT
 static inline bool wlan_hdd_check_probe_peer_feature(struct wlan_objmgr_psoc
 						     *psoc)
@@ -5965,6 +6135,7 @@ __wlan_hdd_cfg80211_get_features(struct wiphy *wiphy,
 	wlan_hdd_set_sar_user_scenario_to_dsi_mapping_feature(hdd_ctx->config,
 							      feature_flags);
 	wlan_hdd_set_smd_feature(hdd_ctx->psoc, feature_flags);
+	wlan_hdd_set_11bi_pmkid_privacy_feature(hdd_ctx->psoc, feature_flags);
 
 	skb = wlan_cfg80211_vendor_cmd_alloc_reply_skb(wiphy,
 						       sizeof(feature_flags) +
@@ -8701,6 +8872,8 @@ hdd_convert_to_drv_ratemask_type(enum qca_wlan_ratemask_params_type type)
 		return RATEMASK_PARAMS_TYPE_HE;
 	case QCA_WLAN_RATEMASK_PARAMS_TYPE_EHT:
 		return RATEMASK_PARAMS_TYPE_EHT;
+	case QCA_WLAN_RATEMASK_PARAMS_TYPE_UHR:
+		return RATEMASK_PARAMS_TYPE_UHR;
 	default:
 		return RATEMASK_PARAMS_TYPE_MAX;
 	}
@@ -8906,14 +9079,14 @@ static int hdd_set_ratemask_params(struct hdd_adapter *adapter,
 			hdd_convert_vht_mcs_bitmap_to_fw_format(bitmap);
 		}
 
-		hdd_debug("rate_type:%d, lower32 0x%x, lower32_2 0x%x, higher32 0x%x, higher32_2 0x%x",
+		hdd_debug("rate_type:%d, lower32 0x%x, higher32 0x%x, lower32_2 0x%x, higher32_2 0x%x",
 			  ratemask_type, bitmap[0], bitmap[1],
 			  bitmap[2], bitmap[3]);
 
 		rate_params[num_ratemask].type = ratemask_type;
 		rate_params[num_ratemask].lower32 = bitmap[0];
-		rate_params[num_ratemask].lower32_2 = bitmap[1];
-		rate_params[num_ratemask].higher32 = bitmap[2];
+		rate_params[num_ratemask].higher32 = bitmap[1];
+		rate_params[num_ratemask].lower32_2 = bitmap[2];
 		rate_params[num_ratemask].higher32_2 = bitmap[3];
 		tmp_attr = tb2[QCA_WLAN_VENDOR_ATTR_RATEMASK_PARAMS_LINK_ID];
 		if (tmp_attr) {
@@ -10225,6 +10398,9 @@ const struct nla_policy wlan_hdd_wifi_config_policy[
 		.type = NLA_U8},
 	[QCA_WLAN_VENDOR_ATTR_CONFIG_AUX_LISTEN] = {
 		.type = NLA_U8},
+	[QCA_WLAN_VENDOR_ATTR_CONFIG_2X_LDPC_TX] = {.type = NLA_U8},
+	[QCA_WLAN_VENDOR_ATTR_CONFIG_2X_LDPC_RX] = {.type = NLA_U8},
+
 };
 
 
@@ -10407,7 +10583,18 @@ wlan_hdd_wifi_test_config_policy[
 			.type = NLA_U8},
 		[QCA_WLAN_VENDOR_ATTR_WIFI_TEST_CONFIG_20MHZ_ONLY_STA] = {
 			.type = NLA_U8},
+		[QCA_WLAN_VENDOR_ATTR_WIFI_TEST_CONFIG_UHR_MCS] = {
+			.type = NLA_U8},
+		[QCA_WLAN_VENDOR_ATTR_WIFI_TEST_CONFIG_SET_UHR_TESTBED_DEFAULTS] = {
+			.type = NLA_U8},
+};
 
+static const struct nla_policy
+wlan_hdd_gvp_info_policy [QCA_WLAN_VENDOR_ATTR_GVP_MAX + 1] = {
+	[QCA_WLAN_VENDOR_ATTR_GVP_EZ_ENTER] = {.type = NLA_U8 },
+	[QCA_WLAN_VENDOR_ATTR_GVP_AVOID_FREQ_START] = {.type = NLA_U32 },
+	[QCA_WLAN_VENDOR_ATTR_GVP_AVOID_FREQ_END] = {.type = NLA_U32 },
+	[QCA_WLAN_VENDOR_ATTR_GVP_POWER_LIMIT] = {.type = NLA_U8 },
 };
 
 /**
@@ -10996,6 +11183,38 @@ static int hdd_config_rx_stbc(struct wlan_hdd_link_info *link_info,
 	ret = hdd_set_rx_stbc(link_info, rx_stbc);
 
 	return ret;
+}
+
+static int hdd_config_2x_ldpc_tx(struct wlan_hdd_link_info *link_info,
+				 const struct nlattr *attr)
+{
+	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(link_info->adapter);
+	uint8_t cfg_val;
+
+	cfg_val = nla_get_u8(attr);
+	hdd_debug("Configure UHR 2xLDPC Tx: %d", cfg_val);
+
+	sme_update_uhr_2x_ldpc_tx(hdd_ctx->mac_handle, link_info->vdev_id,
+				  cfg_val);
+	sme_set_vdev_ies_per_band(hdd_ctx->mac_handle, link_info->vdev_id,
+				  link_info->adapter->device_mode);
+	return 0;
+}
+
+static int hdd_config_2x_ldpc_rx(struct wlan_hdd_link_info *link_info,
+				 const struct nlattr *attr)
+{
+	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(link_info->adapter);
+	uint8_t cfg_val;
+
+	cfg_val = nla_get_u8(attr);
+	hdd_debug("Configure UHR 2xLDPC Rx: %d", cfg_val);
+
+	sme_update_uhr_2x_ldpc_rx(hdd_ctx->mac_handle, link_info->vdev_id,
+				  cfg_val);
+	sme_set_vdev_ies_per_band(hdd_ctx->mac_handle, link_info->vdev_id,
+				  link_info->adapter->device_mode);
+	return 0;
 }
 
 static int hdd_config_access_policy(struct wlan_hdd_link_info *link_info,
@@ -15239,7 +15458,9 @@ hdd_set_cfg_sta_dfs_ch_peer_scc(struct wlan_hdd_link_info *link_info,
 static int hdd_set_cfg_aux_listen(struct wlan_hdd_link_info *link_info,
 				  const struct nlattr *attr)
 {
+	struct wlan_hdd_link_info *iter_info;
 	uint8_t val;
+	int errno = 0, ret;
 
 	val = nla_get_u8(attr);
 	hdd_debug("Received cfg_aux_listen value %d", val);
@@ -15248,9 +15469,15 @@ static int hdd_set_cfg_aux_listen(struct wlan_hdd_link_info *link_info,
 	/* Cache the value in the adapter to restore in case of an SSR */
 	link_info->adapter->aux_l_disable = val;
 
-	return wma_cli_set_command(link_info->vdev_id,
-				   wmi_vdev_param_aux_l_disable,
-				   val, VDEV_CMD);
+	hdd_adapter_for_each_active_link_info(link_info->adapter, iter_info) {
+		ret = wma_cli_set_command(iter_info->vdev_id,
+					  wmi_vdev_param_aux_l_disable,
+					  val, VDEV_CMD);
+		if (ret)
+			errno = ret;
+	}
+
+	return errno;
 }
 
 #ifdef WLAN_FEATURE_QSH_SCAN
@@ -15318,6 +15545,154 @@ hdd_set_cfg_qsh_scan_ctrl(struct wlan_hdd_link_info *link_info,
 	return 0;
 }
 #endif /* WLAN_FEATURE_QSH_SCAN */
+
+static int
+__wlan_hdd_cfg80211_set_gvp_tx_power(struct wiphy *wiphy,
+				     struct wireless_dev *wdev,
+				     const void *data, int data_len)
+{
+	struct net_device *dev = wdev->netdev;
+	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(dev);
+	struct hdd_adapter *sap_adapter;
+	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
+	struct wlan_objmgr_vdev *vdev;
+	struct nlattr *tb[QCA_WLAN_VENDOR_ATTR_GVP_MAX + 1];
+	struct gvp_ctrl_params gvp_data = {0};
+	uint8_t vdev_id = WLAN_INVALID_VDEV_ID;
+	uint32_t cmd_id = 0;
+	uint32_t cfg_val = 0;
+	int ret = 0;
+	uint8_t gvp_oper_control;
+
+	hdd_enter_dev(wdev->netdev);
+
+	ret = wlan_hdd_validate_context(hdd_ctx);
+	if (0 != ret)
+		return ret;
+
+	gvp_oper_control = wlan_mlme_get_gvp_op_control(hdd_ctx->psoc);
+	hdd_debug("GVP operation INI control: %d", gvp_oper_control);
+	if (gvp_oper_control == 0) {
+		hdd_debug("GVP is disabled");
+		return -ENOTSUPP;
+	}
+
+	vdev = hdd_objmgr_get_vdev_by_user(adapter->deflink, WLAN_OSIF_ID);
+	if (!vdev) {
+		hdd_err("vdev is null");
+		return -EINVAL;
+	}
+	vdev_id = wlan_vdev_get_id(vdev);
+	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_ID);
+
+	if (!hdd_get_adapter(hdd_ctx, QDF_STA_MODE) &&
+	    !hdd_get_adapter(hdd_ctx, QDF_SAP_MODE)) {
+		hdd_err("adapter not found");
+		return -EINVAL;
+	}
+
+	sap_adapter = hdd_get_adapter(hdd_ctx, QDF_SAP_MODE);
+	if (sap_adapter)
+		vdev_id = sap_adapter->deflink->vdev_id;
+
+	if (wlan_cfg80211_nla_parse(tb, QCA_WLAN_VENDOR_ATTR_GVP_MAX,
+				    data, data_len, wlan_hdd_gvp_info_policy)) {
+		hdd_err("Invalid ATTR");
+		return -EINVAL;
+	}
+
+	cmd_id = QCA_WLAN_VENDOR_ATTR_GVP_EZ_ENTER;
+	if (tb[cmd_id]) {
+		cfg_val = nla_get_u8(tb[cmd_id]);
+		hdd_debug("Device in EZ area %d", cfg_val);
+		gvp_data.ez_enter = cfg_val;
+	}
+
+	cmd_id = QCA_WLAN_VENDOR_ATTR_GVP_AVOID_FREQ_START;
+	if (tb[cmd_id]) {
+		cfg_val = nla_get_u32(tb[cmd_id]);
+		hdd_debug("Start frequency to avoid %d", cfg_val);
+		gvp_data.avoid_start_freq = cfg_val;
+	}
+
+	cmd_id = QCA_WLAN_VENDOR_ATTR_GVP_AVOID_FREQ_END;
+	if (tb[cmd_id]) {
+		cfg_val = nla_get_u32(tb[cmd_id]);
+		hdd_debug("End frequency to avoid %d", cfg_val);
+		gvp_data.avoid_end_freq = cfg_val;
+	}
+
+	cmd_id = QCA_WLAN_VENDOR_ATTR_GVP_POWER_LIMIT;
+	if (tb[cmd_id]) {
+		cfg_val = nla_get_u8(tb[cmd_id]);
+		hdd_debug("GVP tx power limit %d", cfg_val);
+		gvp_data.gvp_tx_power = cfg_val;
+	}
+
+	if (sap_adapter && gvp_oper_control == 1 && gvp_data.ez_enter == 1) {
+		struct ch_avoid_ind_type ch_avoid = {0};
+
+		if (!gvp_data.avoid_start_freq || !gvp_data.avoid_end_freq ||
+		    gvp_data.avoid_start_freq > gvp_data.avoid_end_freq ||
+		    !wlan_reg_is_6ghz_chan_freq(gvp_data.avoid_start_freq) ||
+		    !wlan_reg_is_6ghz_chan_freq(gvp_data.avoid_end_freq)) {
+			hdd_err("Invalid avoid freq range: start: %u end: %u",
+				gvp_data.avoid_start_freq,
+				gvp_data.avoid_end_freq);
+			return -EINVAL;
+		}
+		hdd_debug("Switch SAP chan, avoid start freq: %d, end freq: %d",
+			  gvp_data.avoid_start_freq, gvp_data.avoid_end_freq);
+		ch_avoid.avoid_freq_range[0].start_freq =
+					gvp_data.avoid_start_freq;
+		ch_avoid.avoid_freq_range[0].end_freq =
+					gvp_data.avoid_end_freq;
+		ch_avoid.ch_avoid_range_cnt = 1;
+		ucfg_reg_unit_simulate_ch_avoid(hdd_ctx->psoc, &ch_avoid);
+	} else if (sap_adapter && gvp_oper_control == 1 &&
+		   gvp_data.ez_enter == 0) {
+		/* Clear channel avoidance on EZ exit */
+		struct ch_avoid_ind_type ch_avoid = {0};
+
+		ch_avoid.ch_avoid_range_cnt = 0;
+		ucfg_reg_unit_simulate_ch_avoid(hdd_ctx->psoc, &ch_avoid);
+	}
+	ret = sme_set_gvp_oper_params(hdd_ctx->mac_handle, vdev_id, &gvp_data,
+				      gvp_oper_control);
+
+	return ret;
+}
+
+/**
+ * wlan_hdd_cfg80211_set_gvp_tx_power() - Wrapper to set GVP Tx power
+ * @wiphy:    wiphy structure pointer
+ * @wdev:     Wireless device structure pointer
+ * @data:     Pointer to the data received
+ * @data_len: Length of @data
+ *
+ * This function parses the incoming NL vendor command data attributes and
+ * configures GVP tx power
+ *
+ * Return: 0 on success; errno on failure
+ */
+static int wlan_hdd_cfg80211_set_gvp_tx_power(struct wiphy *wiphy,
+					      struct wireless_dev *wdev,
+					      const void *data, int data_len)
+{
+	struct osif_psoc_sync *psoc_sync;
+	int errno;
+
+	errno = osif_psoc_sync_op_start(wiphy_dev(wiphy), &psoc_sync);
+	if (errno)
+		return errno;
+
+	errno = __wlan_hdd_cfg80211_set_gvp_tx_power(wiphy, wdev, data,
+						     data_len);
+
+	osif_psoc_sync_op_stop(psoc_sync);
+
+	return errno;
+}
 
 /**
  * typedef independent_setter_fn - independent attribute handler
@@ -15490,6 +15865,10 @@ static const struct independent_setters independent_setters[] = {
 	{QCA_WLAN_VENDOR_ATTR_CONFIG_QSH_SCAN_CTRL,
 	 hdd_set_cfg_qsh_scan_ctrl},
 #endif
+	{QCA_WLAN_VENDOR_ATTR_CONFIG_2X_LDPC_TX,
+	 hdd_config_2x_ldpc_tx},
+	{QCA_WLAN_VENDOR_ATTR_CONFIG_2X_LDPC_RX,
+	 hdd_config_2x_ldpc_rx},
 };
 
 #ifdef WLAN_FEATURE_ELNA
@@ -18294,6 +18673,14 @@ __wlan_hdd_cfg80211_set_wifi_test_config(struct wiphy *wiphy,
 					       cfg_val);
 		if (ret_val)
 			goto send_err;
+
+		ret_val = wma_cli_set_command(link_info->vdev_id,
+					      wmi_vdev_param_reject_addba,
+					      cfg_val ? 0 : 1, VDEV_CMD);
+		if (ret_val) {
+			hdd_err("Failed to set param for ADDBA reject");
+			goto send_err;
+		}
 	}
 
 	if (tb[QCA_WLAN_VENDOR_ATTR_WIFI_TEST_CONFIG_HE_MCS]) {
@@ -19557,6 +19944,11 @@ __wlan_hdd_cfg80211_set_wifi_test_config(struct wiphy *wiphy,
 		hdd_debug("number of frames to send Link reconfig request: %d",
 			  recfg_info.num_frame);
 		nla_for_each_nested(curr_attr, tb2[cmd_id], rem) {
+			if (i >= MAX_NUM_FRAMES) {
+				hdd_err("vdev %d: reconfig frame count exceeds max %d",
+					link_info->vdev_id, MAX_NUM_FRAMES);
+				goto send_err;
+			}
 			if (wlan_cfg80211_nla_parse_nested(
 					tb3,
 					QCA_WLAN_VENDOR_ATTR_RECONFIG_MAX,
@@ -19661,6 +20053,33 @@ BTM_REQ_RESP_DONE:
 			if (ret_val)
 				hdd_err("Failed to set STA 20 MHz only support");
 		}
+	}
+
+	cmd_id = QCA_WLAN_VENDOR_ATTR_WIFI_TEST_CONFIG_UHR_MCS;
+	if (tb[cmd_id]) {
+		cfg_val = nla_get_u8(tb[cmd_id]);
+		hdd_debug("Configure UHR MCS: %d", cfg_val);
+		sme_update_uhr_cap_mcs(hdd_ctx->mac_handle, link_info->vdev_id,
+				       cfg_val);
+		sme_set_vdev_ies_per_band(hdd_ctx->mac_handle,
+					  link_info->vdev_id,
+					  adapter->device_mode);
+	}
+
+	cmd_id = QCA_WLAN_VENDOR_ATTR_WIFI_TEST_CONFIG_SET_UHR_TESTBED_DEFAULTS;
+	if (tb[cmd_id]) {
+		cfg_val = nla_get_u8(tb[cmd_id]);
+		hdd_debug("Configure UHR testbed defaults %d", cfg_val);
+		if (!cfg_val)
+			sme_reset_uhr_caps(hdd_ctx->mac_handle,
+					   link_info->vdev_id);
+		else
+			sme_set_uhr_testbed_def(hdd_ctx->mac_handle,
+						link_info->vdev_id);
+
+		sme_set_vdev_ies_per_band(hdd_ctx->mac_handle,
+					  link_info->vdev_id,
+					  adapter->device_mode);
 	}
 
 	if (update_sme_cfg)
@@ -28948,6 +29367,16 @@ const struct wiphy_vendor_command hdd_wiphy_vendor_commands[] = {
 	},
 #endif
 	FEATURE_EXTERNAL_AUTHENTICATION_COMMAND
+	{
+		.info.vendor_id = QCA_NL80211_VENDOR_ID,
+		.info.subcmd = QCA_NL80211_VENDOR_SUBCMD_GVP_OPERATION,
+		.flags = WIPHY_VENDOR_CMD_NEED_WDEV |
+			WIPHY_VENDOR_CMD_NEED_NETDEV |
+			WIPHY_VENDOR_CMD_NEED_RUNNING,
+		.doit = wlan_hdd_cfg80211_set_gvp_tx_power,
+		vendor_command_policy(wlan_hdd_gvp_info_policy,
+				      QCA_WLAN_VENDOR_ATTR_GVP_MAX)
+	},
 };
 
 struct hdd_context *hdd_cfg80211_wiphy_alloc(void)
@@ -29362,11 +29791,33 @@ wlan_hdd_iftype_data_mem_free(struct hdd_context *hdd_ctx)
 }
 #endif
 
+/**
+ * wlan_hdd_set_nan_data_if_mode - Enable NAN data interface mode in wiphy
+ * @wiphy: pointer to wiphy structure
+ *
+ * Sets NL80211_IFTYPE_NAN_DATA in wiphy->interface_modes to advertise
+ * NAN data path (NDI) interface support to the kernel. Called only when
+ * FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE is enabled.
+ *
+ * Return: void
+ */
+#if defined(WLAN_FEATURE_NAN) && defined(FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE)
+static void wlan_hdd_set_nan_data_if_mode(struct wiphy *wiphy)
+{
+	wiphy->interface_modes |= BIT(NL80211_IFTYPE_NAN_DATA);
+}
+#else
+static void wlan_hdd_set_nan_data_if_mode(struct wiphy *wiphy)
+{
+}
+#endif
+
 #if defined(WLAN_FEATURE_NAN) && \
 	   (KERNEL_VERSION(4, 9, 0) <= LINUX_VERSION_CODE)
 static void wlan_hdd_set_nan_if_mode(struct wiphy *wiphy)
 {
 	wiphy->interface_modes |= BIT(NL80211_IFTYPE_NAN);
+	wlan_hdd_set_nan_data_if_mode(wiphy);
 }
 #else
 static void wlan_hdd_set_nan_if_mode(struct wiphy *wiphy)
@@ -30710,6 +31161,137 @@ wlan_hdd_remove_sta_p2p_nan_conc(
 	return 0;
 }
 
+#if defined(WLAN_FEATURE_NAN) && \
+	defined(FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE) && \
+	(LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0))
+#define WLAN_HDD_NAN_NDP_NUM_INTERFACES 2
+#define WLAN_HDD_STA_NAN_NDP_NUM_INTERFACES 3
+
+/**
+ * wlan_hdd_is_nan_ndp_entry() - Check if a single combination entry
+ * represents a NAN + NDP 2-interface concurrency.
+ * @entry: pointer to a single ieee80211_iface_combination entry to inspect
+ *
+ * Return: true if the entry has max_interfaces == 2 and contains both
+ * NL80211_IFTYPE_NAN and NL80211_IFTYPE_NAN_DATA limit entries,
+ * false otherwise.
+ */
+static inline bool
+wlan_hdd_is_nan_ndp_entry(const struct ieee80211_iface_combination *entry)
+{
+	int j;
+	bool nan = false, ndp = false;
+
+	if (!entry ||
+	    entry->max_interfaces != WLAN_HDD_NAN_NDP_NUM_INTERFACES ||
+	    !entry->n_limits || !entry->limits)
+		return false;
+
+	for (j = 0; j < entry->n_limits; j++) {
+		if (entry->limits[j].types == BIT(NL80211_IFTYPE_NAN))
+			nan = true;
+		else if (entry->limits[j].types == BIT(NL80211_IFTYPE_NAN_DATA))
+			ndp = true;
+	}
+
+	return nan && ndp;
+}
+
+/**
+ * wlan_hdd_is_sta_nan_ndp_concurrency_present() - This API checks whether STA,
+ * NAN and NDP present in the interface combination
+ * @combination: interface combination array to refer
+ * @idx: index for interface combination array
+ *
+ * Return: true if STA, NAN and NDP interface is present otherwise false
+ */
+static bool wlan_hdd_is_sta_nan_ndp_concurrency_present(
+	struct ieee80211_iface_combination *combination, uint8_t idx)
+{
+	int j = 0;
+	bool nan_present = false;
+	bool sta_present = false;
+	bool ndp_present = false;
+
+	if (combination[idx].max_interfaces !=
+	    WLAN_HDD_STA_NAN_NDP_NUM_INTERFACES)
+		return false;
+
+	if (!combination[idx].n_limits || !combination[idx].limits)
+		return false;
+
+	for (j = 0; j < combination[idx].n_limits; j++) {
+		if (combination[idx].limits[j].types ==
+		    BIT(NL80211_IFTYPE_NAN))
+			nan_present = true;
+		else if (combination[idx].limits[j].types ==
+			 BIT(NL80211_IFTYPE_STATION))
+			sta_present = true;
+		else if (combination[idx].limits[j].types ==
+			 BIT(NL80211_IFTYPE_NAN_DATA))
+			ndp_present = true;
+	}
+
+	return (nan_present && sta_present && ndp_present);
+}
+
+/**
+ * wlan_hdd_remove_nan_ndp_conc() - Remove NAN + NDP 2-iface combination
+ * @combination: interface combination array to modify
+ * @filled: number of entries currently in the combination array
+ *
+ * Searches for the NAN + NDP 2-interface combination entry and removes it
+ * by shifting subsequent entries down. Called when the STA + NAN + NDP
+ * 3-interface combination supersedes the standalone NAN + NDP entry.
+ *
+ * Return: 1 if an entry was removed, 0 otherwise
+ */
+static uint8_t
+wlan_hdd_remove_nan_ndp_conc(struct ieee80211_iface_combination *combination,
+			     uint8_t filled)
+{
+	uint8_t i = 0;
+	bool found = false;
+
+	for (i = 0; i < filled; i++) {
+		if (wlan_hdd_is_nan_ndp_entry(&combination[i])) {
+			found = true;
+			break;
+		}
+	}
+
+	if (found) {
+		for (; i < filled - 1; i++)
+			combination[i] = combination[i + 1];
+		return 1;
+	}
+
+	return 0;
+}
+#else
+static inline bool
+wlan_hdd_is_nan_ndp_entry(const struct ieee80211_iface_combination *entry)
+{
+	return false;
+}
+
+static inline bool
+wlan_hdd_is_sta_nan_ndp_concurrency_present(
+	struct ieee80211_iface_combination *combination, uint8_t idx)
+{
+	return false;
+}
+
+static inline uint8_t
+wlan_hdd_remove_nan_ndp_conc(struct ieee80211_iface_combination *combination,
+			     uint8_t filled)
+{
+	return 0;
+}
+#endif /* WLAN_FEATURE_NAN && FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE &&
+	* LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
+	*/
+
 /**
  * wlan_hdd_is_iface_nan() - This API checks whether NAN interface is present
  * in the interface combination
@@ -30751,9 +31333,11 @@ static void wlan_hdd_update_iface_combination(struct hdd_context *hdd_ctx,
 	bool sta_sap_p2p_concurrency, sta_p2p_ndp_conc;
 	bool sap_sta_nan_concurrency, sap_sap_sta_concurrency;
 	bool sta_sta_sap_sap_concurrency, sta_sap_sap_p2p_concurrency;
+	uint32_t iface_combination_bitmap;
 	uint8_t num;
 	QDF_STATUS status;
 	bool is_nan_allowed;
+	bool is_nan_ndp, is_sta_nan_ndp;
 	struct wmi_unified *wmi_handle;
 
 	wmi_handle = get_wmi_unified_hdl_from_psoc(psoc);
@@ -30779,6 +31363,7 @@ static void wlan_hdd_update_iface_combination(struct hdd_context *hdd_ctx,
 					      CFG_STA_STA_SAP_SAP_CONCURRENCY);
 	sta_sap_sap_p2p_concurrency = cfg_get(psoc,
 					      CFG_STA_SAP_SAP_P2P_CONCURRENCY);
+	iface_combination_bitmap = cfg_get(psoc, CFG_IFACE_COMBINATION_BITMAP);
 
 	num = ARRAY_SIZE(wlan_hdd_iface_combination);
 	is_nan_allowed = ucfg_nan_is_allowed(psoc);
@@ -30792,6 +31377,16 @@ static void wlan_hdd_update_iface_combination(struct hdd_context *hdd_ctx,
 		     wlan_hdd_is_iface_sta_sta(i) ||
 		     wlan_hdd_is_iface_sap_sap(i) ||
 		     wlan_hdd_is_iface_p2p_p2p(i)))
+			continue;
+
+		/* Disallow standalone STA+STA and SAP+SAP combinations */
+		if (!(iface_combination_bitmap &
+		    WLAN_HDD_IFACE_COMBINATION_STA_STA) &&
+		    wlan_hdd_is_iface_sta_sta(i))
+			continue;
+		if (!(iface_combination_bitmap &
+		    WLAN_HDD_IFACE_COMBINATION_SAP_SAP) &&
+		    wlan_hdd_is_iface_sap_sap(i))
 			continue;
 
 		/* Filter for 1x1 DBS targets */
@@ -30888,6 +31483,31 @@ static void wlan_hdd_update_iface_combination(struct hdd_context *hdd_ctx,
 				continue;
 		}
 
+		is_nan_ndp = wlan_hdd_is_nan_ndp_entry(
+					&wlan_hdd_iface_combination[i]);
+		is_sta_nan_ndp =
+			wlan_hdd_is_sta_nan_ndp_concurrency_present(
+					wlan_hdd_iface_combination, i);
+
+		/*
+		 * Don't add NAN + NDP and STA + NAN + NDP to the
+		 * final list when FW doesn't support NAN standard mode
+		 */
+		if (!ucfg_nan_is_fw_support_standard_mode(
+						hdd_ctx->psoc) &&
+		    (is_nan_ndp || is_sta_nan_ndp)) {
+			hdd_debug("Skipping NAN+NDP combination[%d]: FW NAN standard mode not supported",
+				  i);
+			continue;
+		}
+
+		/* STA + NAN + NDP concurrency is present */
+		if (is_sta_nan_ndp) {
+			/* Remove NAN NDP 2-iface sub concurrency */
+			j -= wlan_hdd_remove_nan_ndp_conc(
+					hdd_ctx->combination, j);
+		}
+
 		hdd_ctx->combination[j] = wlan_hdd_iface_combination[i];
 
 		if (enable_mcc && !allow_mcc_go_diff_bi)
@@ -30951,6 +31571,42 @@ static void wlan_hdd_set_remain_on_channel(struct wiphy *wiphy)
 static void wlan_hdd_set_remain_on_channel(struct wiphy *wiphy)
 {}
 #endif
+
+#ifdef WLAN_FEATURE_11BI_SECURITY
+static inline void
+wlan_hdd_set_11bi_ext_feature(struct wiphy *wiphy,
+			      struct wlan_objmgr_psoc *psoc)
+{
+	struct wmi_unified *wmi_handle;
+	bool eppke = false, auth_1x = false;
+
+	wmi_handle = get_wmi_unified_hdl_from_psoc(psoc);
+	if (!wmi_handle)
+		return;
+
+	if (wmi_service_enabled(wmi_handle, wmi_service_11bi_eppke_support)) {
+		/* EPPKE requires association frame encryption */
+		wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_EPPKE);
+		wiphy_ext_feature_set(
+			wiphy, NL80211_EXT_FEATURE_ASSOC_FRAME_ENCRYPTION);
+		eppke = true;
+	}
+
+	if (wmi_service_enabled(wmi_handle,
+				wmi_service_11bi_8021x_auth_support)) {
+		wiphy_ext_feature_set(
+			wiphy, NL80211_EXT_FEATURE_IEEE8021X_AUTH);
+		auth_1x = true;
+	}
+
+	hdd_debug("11bi caps: eppke=%d 1x_auth=%d", eppke, auth_1x);
+}
+#else
+static inline void wlan_hdd_set_11bi_ext_feature(struct wiphy *wiphy,
+						 struct wlan_objmgr_psoc *psoc)
+{
+}
+#endif /* WLAN_FEATURE_11BI_SECURITY */
 
 /*
  * In this function, wiphy structure is updated after QDF
@@ -31040,6 +31696,7 @@ void wlan_hdd_update_wiphy(struct hdd_context *hdd_ctx)
 #endif
 	wlan_hdd_set_remain_on_channel(wiphy);
 	wlan_hdd_set_nan_cap(hdd_ctx);
+	wlan_hdd_set_11bi_ext_feature(wiphy, hdd_ctx->psoc);
 }
 
 /**
@@ -32183,7 +32840,8 @@ static int __wlan_hdd_change_station(struct wiphy *wiphy,
 	return ret;
 }
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 21) && \
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)) || \
+	(LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 21) && \
 	LINUX_VERSION_CODE < KERNEL_VERSION(6, 19, 0))
 /**
  * wlan_hdd_change_station() - cfg80211 change station handler function
@@ -32224,31 +32882,12 @@ out:
 
 	return errno;
 }
-#else
-/**
- * wlan_hdd_change_station() - cfg80211 change station handler function
- * @wiphy: Pointer to the wiphy structure
- * @dev: Pointer to the net device.
- * @mac: bssid
- * @params: Pointer to station parameters
- *
- * This is the cfg80211 change station handler function which invokes
- * the internal function @__wlan_hdd_change_station with
- * SSR protection.
- *
- * Return: 0 for success, error number on failure.
- */
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 16, 0)) || defined(WITH_BACKPORTS)
+#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 16, 0)) ||\
+	defined(WITH_BACKPORTS)
 static int wlan_hdd_change_station(struct wiphy *wiphy,
 				   struct net_device *dev,
 				   const u8 *mac,
 				   struct station_parameters *params)
-#else
-static int wlan_hdd_change_station(struct wiphy *wiphy,
-				   struct net_device *dev,
-				   u8 *mac,
-				   struct station_parameters *params)
-#endif
 {
 	int errno;
 	struct osif_vdev_sync *vdev_sync;
@@ -32263,6 +32902,26 @@ static int wlan_hdd_change_station(struct wiphy *wiphy,
 
 	return errno;
 }
+#else
+static int wlan_hdd_change_station(struct wiphy *wiphy,
+				   struct net_device *dev,
+				   u8 *mac,
+				   struct station_parameters *params)
+{
+	int errno;
+	struct osif_vdev_sync *vdev_sync;
+
+	errno = osif_vdev_sync_op_start(dev, &vdev_sync);
+	if (errno)
+		return errno;
+
+	errno = __wlan_hdd_change_station(wiphy, dev, mac, params);
+
+	osif_vdev_sync_op_stop(vdev_sync);
+
+	return errno;
+}
+
 #endif
 
 #ifdef FEATURE_WLAN_ESE
@@ -32933,6 +33592,11 @@ done:
 				hdd_err("PASN peer creation fails %d", status);
 				return -EINVAL;
 			}
+
+			wlan_cfg80211_set_peer_ucastcipher(vdev,
+							   mac_address.bytes,
+							   ucast_cipher,
+							   cipher_cap);
 		}
 		fallthrough;
 	case QDF_STA_MODE:
@@ -33509,20 +34173,42 @@ static int __wlan_hdd_cfg80211_set_pmsr_key(struct wiphy *wiphy,
 	struct wlan_objmgr_psoc *psoc = hdd_ctx->psoc;
 	bool is_ltf_key_seed_required = (params->ltf_keyseed_len &&
 					 params->ltf_keyseed);
+	bool is_rtt_pasn_peer_exist = false;
 
-	/* wait for add peer completion & then install pairwise & LTF keyseed */
-	status = wlan_hdd_cfg80211_create_pmsr_peer(
-			psoc, vdev, (struct qdf_mac_addr *)mac_addr);
-	if (QDF_IS_STATUS_ERROR(status))
-		return qdf_status_to_os_return(status);
-
-	/* Check if peer got created */
 	peer = wlan_objmgr_get_peer_by_mac(psoc, (uint8_t *)mac_addr,
 					   WLAN_WIFI_POS_OSIF_ID);
-	if (!peer)
-		return -EINVAL;
+	if (peer) {
+		if (wlan_peer_get_peer_type(peer) == WLAN_PEER_RTT_PASN) {
+			hdd_debug("PASN peer " QDF_MAC_ADDR_FMT " exists",
+				  QDF_MAC_ADDR_REF(mac_addr));
+			is_rtt_pasn_peer_exist = true;
+		}
 
-	wlan_objmgr_peer_release_ref(peer, WLAN_WIFI_POS_OSIF_ID);
+		wlan_objmgr_peer_release_ref(peer, WLAN_WIFI_POS_OSIF_ID);
+	}
+
+	if (!is_rtt_pasn_peer_exist) {
+		/*
+		 * Wait for add peer completion & then install pairwise &
+		 * LTF keyseed.
+		 */
+		status = wlan_hdd_cfg80211_create_pmsr_peer(
+				psoc, vdev, (struct qdf_mac_addr *)mac_addr);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			hdd_err_rl("vdev:%d Failed to create PMSR peer",
+				   wlan_vdev_get_id(vdev));
+			errno = qdf_status_to_os_return(status);
+			return errno;
+		}
+
+		/* Check if peer got created */
+		peer = wlan_objmgr_get_peer_by_mac(psoc, (uint8_t *)mac_addr,
+						   WLAN_WIFI_POS_OSIF_ID);
+		if (!peer)
+			return -EINVAL;
+
+		wlan_objmgr_peer_release_ref(peer, WLAN_WIFI_POS_OSIF_ID);
+	}
 
 	crypto_key = qdf_mem_malloc(sizeof(*crypto_key));
 	if (!crypto_key)
@@ -33601,8 +34287,11 @@ static int wlan_hdd_cfg80211_set_pmsr_key(struct wiphy *wiphy,
 	if (!adapter || !adapter->wdev.netdev)
 		return -EINVAL;
 
+	if (!adapter->deflink)
+		return -EINVAL;
+
 	if (wlan_hdd_validate_vdev_id(adapter->deflink->vdev_id))
-		return errno;
+		return -EINVAL;
 
 	vdev = hdd_objmgr_get_vdev_by_user(adapter->deflink, WLAN_OSIF_ID);
 	if (!vdev)
@@ -33955,6 +34644,67 @@ wlan_hdd_is_key_associated_with_peer(struct wlan_objmgr_vdev *vdev,
 }
 
 /**
+ * wlan_hdd_ndi_del_key() - Delete encryption key for NDI interface
+ * @ndev: pointer to net device
+ * @key_index: Key index used in 802.11 frames
+ * @pairwise: true if it is pairwise key
+ * @mac_addr: Peer address
+ *
+ * Cleans up driver-side crypto state for an NDI key and requests key
+ * removal from firmware, waiting for the key response before returning.
+ *
+ * Return: 0 on success, negative error code on failure.
+ */
+static int wlan_hdd_ndi_del_key(struct net_device *ndev,
+				u8 key_index, bool pairwise,
+				const u8 *mac_addr)
+{
+	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(ndev);
+	struct wlan_objmgr_vdev *vdev;
+	uint8_t vdev_id;
+	QDF_STATUS status;
+	int ret;
+
+	if (!WLAN_HDD_IS_NDI(adapter)) {
+		hdd_debug("Not an NDI adapter, skip NDI del key");
+		return -EINVAL;
+	}
+
+	vdev = hdd_objmgr_get_vdev_by_user(adapter->deflink, WLAN_OSIF_ID);
+	if (!vdev) {
+		hdd_err("NDI vdev is NULL");
+		return -EINVAL;
+	}
+
+	vdev_id = wlan_vdev_get_id(vdev);
+
+	hdd_debug("NDI del key: vdev %d idx %d pairwise %d peer "
+		  QDF_MAC_ADDR_FMT, vdev_id, key_index, pairwise,
+		  QDF_MAC_ADDR_REF(mac_addr));
+
+	/* Notify firmware to remove the key, waiting for its response. */
+	ret = wlan_cfg80211_crypto_del_ndi_key(vdev, key_index, pairwise,
+					       mac_addr);
+	if (ret) {
+		hdd_err("NDI del key: fw notification failed idx %d ret %d",
+			key_index, ret);
+		goto put_vdev;
+	}
+
+	/* Clean up driver-side crypto state after firmware is notified. */
+	status = wlan_crypto_delkey(vdev, (uint8_t *)mac_addr, key_index);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_debug("NDI del key: driver cleanup failed idx %d status %d",
+			  key_index, status);
+		ret = qdf_status_to_os_return(status);
+	}
+
+put_vdev:
+	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_ID);
+	return ret;
+}
+
+/**
  * __wlan_hdd_cfg80211_del_key() - Delete the encryption key for station
  * @wiphy: wiphy interface context
  * @ndev: pointer to net device
@@ -33966,7 +34716,7 @@ wlan_hdd_is_key_associated_with_peer(struct wlan_objmgr_vdev *vdev,
  * It is used to delete the key information
  * Underlying hardware implementation does not have API to delete the
  * encryption key for normal peers. Currently delete keys are supported
- * only for PASN peers.
+ * only for PASN peers and NDI interfaces.
  * For other peers, it is automatically deleted when the peer is
  * removed. Hence this function currently does nothing.
  * Future implementation may interpret delete key operation to
@@ -33982,6 +34732,7 @@ static int __wlan_hdd_cfg80211_del_key(struct wiphy *wiphy,
 				       bool pairwise, const u8 *mac_addr)
 {
 	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
+	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(ndev);
 	struct wlan_objmgr_peer *peer;
 	struct qdf_mac_addr peer_mac;
 	enum wlan_peer_type peer_type;
@@ -34009,6 +34760,13 @@ static int __wlan_hdd_cfg80211_del_key(struct wiphy *wiphy,
 		hdd_err("Invalid mac address");
 		ret = -EINVAL;
 		goto err;
+	}
+
+	/* NDI interface requires explicit key cleanup in driver and fw. */
+	if (WLAN_HDD_IS_NDI(adapter)) {
+		ret = wlan_hdd_ndi_del_key(ndev, key_index, pairwise, mac_addr);
+		hdd_exit();
+		return ret;
 	}
 
 	peer = wlan_objmgr_get_peer_by_mac(hdd_ctx->psoc, peer_mac.bytes,
@@ -34648,7 +35406,7 @@ static int __wlan_hdd_set_default_mgmt_key(struct wiphy *wiphy,
 
 /**
  * wlan_hdd_set_default_mgmt_key() - SSR wrapper for
- *				wlan_hdd_set_default_mgmt_key
+ *                              wlan_hdd_set_default_mgmt_key
  * @wiphy: pointer to wiphy
  * @wdev: pointer to wireless_device structure
  * @link_id: Link Identifier
@@ -35361,7 +36119,6 @@ int __wlan_hdd_cfg80211_del_station(struct wiphy *wiphy,
 	return 0;
 }
 
-
 /**
  * _wlan_hdd_cfg80211_del_station() - delete station entry handler
  * @wiphy: Pointer to wiphy
@@ -35396,7 +36153,8 @@ static int _wlan_hdd_cfg80211_del_station(struct wiphy *wiphy,
 }
 
 #ifdef USE_CFG80211_DEL_STA_V2
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 21) && \
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)) || \
+	(LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 21) && \
 	LINUX_VERSION_CODE < KERNEL_VERSION(6, 19, 0))
 int wlan_hdd_cfg80211_del_station(struct wiphy *wiphy,
 				  struct wireless_dev *wdev,
@@ -35452,7 +36210,8 @@ int wlan_hdd_cfg80211_del_station(struct wiphy *wiphy, struct net_device *dev,
 #endif
 #endif
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 21) && \
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)) || \
+	(LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 21) && \
 	LINUX_VERSION_CODE < KERNEL_VERSION(6, 19, 0))
 static int _wlan_hdd_del_station(struct hdd_adapter *adapter,
 				 struct station_del_parameters *param)
@@ -35557,7 +36316,8 @@ static int __wlan_hdd_cfg80211_add_station(struct wiphy *wiphy,
 	return status;
 }
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 21) && \
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)) || \
+	(LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 21) && \
 	LINUX_VERSION_CODE < KERNEL_VERSION(6, 19, 0))
 /**
  * wlan_hdd_cfg80211_add_station() - add station
@@ -35594,26 +36354,29 @@ out:
 
 	return errno;
 }
-#else
-/**
- * wlan_hdd_cfg80211_add_station() - add station
- * @wiphy: Pointer to wiphy
- * @dev: Pointer to network device
- * @mac: Pointer to station mac address
- * @params: Pointer to add station parameter
- *
- * Return: 0 for success, non-zero for failure
- */
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 16, 0))
+#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 16, 0))
 static int wlan_hdd_cfg80211_add_station(struct wiphy *wiphy,
 					 struct net_device *dev,
 					 const uint8_t *mac,
 					 struct station_parameters *params)
+{
+	int errno;
+	struct osif_vdev_sync *vdev_sync;
+
+	errno = osif_vdev_sync_op_start(dev, &vdev_sync);
+	if (errno)
+		return errno;
+
+	errno = __wlan_hdd_cfg80211_add_station(wiphy, dev, mac, params);
+
+	osif_vdev_sync_op_stop(vdev_sync);
+
+	return errno;
+}
 #else
 static int wlan_hdd_cfg80211_add_station(struct wiphy *wiphy,
 					 struct net_device *dev, uint8_t *mac,
 					 struct station_parameters *params)
-#endif
 {
 	int errno;
 	struct osif_vdev_sync *vdev_sync;
@@ -38155,17 +38918,88 @@ wlan_hdd_cfg80211_start_pd(struct wiphy *wiphy, struct wireless_dev *wdev)
 /**
  * wlan_hdd_cfg80211_stop_pd() - Stop PD interface
  * @wiphy: Pointer to wiphy
- * @wdev: Pointer to wireless device (STA interface)
+ * @wdev: Pointer to wireless device (PD interface, netdev-less)
  *
  * This function is called when userspace requests to stop the PD interface.
- * It finds the PD adapter, releases its MAC address, and closes it.
+ * It posts a peer-delete request for all userspace-created USD ranging peers
+ * and blocks until the deletion is complete or times out.
+ *
+ * The PD wdev has no associated netdev (wdev->netdev == NULL), so hdd_ctx
+ * is obtained via wiphy_priv(). The STA adapter is looked up separately
+ * to retrieve the vdev_id that owns the ranging peers.
  *
  * Return: None
  */
 static void
 wlan_hdd_cfg80211_stop_pd(struct wiphy *wiphy, struct wireless_dev *wdev)
 {
-	hdd_debug("Stop PD iface");
+	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
+	struct hdd_adapter *sta_adapter;
+	struct wlan_pasn_request *peer_delete_req;
+	struct scheduler_msg msg = {0};
+	struct osif_request *request;
+	QDF_STATUS status;
+	static const struct osif_request_params req_params = {
+		.priv_size  = 0,
+		.timeout_ms = PASN_PEER_CREATE_TIMEOUT_MS,
+	};
+
+	hdd_enter();
+
+	if (wlan_hdd_validate_context(hdd_ctx))
+		return;
+
+	if (QDF_GLOBAL_FTM_MODE == hdd_get_conparam()) {
+		hdd_err("Command not allowed in FTM mode");
+		return;
+	}
+
+	sta_adapter = hdd_get_adapter(hdd_ctx, QDF_STA_MODE);
+	if (!sta_adapter || !sta_adapter->deflink) {
+		hdd_err("STA adapter or deflink not found");
+		return;
+	}
+
+	peer_delete_req = qdf_mem_malloc(sizeof(*peer_delete_req));
+	if (!peer_delete_req)
+		return;
+
+	request = osif_request_alloc(&req_params);
+	if (!request) {
+		hdd_err("Request allocation failure");
+		qdf_mem_free(peer_delete_req);
+		return;
+	}
+
+	peer_delete_req->vdev_id = sta_adapter->deflink->vdev_id;
+	peer_delete_req->psoc    = hdd_ctx->psoc;
+
+	wifi_pos_set_usd_delete_ctx(hdd_ctx->psoc,
+				    osif_request_cookie(request));
+
+	msg.bodyptr        = peer_delete_req;
+	msg.type           = WIFI_POS_NB_PASN_PEER_DELETE_USD_REQ;
+	msg.callback       = wlan_wifi_pos_process_msg;
+	msg.flush_callback = wlan_wifi_pos_pasn_flush_callback;
+
+	status = scheduler_post_message(QDF_MODULE_ID_WIFIPOS,
+					QDF_MODULE_ID_WIFIPOS,
+					QDF_MODULE_ID_OS_IF, &msg);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_err("Failed to post USD peer delete msg, status:%d",
+			status);
+		wlan_wifi_pos_pasn_flush_callback(&msg);
+		goto end;
+	}
+
+	status = osif_request_wait_for_response(request);
+	if (QDF_IS_STATUS_ERROR(status))
+		hdd_err("USD peer delete request timed out: %d", status);
+
+end:
+	wifi_pos_set_usd_delete_ctx(hdd_ctx->psoc, NULL);
+	osif_request_put(request);
+	hdd_exit();
 }
 #endif
 

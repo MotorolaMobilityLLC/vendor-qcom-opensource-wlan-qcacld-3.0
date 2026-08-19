@@ -132,7 +132,7 @@
 #define WMA_LOG_COMPLETION_TIMER 500 /* 500 msecs */
 #define WMI_TLV_HEADROOM 128
 
-static uint32_t g_fw_wlan_feat_caps;
+static uint64_t g_fw_wlan_feat_caps;
 /**
  * wma_get_fw_wlan_feat_caps() - get fw feature capability
  * @feature: feature enum value
@@ -141,7 +141,7 @@ static uint32_t g_fw_wlan_feat_caps;
  */
 bool wma_get_fw_wlan_feat_caps(enum cap_bitmap feature)
 {
-	return (g_fw_wlan_feat_caps & (1 << feature)) ? true : false;
+	return (g_fw_wlan_feat_caps & (1ULL << feature)) ? true : false;
 }
 
 /**
@@ -152,7 +152,7 @@ bool wma_get_fw_wlan_feat_caps(enum cap_bitmap feature)
  */
 void wma_set_fw_wlan_feat_caps(enum cap_bitmap feature)
 {
-	g_fw_wlan_feat_caps |= (1 << feature);
+	g_fw_wlan_feat_caps |= (1ULL << feature);
 }
 
 /**
@@ -4272,6 +4272,13 @@ QDF_STATUS wma_open(struct wlan_objmgr_psoc *psoc,
 	wma_register_mws_coex_events(wma_handle);
 	wma_register_passthru_events(wma_handle);
 	wma_trace_init();
+
+	qdf_status = wma_athdiag_register_event_handler(wma_handle);
+	if (QDF_IS_STATUS_ERROR(qdf_status)) {
+		wma_err("Failed to register athdiag event handler");
+		goto err_dbglog_init;
+	}
+
 	return QDF_STATUS_SUCCESS;
 
 err_dbglog_init:
@@ -5328,6 +5335,8 @@ QDF_STATUS wma_close(void)
 	if (QDF_IS_STATUS_ERROR(qdf_status))
 		wma_err("Failed to destroy radio stats mutex");
 
+	wma_athdiag_unregister_event_handler(wma_handle);
+
 	if (wma_handle->pdev) {
 		wlan_objmgr_pdev_release_ref(wma_handle->pdev,
 				WLAN_LEGACY_WMA_ID);
@@ -5825,6 +5834,9 @@ static inline void wma_update_target_services(struct wmi_unified *wmi_handle,
 	cfg->ll_stats_per_chan_rx_tx_time =
 		wmi_service_enabled(wmi_handle,
 				    wmi_service_ll_stats_per_chan_rx_tx_time);
+	cfg->dar_stats_support =
+		wmi_service_enabled(wmi_handle,
+				    wmi_service_sta_dar_stats_support);
 
 	cfg->enhanced_stats_support =
 		wmi_service_enabled(wmi_handle,

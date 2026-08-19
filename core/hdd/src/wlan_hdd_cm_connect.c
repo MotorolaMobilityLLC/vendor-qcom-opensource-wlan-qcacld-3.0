@@ -967,6 +967,7 @@ int wlan_hdd_cm_connect(struct wiphy *wiphy,
 	struct hdd_context *hdd_ctx;
 	struct hdd_station_ctx *hdd_sta_ctx;
 	qdf_freq_t ch_freq = 0;
+	uint32_t dar_config = 0;
 
 	hdd_enter();
 
@@ -1041,6 +1042,15 @@ int wlan_hdd_cm_connect(struct wiphy *wiphy,
 
 	hdd_update_scan_ie_for_connect(adapter, &params);
 	hdd_update_standard_for_connect(hdd_ctx, req, vdev);
+	if (hdd_ctx->dar_data.dar_stats_support_by_fw) {
+		dar_config = WFA_CAPA_RADIO_COUNTER_STATS |
+					WFA_CAPA_CONTROL_PLANE_STATS |
+					WFA_CAPA_DATA_PLANE_STATS;
+
+		ucfg_mlme_set_dar_config_bitmap(hdd_ctx->psoc,
+						adapter->deflink->vdev_id,
+						dar_config);
+	}
 
 	status = osif_cm_connect(ndev, vdev, req, &params);
 
@@ -2034,6 +2044,9 @@ hdd_cm_connect_success_pre_user_update(struct wlan_objmgr_vdev *vdev,
 
 	if (adapter->enable_active_apf_mode)
 		hdd_enable_active_apf_mode(link_info);
+
+	hdd_send_gvp_oper_ctrl_event(hdd_ctx, sta_ctx->conn_info.chan_freq,
+				     adapter->device_mode, true);
 }
 
 #if defined(WLAN_FEATURE_11BE_MLO)

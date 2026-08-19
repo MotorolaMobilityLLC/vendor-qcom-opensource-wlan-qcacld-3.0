@@ -19,11 +19,19 @@
 #include "twt/core/src/wlan_twt_cfg.h"
 #include "wlan_mlme_api.h"
 #include <../../core/src/wlan_twt_main.h>
+#include "twt/core/src/wlan_twt_common.h"
 
 QDF_STATUS
 wlan_twt_cfg_get_req_flag(struct wlan_objmgr_psoc *psoc, bool *val)
 {
 	return wlan_twt_cfg_get_requestor_flag(psoc, val);
+}
+
+QDF_STATUS
+wlan_twt_cfg_get_req_en_dis_vdev_support(struct wlan_objmgr_psoc *psoc,
+					 bool *val)
+{
+	return wlan_twt_tgt_caps_get_req_en_dis_vdev_support(psoc, val);
 }
 
 QDF_STATUS
@@ -37,6 +45,12 @@ QDF_STATUS
 wlan_twt_cfg_get_twt_dis_on_scan(struct wlan_objmgr_psoc *psoc, bool *val)
 {
 	return wlan_twt_cfg_get_twt_disabled_on_scan(psoc, val);
+}
+
+QDF_STATUS
+wlan_twt_cfg_get_setup_defer_on_scan(struct wlan_objmgr_psoc *psoc, bool *val)
+{
+	return wlan_twt_cfg_get_setup_deferred_on_scan(psoc, val);
 }
 
 QDF_STATUS
