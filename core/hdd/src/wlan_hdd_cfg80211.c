@@ -32472,12 +32472,14 @@ static int __wlan_hdd_cfg80211_change_iface(struct wiphy *wiphy,
 
 	/* restart the adapter if it was up before the change iface request */
 	if (iff_up) {
+		clear_bit(DEVICE_IFACE_OPENED, &adapter->event_flags);
 		errno = hdd_start_adapter(adapter, true);
 		if (errno) {
 			hdd_err("Failed to start adapter");
 			errno = -EINVAL;
 			goto err;
 		}
+		set_bit(DEVICE_IFACE_OPENED, &adapter->event_flags);
 	}
 
 	ndev->ieee80211_ptr->iftype = type;
@@ -33313,6 +33315,7 @@ wlan_hdd_mlo_defer_set_keys(struct hdd_adapter *adapter,
 			    struct qdf_mac_addr *mac_address)
 {
 	uint8_t link_id;
+	bool is_link_vdev, is_link_roam_auth_connected;
 
 	if (!adapter)
 		return false;
@@ -33320,31 +33323,26 @@ wlan_hdd_mlo_defer_set_keys(struct hdd_adapter *adapter,
 	if (!vdev || !vdev->mlo_dev_ctx)
 		return false;
 
+	if (adapter->device_mode != QDF_STA_MODE)
+		return false;
+
+	is_link_vdev = wlan_vdev_mlme_is_mlo_link_vdev(vdev);
+	is_link_roam_auth_connected = is_link_vdev &&
+		mlo_roam_is_auth_status_connected(adapter->hdd_ctx->psoc,
+						  wlan_vdev_get_id(vdev));
+
 	/*
-	 * Skip deferral for an already-connected vdev, except for the
-	 * MLO link vdev roam-auth-connected case which still needs the
-	 * deferred key install handled below.
+	 * Defer key install unless the vdev is already connected and this
+	 * isn't the MLO link vdev roam-auth-connected case.
 	 */
-	if ((adapter->device_mode == QDF_STA_MODE) &&
-	    wlan_cm_is_vdev_connected(vdev) &&
-	    (!wlan_vdev_mlme_is_mlo_link_vdev(vdev) ||
-	     !mlo_roam_is_auth_status_connected(adapter->hdd_ctx->psoc,
-						 wlan_vdev_get_id(vdev))))
+	if (wlan_cm_is_vdev_connected(vdev) && !is_link_roam_auth_connected)
 		return false;
 
 	link_id = wlan_vdev_get_link_id(vdev);
+	hdd_debug("MLO:Defer set keys for link_id %d", link_id);
+	mlo_defer_set_keys(vdev, link_id, true);
 
-	if ((adapter->device_mode == QDF_STA_MODE) &&
-	    ((!wlan_cm_is_vdev_connected(vdev)) ||
-	    (wlan_vdev_mlme_is_mlo_link_vdev(vdev) &&
-	     mlo_roam_is_auth_status_connected(adapter->hdd_ctx->psoc,
-					       wlan_vdev_get_id(vdev))))) {
-		hdd_debug("MLO:Defer set keys for link_id %d", link_id);
-		mlo_defer_set_keys(vdev, link_id, true);
-		return true;
-	}
-
-	return false;
+	return true;
 }
 
 #else
@@ -35618,9 +35616,8 @@ void wlan_hdd_qos_null_tx_compl_cb(uint8_t vdev_id, uint32_t status,
 	struct hdd_context *hdd_ctx = (struct hdd_context *)context;
 	struct hdd_adapter *adapter;
 	struct wlan_hdd_link_info *link_info;
-	struct cfg80211_probe_status_info probe_info = {0};
 	bool acked;
-	uint8_t link_idx = 0;
+	int link_id;
 
 	if (!hdd_ctx) {
 		hdd_err("Invalid HDD context");
@@ -35646,26 +35643,18 @@ void wlan_hdd_qos_null_tx_compl_cb(uint8_t vdev_id, uint32_t status,
 		return;
 	}
 
-	if (ieee_link_id_valid && ieee_link_id < IEEE80211_MLD_MAX_NUM_LINKS) {
-		probe_info.valid_links = BIT(ieee_link_id);
-		link_idx = ieee_link_id;
-	} else {
-		probe_info.valid_links = 0;
-		link_idx = 0;
-	}
+	if (ieee_link_id_valid && ieee_link_id < IEEE80211_MLD_MAX_NUM_LINKS)
+		link_id = ieee_link_id;
+	else
+		link_id = -1;
 
 	acked = (status == WMI_MGMT_TX_COMP_TYPE_COMPLETE_OK);
 
-	probe_info.cookie = adapter->probe_peer_cookie;
-	probe_info.peer_addr = NULL;
-	probe_info.links[link_idx].acked = acked;
-	probe_info.links[link_idx].ack_signal = ack_rssi;
-	probe_info.links[link_idx].is_valid_ack_signal = acked;
+	cfg80211_probe_status(adapter->dev, NULL, adapter->probe_peer_cookie,
+			      link_id, acked, ack_rssi, acked, GFP_KERNEL);
 
-	cfg80211_probe_status(adapter->dev, &probe_info, GFP_KERNEL);
-
-	hdd_debug("Reported ack rssi for vdev_id=%d link_idx=%u", vdev_id,
-		  link_idx);
+	hdd_debug("Reported ack rssi for vdev_id=%d link_id=%d", vdev_id,
+		  link_id);
 
 	adapter->probe_peer_cookie = 0;
 }

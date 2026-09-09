@@ -7468,8 +7468,8 @@ QDF_STATUS mlme_update_tgt_uhr_caps_in_cfg(struct wlan_objmgr_psoc *psoc,
 					   struct wma_tgt_cfg *wma_cfg)
 {
 	struct wlan_mlme_psoc_ext_obj *mlme_obj = mlme_get_psoc_ext_obj(psoc);
-	struct wlan_uhr_cap_info *uhr_cap = &wma_cfg->uhr_cap;
 	bool uhr_capab;
+	bool elr_capable;
 	struct mac_context *mac_ctx = cds_get_context(QDF_MODULE_ID_PE);
 
 	if (!mlme_obj || !mac_ctx || !wma_cfg)
@@ -7479,9 +7479,27 @@ QDF_STATUS mlme_update_tgt_uhr_caps_in_cfg(struct wlan_objmgr_psoc *psoc,
 	if (!uhr_capab)
 		return QDF_STATUS_SUCCESS;
 
-	mlme_obj->cfg.mlme_uhr_caps.present = 1;
-	qdf_mem_copy(&mlme_obj->cfg.mlme_uhr_caps, uhr_cap,
+	qdf_mem_copy(&mlme_obj->cfg.mlme_uhr_caps, &wma_cfg->uhr_cap,
 		     sizeof(struct wlan_mlme_uhr_caps));
+	qdf_mem_copy(&mlme_obj->cfg.mlme_uhr_caps_2g, &wma_cfg->uhr_cap_2g,
+		     sizeof(struct wlan_mlme_uhr_caps));
+	qdf_mem_copy(&mlme_obj->cfg.mlme_uhr_caps_5g, &wma_cfg->uhr_cap_5g,
+		     sizeof(struct wlan_mlme_uhr_caps));
+
+	/*
+	 * ELR requires HE dynamic fragmentation Level 2. The
+	 * he_dynamic_frag_support INI stays at its generic 11ax default
+	 * for non-ELR targets; only raise the already-computed HE
+	 * fragmentation cap here, for targets that report ELR support.
+	 */
+	elr_capable = wma_cfg->uhr_cap_2g.elr_rx_support ||
+		      wma_cfg->uhr_cap_2g.elr_tx_support ||
+		      wma_cfg->uhr_cap_5g.elr_rx_support ||
+		      wma_cfg->uhr_cap_5g.elr_tx_support;
+	if (elr_capable && cfg_in_range(CFG_HE_FRAGMENTATION, 2))
+		mlme_obj->cfg.he_caps.dot11_he_cap.fragmentation =
+		QDF_MAX(mlme_obj->cfg.he_caps.dot11_he_cap.fragmentation,
+			2);
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -7496,6 +7514,34 @@ QDF_STATUS mlme_cfg_get_uhr_caps(struct wlan_objmgr_psoc *psoc,
 		return QDF_STATUS_E_FAILURE;
 
 	*uhr_cap = mlme_obj->cfg.mlme_uhr_caps;
+
+	return QDF_STATUS_SUCCESS;
+}
+
+QDF_STATUS mlme_cfg_get_uhr_caps_2g(struct wlan_objmgr_psoc *psoc,
+				    struct wlan_mlme_uhr_caps *uhr_cap)
+{
+	struct wlan_mlme_psoc_ext_obj *mlme_obj;
+
+	mlme_obj = mlme_get_psoc_ext_obj(psoc);
+	if (!mlme_obj)
+		return QDF_STATUS_E_FAILURE;
+
+	*uhr_cap = mlme_obj->cfg.mlme_uhr_caps_2g;
+
+	return QDF_STATUS_SUCCESS;
+}
+
+QDF_STATUS mlme_cfg_get_uhr_caps_5g(struct wlan_objmgr_psoc *psoc,
+				    struct wlan_mlme_uhr_caps *uhr_cap)
+{
+	struct wlan_mlme_psoc_ext_obj *mlme_obj;
+
+	mlme_obj = mlme_get_psoc_ext_obj(psoc);
+	if (!mlme_obj)
+		return QDF_STATUS_E_FAILURE;
+
+	*uhr_cap = mlme_obj->cfg.mlme_uhr_caps_5g;
 
 	return QDF_STATUS_SUCCESS;
 }
